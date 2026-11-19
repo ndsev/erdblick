@@ -57,6 +57,7 @@ export class ViewLayerCoverage {
     objectPartitionsForViewport(
         layer: MapgetLayer
     ): readonly PartitionId[] {
+        if (layer.origin === "virtual") return [{kind: "object", id: "0"}];
         const level = layer.tileAssociationLevel;
         if (level === null) {
             return [];

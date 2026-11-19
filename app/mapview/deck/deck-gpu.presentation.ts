@@ -3,6 +3,7 @@
  * Streaming packets can arrive between frames. Publish them as a batch, and keep
  * retired buffers alive until Deck has rebound every model to the new generation.
  */
+import {DrawingLayer} from "./drawing.layer";
 import type {Device} from "@luma.gl/core";
 import type {DeckInteractionOutline} from "./deck-interaction-outline.visualization";
 import type {DeckLayerRegistry} from "./deck-layer-registry.util";
@@ -19,6 +20,7 @@ export class DeckGpuPresentation {
     vectors: readonly ErdblickVectorLayer[] = [];
     private readonly gpuVectorDisabledPickIndices = new Set<number>();
     text: GpuTextLayerHost | null = null;
+    private drawings: DrawingLayer[] = [];
     mask: GpuSceneMaskController | null = null;
     private gpuSceneRedrawTimer: ReturnType<typeof setTimeout> | null = null;
     private gpuSceneRedrawBurstStartedAtMs = 0;
@@ -65,6 +67,16 @@ export class DeckGpuPresentation {
             this.scene,
             is2d
         );
+        this.drawings = (["geometry", "interaction", "labels"] as const).map(drawingPass =>
+            new DrawingLayer({
+                id: `builtin/drawing-${viewIndex}-${drawingPass}`,
+                data: [], scene: this.scene!, flattenZ: is2d, drawingPass,
+                disabledPickIndices: this.gpuVectorDisabledPickIndices,
+                pickable: true, drillPickEligible: true, navigationAnchorEligible: false
+            })
+        );
+        this.drawings.forEach((layer, index) =>
+            this.layerRegistry.upsert(layer.id, layer, [450, 4_002, 476][index]));
         this.mask = new GpuSceneMaskController(
             device,
             this.scene,
@@ -108,6 +120,8 @@ export class DeckGpuPresentation {
         if (this.text) {
             this.layerRegistry.remove(this.text.id);
         }
+        for (const layer of this.drawings) this.layerRegistry.remove(layer.id);
+        this.drawings = [];
         this.vectors = [];
         this.text = null;
     }
@@ -157,6 +171,7 @@ export class DeckGpuPresentation {
             layer.sceneChanged();
         }
         this.text?.sceneChanged();
+        for (const layer of this.drawings) layer.sceneChanged();
         this.mask?.sceneChanged();
         this.semanticZIndex.sceneChanged();
         // Keep the previous lookup generation alive through one complete

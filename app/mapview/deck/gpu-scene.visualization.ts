@@ -54,6 +54,7 @@ interface InstalledSpan {
 }
 
 interface InstalledContribution {
+  presentationDomain: GpuPresentationDomain;
   identity: string;
   revision: number;
   contributionSlot: number;
@@ -94,6 +95,7 @@ interface StagedRender {
 }
 
 interface ReservedContribution {
+  presentationDomain: GpuPresentationDomain;
   identity: string;
   key: bigint;
   slot: number;
@@ -122,6 +124,7 @@ export interface GpuSceneRenderReservation {
 
 /** One independently replaceable subset/style input prepared for a render task. */
 export interface GpuSceneContributionInput {
+  presentationDomain?: GpuPresentationDomain;
   identity: string;
   mapTileKey: string;
   styleOrder: number;
@@ -158,6 +161,7 @@ const NO_PICK_REFERENCES: GpuScenePickFinder = () => [];
 
 /** Deck text datum retained outside the direct vector-buffer upload path. */
 export interface GpuSceneLabel extends GpuLabelRecordView {
+  presentationDomain?: GpuPresentationDomain;
   globalPickIndex: number | null;
   styleOrder: number;
 }
@@ -194,6 +198,7 @@ export interface GpuSceneSnapshot {
 
 /** One persistent primitive/material buffer consumed by the vector layer. */
 export interface GpuSceneMaterialStore {
+  presentationDomain?: GpuPresentationDomain;
   kind: number;
   flags: number;
   styleOrder: number;
@@ -203,6 +208,9 @@ export interface GpuSceneMaterialStore {
   atlasPage: number;
   store: GpuPrimitiveStore;
 }
+
+/** Browser presentation ownership; packet/model formats remain unchanged. */
+export type GpuPresentationDomain = "map" | "drawing";
 
 /** One exact semantic scene object selected for a transient GPU mask. */
 export interface GpuSceneInteractionPick {
@@ -506,6 +514,7 @@ export class GpuScene {
       kind: number;
       flags: number;
       styleOrder: number;
+      presentationDomain: GpuPresentationDomain;
       renderOrder: number;
       stride: number;
       glowColor: [number, number, number, number];
@@ -668,6 +677,7 @@ export class GpuScene {
           revision: entry.expectedRevision,
           mapTileKey: input.mapTileKey,
           styleOrder: input.styleOrder,
+          presentationDomain: input.presentationDomain ?? "map",
           resolvePick: input.resolvePick ?? NO_RESOLVED_PICK,
           findPickReferences: input.findPickReferences ?? NO_PICK_REFERENCES,
           installed: false,
@@ -829,6 +839,7 @@ export class GpuScene {
               activationToken: descriptor.activationToken,
               mapTileKey: reserved.mapTileKey,
               styleOrder: reserved.styleOrder,
+              presentationDomain: reserved.presentationDomain,
               lod: entry.lod,
               origin,
               spans: [],
@@ -853,7 +864,7 @@ export class GpuScene {
         }
         for (const span of descriptor.spans) {
           const stream = packet.streams[span.streamIndex];
-          const store = this.storeFor(stream, reserved.styleOrder);
+          const store = this.storeFor(stream, reserved.styleOrder, reserved.presentationDomain);
           const previousBufferRevision = store.bufferRevision;
           const range = store.allocate(span.recordCount);
           if (store.bufferRevision !== previousBufferRevision) {
@@ -956,6 +967,7 @@ export class GpuScene {
         item.installed.labels = item.labels.map((label) => ({
           ...label,
           styleOrder: item.reserved.styleOrder,
+          presentationDomain: item.reserved.presentationDomain,
           globalPickIndex:
             item.installed.pickingRange &&
             label.localPickIndex < item.installed.pickingRange.recordCount
@@ -969,7 +981,7 @@ export class GpuScene {
         // Take the new references first. Identical orders survive a tile refresh
         // even when that tile was their only owner.
         if (item.installed.zIndexRange) {
-          this.sceneOrder.add(item.installed.zIndexRange.firstRecord, item.installed.zIndices);
+          this.sceneOrder.add(item.installed.zIndexRange.firstRecord, item.installed.zIndices, item.installed.presentationDomain);
         }
         const previous = item.entry.active;
         if (previous) {
@@ -1162,7 +1174,7 @@ export class GpuScene {
   /** Return the authored z-index and fixed primitive pass of one rendered pick. */
   pickOrder(
     globalPickIndex: number,
-  ): { zIndex: number; primitiveOrder: number; styleOrder: number } | undefined {
+  ): { zIndex: number; primitiveOrder: number; styleOrder: number; presentationOrder?: number } | undefined {
     const owned = this.ownedPackedPick(globalPickIndex);
     if (!owned) {
       return undefined;
@@ -1182,6 +1194,7 @@ export class GpuScene {
       zIndex: Number.isFinite(zIndex) ? (zIndex === 0 ? 0 : zIndex) : 0,
       primitiveOrder: record.presentationPrimitiveOrder,
       styleOrder: installed.styleOrder,
+      ...(installed.presentationDomain === "drawing" ? {presentationOrder: 1} : {}),
     };
   }
 
@@ -1381,11 +1394,11 @@ export class GpuScene {
   }
 
   /** Return all active labels as one logical snapshot for the bounded TextLayer host. */
-    labels(): GpuSceneLabel[] {
+    labels(domain?: GpuPresentationDomain): GpuSceneLabel[] {
         const result: GpuSceneLabel[] = [];
         for (const entry of this.contributionByIdentity.values()) {
             const active = entry.active;
-            if (active) {
+            if (active && (!domain || active.presentationDomain === domain)) {
                 result.push(
                     ...active.labels.filter(
                         (label) => label.minLod <= Math.ceil(active.lod),
@@ -1521,14 +1534,16 @@ export class GpuScene {
   }
 
   /** Expose live material stores and immutable layouts to the vector layer. */
-  materialStores(): readonly GpuSceneMaterialStore[] {
+  materialStores(domain?: GpuPresentationDomain): readonly GpuSceneMaterialStore[] {
     const result: GpuSceneMaterialStore[] = [];
     for (const [materialKey, store] of this.storesByMaterial) {
       const layout = this.streamLayoutByMaterial.get(materialKey);
       if (!layout) {
         throw new Error("GPU material store has no stream layout.");
       }
+      if (domain && layout.presentationDomain !== domain) continue;
       result.push({
+        presentationDomain: layout.presentationDomain,
         kind: layout.kind,
         flags: layout.flags,
         styleOrder: layout.styleOrder,
@@ -1607,6 +1622,7 @@ export class GpuScene {
   private storeFor(
     stream: GpuRenderPacketView["streams"][number],
     styleOrder: number,
+    presentationDomain: GpuPresentationDomain,
   ): GpuPrimitiveStore {
     if (
       !Number.isSafeInteger(styleOrder) ||
@@ -1619,7 +1635,10 @@ export class GpuScene {
     // order is a separate bounded draw bucket: unlike tiles, it must remain a
     // model boundary because no-depth and translucent records cannot recover
     // authored paint order from clip-space bias alone.
-    const drawMaterialKey = (stream.materialKey << 32n) | BigInt(styleOrder);
+    // A physical store cannot mix records consumed by different visible hosts.
+    // The additional bit is browser-local, above the native uint64 material key.
+    const drawMaterialKey = (stream.materialKey << 32n) | BigInt(styleOrder) |
+      (presentationDomain === "drawing" ? 1n << 96n : 0n);
     const existingLayout = this.streamLayoutByMaterial.get(drawMaterialKey);
     if (
       existingLayout &&
@@ -1649,6 +1668,7 @@ export class GpuScene {
         kind: stream.kind,
         flags: stream.flags,
         styleOrder,
+        presentationDomain,
         renderOrder: stream.renderOrder,
         stride: stream.recordStride,
         glowColor: [...stream.glowColor],

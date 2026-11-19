@@ -67,6 +67,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
     scene: GpuScene;
     flattenZ: boolean;
     drillPickEligible?: boolean;
+    presentationDomain?: "map" | "drawing";
 }> {
     static override layerName = "GpuTextLayerHost";
 
@@ -97,7 +98,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
 
     /** Materialize one TextLayer per low-cardinality compatibility key, never per tile. */
     override renderLayers(): TextLayer<GpuTextDatum>[] {
-        return this.buckets(this.props.scene.labels())
+        return this.buckets(this.props.scene.labels(this.props.presentationDomain ?? "map"))
             .sort((left, right) => left.styleOrder - right.styleOrder ||
                 left.renderOrder - right.renderOrder ||
                 left.key.localeCompare(right.key))
@@ -152,7 +153,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 ],
                 getZIndexOffset: (label: GpuTextDatum) => label.zIndexOffset,
                 collisionEnabled: bucket.collision,
-                collisionGroup: `${this.props.id}-labels`,
+                collisionGroup: `gpu-scene-${this.props.scene.generation}-labels`,
                 getCollisionPriority: (label: GpuTextDatum) =>
                     label.collisionPriority,
                 characterSet: "auto",
@@ -289,7 +290,8 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
 export function isDeckScreenOverlayLayer(layer: Layer): boolean {
     // A depth-tested preview must draw into the scene while the bridge/terrain depth is present.
     if (layer.id === VERTEX_HOVER_LAYER_ID) return layer.props.parameters?.depthCompare === "always";
-    return layer instanceof GpuTextLayerHost || layer instanceof TextLayer;
+    return layer instanceof GpuTextLayerHost || layer instanceof TextLayer ||
+        (layer.props as {drawingPass?: string}).drawingPass === "labels";
 }
 
 /**
@@ -352,12 +354,14 @@ export class DeckScreenOverlayService implements Effect {
 export function createGpuTextLayerHost(
     id: string,
     scene: GpuScene,
-    flattenZ: boolean
+    flattenZ: boolean,
+    presentationDomain: "map" | "drawing" = "map"
 ): GpuTextLayerHost {
     return new GpuTextLayerHost({
         id,
         data: [],
         scene,
+        presentationDomain,
         flattenZ,
         // Deck evaluates layerFilter against the root composite layer. Keep
         // the host pickable so its eligible TextLayer children participate in

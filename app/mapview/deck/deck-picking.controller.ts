@@ -18,6 +18,7 @@ import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-vie
 import { DeckGltfNodeLayer, DeckGltfPickProxyLayer } from "./deck-gltf-node.layer";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
 import {VIEW_VERTEX_STYLE_ORDER} from "./tile-subset-interaction.model";
+import {DrawingLayer} from "./drawing.layer";
 import { GpuScene } from "./gpu-scene.visualization";
 import { GpuTextLayerHost } from "./gpu-text-layer.host";
 import {
@@ -440,6 +441,7 @@ export class DeckPicking {
         const orderedVectorPicks = candidates
             .filter(candidate => candidate.order !== undefined)
             .sort((left, right) =>
+                (right.order!.presentationOrder ?? 0) - (left.order!.presentationOrder ?? 0) ||
                 right.order!.zIndex - left.order!.zIndex ||
                 right.order!.primitiveOrder - left.order!.primitiveOrder ||
                 left.index - right.index);
@@ -492,7 +494,8 @@ export class DeckPicking {
         );
         if (!this.gpuScene || !Number.isInteger(globalPickIndex) ||
             globalPickIndex < 0 ||
-            (!(picked.layer instanceof ErdblickVectorLayer) &&
+            (!(picked.layer instanceof DrawingLayer) &&
+                !(picked.layer instanceof ErdblickVectorLayer) &&
                 !(picked.sourceLayer instanceof ErdblickVectorLayer))) {
             return undefined;
         }
@@ -508,7 +511,7 @@ export class DeckPicking {
             (picked.object as { globalPickIndex?: unknown } | undefined)
                 ?.globalPickIndex ?? picked.index
         );
-        if ((picked.layer instanceof ErdblickVectorLayer ||
+        if ((picked.layer instanceof DrawingLayer || picked.layer instanceof ErdblickVectorLayer ||
             picked.sourceLayer instanceof ErdblickVectorLayer ||
             picked.layer instanceof GpuTextLayerHost ||
             picked.sourceLayer instanceof GpuTextLayerHost) &&
