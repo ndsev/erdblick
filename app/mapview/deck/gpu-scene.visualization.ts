@@ -8,6 +8,7 @@ import type { TileFeatureId } from "../../inspection/inspection.model";
 import { featurePickIdentityKey, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
 import { sipHash64Hex } from "../../utils/hash.util";
 import {
+    GpuMaterialFlag,
     GpuRenderPacketView,
     type GpuLabelRecordView,
     type GpuPickRecordView,
@@ -543,6 +544,7 @@ export class GpuScene {
   private nextActivationToken = 0;
   private _revision = 0;
   private _presentationRevision = 0;
+  private presentedMaterialFlags = 0;
   private labelCount = 0;
   private lastZIndexUpdateMs = 0;
   private lastContributionLookupRows = 0;
@@ -1393,6 +1395,7 @@ export class GpuScene {
       return;
     }
     this.destroyed = true;
+    this.presentedMaterialFlags = 0;
     for (const store of this.storesByMaterial.values()) {
       store.destroy();
     }
@@ -1423,6 +1426,16 @@ export class GpuScene {
     return this._presentationRevision;
   }
 
+  /**
+   * An overlay can contribute a visible or pickable pixel only if its support
+   * surface is also drawn. Keep this in step with the published buffer bounds
+   * so every screen and picking pass can answer it without walking the tiles.
+   */
+  get hasSemanticOverlays(): boolean {
+    const pair = GpuMaterialFlag.SemanticSupport | GpuMaterialFlag.SemanticOverlay;
+    return (this.presentedMaterialFlags & pair) === pair;
+  }
+
   /** Publish admitted material buffers as one coherent model-visible scene revision. */
   publishPresentation(): boolean {
     if (this.poisoned) {
@@ -1438,13 +1451,18 @@ export class GpuScene {
         this.releaseInstalled(installed);
       }
       this.presentationReleases.length = 0;
-      for (const store of this.storesByMaterial.values()) {
+      let flags = 0;
+      for (const [key, store] of this.storesByMaterial) {
         store.publish();
+        if (store.presentedHighWaterRecord > 0) {
+          flags |= this.streamLayoutByMaterial.get(key)!.flags;
+        }
       }
       this.originLookup.publish();
       this.contributionLookup.publish();
       this.zIndexLookup.publish();
       this.orderAddressLookup.publish();
+      this.presentedMaterialFlags = flags;
       this._presentationRevision = this._revision;
       return true;
     } catch (error) {

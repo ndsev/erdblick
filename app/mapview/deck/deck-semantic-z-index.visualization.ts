@@ -284,6 +284,7 @@ export class DeckSemanticZIndex implements Effect {
     private overlayFramebuffer: Framebuffer | null = null;
     private supportLayer: ErdblickVectorLayer | null = null;
     private overlayLayer: ErdblickVectorLayer | null = null;
+    private compositeReady = false;
 
     /** Keep generated hidden and composite layers in the same stable view registry. */
     constructor(private readonly layerRegistry: DeckLayerRegistry) {}
@@ -374,12 +375,17 @@ export class DeckSemanticZIndex implements Effect {
         this.layerRegistry.remove(PICKING_LAYER_ID);
         this.supportLayer = null;
         this.overlayLayer = null;
+        this.compositeReady = false;
     }
 
     /** Render physical support ownership first and local overlay winners second. */
     preRender(options: PreRenderOptions): void {
-        if (!this.context || !this.pass ||
-            !this.supportLayer || !this.overlayLayer) {
+        // Picking uses the same targets as the screen pass. An ordinary map
+        // needs neither target, and a previous frame's result must expire when
+        // its last overlay or support tile leaves the published scene.
+        this.compositeReady = false;
+        if (!this.context || !this.pass || !this.overlayLayer ||
+            !this.supportLayer?.props.scene.hasSemanticOverlays) {
             return;
         }
         const size = this.context.device.canvasContext?.getDrawingBufferSize();
@@ -429,10 +435,14 @@ export class DeckSemanticZIndex implements Effect {
                 }
             }
         });
+        this.compositeReady = true;
     }
 
-    /** Expose completed textures to the ordinary fullscreen composite layer. */
+    /** Expose textures only after this frame produced both inputs. */
     compositeInput(): {overlayColor: Texture; supportDepth: Texture} | null {
+        if (!this.compositeReady || !this.supportLayer?.props.scene.hasSemanticOverlays) {
+            return null;
+        }
         const overlayColor = this.overlayFramebuffer
             ?.colorAttachments[0]?.texture;
         const supportDepth = this.supportFramebuffer

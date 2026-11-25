@@ -168,6 +168,7 @@ interface PacketOptions {
   featureId?: string;
   label?: string;
   materialKey?: bigint;
+  materialFlags?: number;
   navigationAltitude?: number;
   /** A second authored style channel labels the same semantic target as the marker. */
   separateLabelPick?: boolean;
@@ -256,7 +257,7 @@ function pointPacket(
   table(view, 152, zIndexOffset, 1);
 
   view.setUint16(streamOffset, GpuPrimitiveKind.Point, true);
-  view.setUint16(streamOffset + 2, GpuMaterialFlag.DepthTest, true);
+  view.setUint16(streamOffset + 2, options.materialFlags ?? GpuMaterialFlag.DepthTest, true);
   view.setBigUint64(streamOffset + 4, options.materialKey ?? 7n, true);
   view.setUint32(streamOffset + 12, POINT_BYTES, true);
   view.setUint32(streamOffset + 16, 1, true);
@@ -595,6 +596,33 @@ describe("GpuScene contribution lifecycle", () => {
       stores: [{ highWaterRecords: 2, fragmentedRecords: 0 }],
     });
     expect(scene.materialStores()).toHaveLength(1);
+  });
+
+  it("enables semantic compositing only when both roles reach the same presentation", () => {
+    const { scene } = createScene();
+    const install = (identity: string, flags: number) => {
+      const reservation = scene.prepareRender("origin", [11, 48, 0], [
+        { identity, mapTileKey: identity, styleOrder: 0, lod: 7 },
+      ]);
+      scene.applyPacket(pointPacket(reservation, { materialKey: BigInt(flags), materialFlags: flags }), reservation);
+      scene.finishRender(reservation);
+    };
+    install("road", GpuMaterialFlag.DepthTest);
+    install("overlay", GpuMaterialFlag.SemanticOverlay);
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(false);
+    install("support", GpuMaterialFlag.SemanticSupport);
+    expect(scene.hasSemanticOverlays).toBe(false);
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(true);
+    scene.removeContribution("support");
+    expect(scene.hasSemanticOverlays).toBe(true);
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(false);
+    install("support", GpuMaterialFlag.SemanticSupport);
+    scene.removeContribution("overlay");
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(false);
   });
 
   it("partitions draw buffers by bounded style order rather than by tile", () => {

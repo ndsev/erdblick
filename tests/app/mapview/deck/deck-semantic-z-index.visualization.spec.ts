@@ -83,7 +83,8 @@ function createRenderHarness() {
         remove: (id: string) => layers.delete(id)
     } as never);
     service.setup({device} as never);
-    service.bindScene({} as never, false);
+    const scene = {hasSemanticOverlays: true};
+    service.bindScene(scene as never, false);
     const render = vi.spyOn(LayersPass.prototype, "render").mockImplementation(() => {});
     const preRender = () => service.preRender({
         isPicking: false,
@@ -91,7 +92,7 @@ function createRenderHarness() {
         layers: [],
         pass: "screen"
     } as never);
-    return {service, size, textures, framebuffers, layers, device, render, preRender};
+    return {scene, service, size, textures, framebuffers, layers, device, render, preRender};
 }
 
 describe("DeckSemanticZIndex", () => {
@@ -260,6 +261,45 @@ describe("DeckSemanticZIndex", () => {
         }
     });
 
+    it("skips both passes on ordinary maps and expires a previous overlay for screen and picking", () => {
+        const {service, scene, render, size, preRender, device} = createRenderHarness();
+        const pick = () => service.preRender({isPicking: true, viewports: [], layers: []} as never);
+        scene.hasSemanticOverlays = false;
+        preRender();
+        pick();
+        expect(render).not.toHaveBeenCalled();
+        expect(device.createFramebuffer).not.toHaveBeenCalled();
+        expect(service.compositeInput()).toBeNull();
+
+        scene.hasSemanticOverlays = true;
+        preRender();
+        const firstInput = service.compositeInput();
+        expect(firstInput).not.toBeNull();
+        expect(render).toHaveBeenCalledTimes(2);
+
+        scene.hasSemanticOverlays = false;
+        expect(service.compositeInput()).toBeNull();
+        pick();
+        preRender();
+        expect(render).toHaveBeenCalledTimes(2);
+
+        scene.hasSemanticOverlays = true;
+        expect(service.compositeInput()).toBeNull();
+        pick();
+        expect(service.compositeInput()).toEqual(firstInput);
+        expect(render).toHaveBeenCalledTimes(4);
+        expect(device.createFramebuffer).toHaveBeenCalledTimes(2);
+
+        size[0] = 0;
+        preRender();
+        expect(service.compositeInput()).toBeNull();
+        size[0] = 16;
+        preRender();
+        service.unbindScene();
+        expect(service.compositeInput()).toBeNull();
+        service.cleanup();
+    });
+
     it("allows Deck picking to encode its layer id without alpha-blending object ids", () => {
         const {service, layers, device} = createRenderHarness();
         const layer = layers.get("builtin/semantic-z-index-picking")!;
@@ -321,7 +361,7 @@ describe("DeckSemanticZIndex", () => {
             colorAttachments: [{texture: overlayColor}],
             depthStencilAttachment: {texture: {}}
         };
-        internal.supportLayer = {};
+        internal.supportLayer = {props: {scene: {hasSemanticOverlays: true}}};
         internal.overlayLayer = {setSemanticSupportTexture};
 
         service.preRender({
