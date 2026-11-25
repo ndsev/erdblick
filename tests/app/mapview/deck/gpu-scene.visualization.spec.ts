@@ -67,8 +67,9 @@ class FakeTexture {
     readonly id: string,
     readonly width: number,
     readonly height: number,
+    readonly components: number,
   ) {
-    this.values = new Float32Array(width * height * 4);
+    this.values = new Float32Array(width * height * this.components);
   }
 
   /** Records one compact origin, contribution, or mask-table upload. */
@@ -94,10 +95,10 @@ class FakeTexture {
     const x = region.x ?? 0;
     const y = region.y ?? 0;
     for (let row = 0; row < region.height; ++row) {
-      const sourceOffset = row * region.width * 4;
-      const destinationOffset = ((y + row) * this.width + x) * 4;
+      const sourceOffset = row * region.width * this.components;
+      const destinationOffset = ((y + row) * this.width + x) * this.components;
       this.values.set(
-        copied.subarray(sourceOffset, sourceOffset + region.width * 4),
+        copied.subarray(sourceOffset, sourceOffset + region.width * this.components),
         destinationOffset,
       );
     }
@@ -128,8 +129,8 @@ class FakeDevice {
   }
 
   /** Allocates one scene lookup texture with observable dimensions. */
-  createTexture(props: { id: string; width: number; height: number }): Texture {
-    const texture = new FakeTexture(props.id, props.width, props.height);
+  createTexture(props: { id: string; width: number; height: number; format: string }): Texture {
+    const texture = new FakeTexture(props.id, props.width, props.height, props.format === "r32float" ? 1 : 4);
     if (props.id === this.failNextTextureWriteId) {
       texture.failNextWrite = true;
       this.failNextTextureWriteId = null;
@@ -364,6 +365,13 @@ function activeTexture(device: FakeDevice, id: string): FakeTexture {
     throw new Error(`No active fake texture named '${id}'.`);
   }
   return texture;
+}
+
+/** Read the same local address and shared rank that a vector vertex sees. */
+function publishedOrder(device: FakeDevice, localSlot: number): Float32Array {
+  const slot = activeTexture(device, "erdblick-gpu-order-addresses").values[localSlot];
+  const table = activeTexture(device, "erdblick-gpu-z-index-table");
+  return table.values.subarray(slot * 4, slot * 4 + 4);
 }
 
 describe("GpuScene contribution lifecycle", () => {
@@ -676,9 +684,7 @@ describe("GpuScene contribution lifecycle", () => {
     expect(new Set(new Float32Array([65535, 65535.0001])).size).toBe(1);
     expect(scene.snapshot().zIndexHighWater).toBe(2);
     scene.publishPresentation();
-    const texture = activeTexture(device, "erdblick-gpu-z-index-table");
-    const ranked = texture.values;
-    expect(ranked[4]).toBeGreaterThan(ranked[0]);
+    expect(publishedOrder(device, 1)[0]).toBeGreaterThan(publishedOrder(device, 0)[0]);
   });
 
   it("assigns matching semantic ties the same depth across tile contributions", () => {
@@ -708,11 +714,9 @@ describe("GpuScene contribution lifecycle", () => {
     }
 
     scene.publishPresentation();
-    const zTexture = activeTexture(device, "erdblick-gpu-z-index-table");
-    const ranked = zTexture.values;
-    expect(ranked[0]).toBe(ranked[4]);
-    expect(ranked[1]).toBe(0);
-    expect(ranked[5]).toBe(0);
+    expect(publishedOrder(device, 0)[0]).toBe(publishedOrder(device, 1)[0]);
+    expect(publishedOrder(device, 0)[1]).toBe(0);
+    expect(publishedOrder(device, 1)[1]).toBe(0);
     const contributionTexture = activeTexture(
       device,
       "erdblick-gpu-contribution-table",
@@ -751,11 +755,7 @@ describe("GpuScene contribution lifecycle", () => {
     }
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    expect(ranked[0]).not.toBe(ranked[4]);
+    expect(publishedOrder(device, 0)[0]).not.toBe(publishedOrder(device, 1)[0]);
   });
 
   it("does not invent tie depth for un-authored geometry", () => {
@@ -789,12 +789,8 @@ describe("GpuScene contribution lifecycle", () => {
     install("authored", 3, 19, 10);
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    expect(ranked[0]).toBe(ranked[4]);
-    expect(ranked[8]).toBeGreaterThan(ranked[0]);
+    expect(publishedOrder(device, 0)[0]).toBe(publishedOrder(device, 1)[0]);
+    expect(publishedOrder(device, 2)[0]).toBeGreaterThan(publishedOrder(device, 0)[0]);
   });
 
   it("retains tie separation when many unrelated authored depths consume the scene", () => {
@@ -835,16 +831,12 @@ describe("GpuScene contribution lifecycle", () => {
     }
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
     const tiedOffsets = Array.from(
       { length: tiedCount },
-      (_, index) => ranked[index * 4],
+      (_, index) => publishedOrder(device, index)[0],
     );
     expect(new Set(tiedOffsets).size).toBe(tiedCount);
-    expect(ranked[tiedCount * 4]).toBeGreaterThan(Math.max(...tiedOffsets));
+    expect(publishedOrder(device, tiedCount)[0]).toBeGreaterThan(Math.max(...tiedOffsets));
   });
 
   it("bounds dense depth ranks without collapsing isolated authored tiers", () => {
@@ -872,11 +864,7 @@ describe("GpuScene contribution lifecycle", () => {
     });
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    const offsets = zIndices.map((_, index) => ranked[index * 4]);
+    const offsets = zIndices.map((_, index) => publishedOrder(device, index)[0]);
     expect(new Set(offsets).size).toBeLessThanOrEqual(4096);
     expect(offsets[0]).toBeLessThan(offsets[1]);
     expect(offsets[1]).toBeLessThan(offsets[2]);
@@ -912,11 +900,7 @@ describe("GpuScene contribution lifecycle", () => {
     });
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    const offsets = zIndices.map((_, index) => ranked[index * 4]);
+    const offsets = zIndices.map((_, index) => publishedOrder(device, index)[0]);
     const distinctOffsets = [...new Set(offsets)].sort(
       (left, right) => left - right,
     );
@@ -979,7 +963,7 @@ describe("GpuScene contribution lifecycle", () => {
     expect(activeTexture(device, "erdblick-gpu-z-index-table")).toBeTruthy();
   });
 
-  it("uploads only a new row when an admission reuses the order domain", () => {
+  it("uploads only an address when a tile reuses an existing order", () => {
     const { device, scene } = createScene();
     const install = (identity: string, tileId: number) => {
       const reservation = scene.prepareRender(
@@ -1002,19 +986,22 @@ describe("GpuScene contribution lifecycle", () => {
     scene.publishPresentation();
     const texture = activeTexture(device, "erdblick-gpu-z-index-table");
     const writeCount = texture.writes.length;
+    const addresses = activeTexture(device, "erdblick-gpu-order-addresses");
+    const addressWrites = addresses.writes.length;
 
     install("third", 3);
     scene.publishPresentation();
 
     expect(activeTexture(device, "erdblick-gpu-z-index-table")).toBe(texture);
-    expect(texture.writes).toHaveLength(writeCount + 1);
-    expect(texture.writes.at(-1)).toMatchObject({
-      data: { byteLength: 16 },
+    expect(texture.writes).toHaveLength(writeCount);
+    expect(addresses.writes).toHaveLength(addressWrites + 1);
+    expect(addresses.writes.at(-1)).toMatchObject({
+      data: { byteLength: 4 },
       options: { x: 2, y: 0, width: 1, height: 1 },
     });
     expect(scene.snapshot()).toMatchObject({
       lastContributionLookupRows: 1,
-      lastZIndexLookupRows: 1,
+      lastZIndexLookupRows: 0,
     });
   });
 
@@ -1185,7 +1172,7 @@ describe("GpuScene contribution lifecycle", () => {
     const presentedZIndex = scene.zIndexTexture;
     const replacement = scene.prepareRender("origin", [11, 48, 0], input);
     scene.applyPacket(
-      pointPacket(replacement, { featureId: "Road.2", zIndex: 10 }),
+      pointPacket(replacement, { featureId: "Road.2", zIndex: 20 }),
       replacement,
     );
     scene.finishRender(replacement);

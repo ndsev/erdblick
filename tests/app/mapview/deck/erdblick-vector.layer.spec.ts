@@ -247,6 +247,7 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
     };
@@ -288,6 +289,7 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
     };
@@ -326,6 +328,7 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
     };
@@ -354,6 +357,7 @@ describe("ErdblickVectorLayer model order", () => {
       presentationRevision: 1,
       originTexture: oldOrigin,
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
@@ -393,6 +397,7 @@ describe("ErdblickVectorLayer model order", () => {
       presentationRevision: 1,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
@@ -439,6 +444,7 @@ describe("ErdblickVectorLayer model order", () => {
       presentationRevision: 1,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
@@ -475,6 +481,7 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
     };
@@ -582,6 +589,7 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
     };
@@ -625,6 +633,7 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
       lookupTextureWidth: 1024,
     };

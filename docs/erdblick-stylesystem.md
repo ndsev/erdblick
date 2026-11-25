@@ -804,16 +804,15 @@ z-index-expression: >
   properties.effectiveRenderOrder
 ```
 
-The renderer treats values as ordinal rather than as metres. It retains them as
-64-bit values until each compatible render-buffer arena rank-compresses them,
-and retains first-emitted order through bounded same-rank tie buckets. It sends
-only a tiny clip-space depth bias to the GPU. The shader applies the bias after
-projection as `bias * clip.w`, so its effect does not grow or shrink with camera
-distance. Shared arenas recompute the ranks after tile contributions are
-merged, which keeps overlapping features from adjacent render blocks in the
-same order. Values in unrelated primitive/depth/billboard buckets do not
-establish a global scene graph; the normal Deck layer order remains the outer
-ordering boundary.
+The renderer sorts authored values at 64-bit precision and uses a small
+clip-space depth bias to separate coplanar geometry. The shader applies the
+bias after projection as `bias * clip.w`, so the separation stays consistent
+as the camera moves. Ties share a bounded set of depth steps.
+
+Tiles that use the same value, tie breaker and semantic group refer to the same
+GPU rank. When a pan changes the visible orders, the renderer updates a shared
+rank once for every tile that uses it. The ordinary Deck layer order still
+determines how separate draw passes compose.
 
 NDS.Classic sources expose `properties.effectiveRenderOrder` on every eligible
 BMD and Routing feature. Classicsource resolves predecessor inheritance from

@@ -5,6 +5,7 @@ import type { ShaderModule } from "@luma.gl/shadertools";
 export interface GpuSceneShaderProps {
   originTexture: Texture;
   contributionTexture: Texture;
+  orderAddressTexture: Texture;
   zIndexTexture: Texture;
   lookupTextureWidth: number;
   flattenZ: boolean;
@@ -49,6 +50,7 @@ const GPU_SCENE_VERTEX_SOURCE = `\
 // origins need full RGBA32F precision on both the uniforms and the parameter.
 uniform highp sampler2D gpuSceneOriginTexture;
 uniform highp sampler2D gpuSceneContributionTexture;
+uniform highp sampler2D gpuSceneOrderAddressTexture;
 uniform highp sampler2D gpuSceneZIndexTexture;
 
 flat out float gpuScene_vSemanticGroup;
@@ -265,9 +267,12 @@ vec4 gpuScene_zIndexMetadata(
   if (contribution.w < 0.0) {
     return vec4(0.0);
   }
-  uint zIndexSlot = uint(contribution.w + 0.5) +
+  uint addressSlot = uint(contribution.w) +
     (localZIndex & GPU_SCENE_LOCAL_Z_INDEX_MASK);
-  return gpuScene_lookup(gpuSceneZIndexTexture, zIndexSlot);
+  // Packet-local indices address shared ranks so a pan can update every copy
+  // of the same drawing order with a single texture write.
+  uint rankSlot = uint(gpuScene_lookup(gpuSceneOrderAddressTexture, addressSlot).r);
+  return gpuScene_lookup(gpuSceneZIndexTexture, rankSlot);
 }
 
 void gpuScene_applyDepthBias(
@@ -326,6 +331,7 @@ export const gpuSceneShaderModule = {
     if (
       !props?.originTexture ||
       !props.contributionTexture ||
+      !props.orderAddressTexture ||
       !props.zIndexTexture ||
       props.lookupTextureWidth === undefined ||
       props.flattenZ === undefined ||
@@ -348,6 +354,7 @@ export const gpuSceneShaderModule = {
       disabledPickIndices3: disabledMatrix(disabled, 48),
       gpuSceneOriginTexture: props.originTexture,
       gpuSceneContributionTexture: props.contributionTexture,
+      gpuSceneOrderAddressTexture: props.orderAddressTexture,
       gpuSceneZIndexTexture: props.zIndexTexture,
     };
   },

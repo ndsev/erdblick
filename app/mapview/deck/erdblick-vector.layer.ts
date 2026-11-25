@@ -311,6 +311,7 @@ function sameSceneShaderProps(
     !!left &&
     left.originTexture === right.originTexture &&
     left.contributionTexture === right.contributionTexture &&
+    left.orderAddressTexture === right.orderAddressTexture &&
     left.zIndexTexture === right.zIndexTexture &&
     left.lookupTextureWidth === right.lookupTextureWidth &&
     left.flattenZ === right.flattenZ &&
@@ -800,13 +801,15 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
   private currentSceneShaderProps(): GpuSceneShaderProps | null {
     const originTexture = this.props.scene.originTexture;
     const contributionTexture = this.props.scene.contributionTexture;
+    const orderAddressTexture = this.props.scene.orderAddressTexture;
     const zIndexTexture = this.props.scene.zIndexTexture;
-    if (!originTexture || !contributionTexture || !zIndexTexture) {
+    if (!originTexture || !contributionTexture || !orderAddressTexture || !zIndexTexture) {
       return null;
     }
     const next: GpuSceneShaderProps = {
       originTexture,
       contributionTexture,
+      orderAddressTexture,
       zIndexTexture,
       lookupTextureWidth: this.props.scene.lookupTextureWidth,
       flattenZ: this.props.flattenZ,
@@ -1067,8 +1070,9 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
   private bindShaderProps(): boolean {
     const originTexture = this.props.scene.originTexture;
     const contributionTexture = this.props.scene.contributionTexture;
+    const orderAddressTexture = this.props.scene.orderAddressTexture;
     const zIndexTexture = this.props.scene.zIndexTexture;
-    if (!originTexture || !contributionTexture || !zIndexTexture) {
+    if (!originTexture || !contributionTexture || !orderAddressTexture || !zIndexTexture) {
       return false;
     }
     if (
@@ -1089,6 +1093,7 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
         gpuScene: {
           originTexture,
           contributionTexture,
+          orderAddressTexture,
           zIndexTexture,
           lookupTextureWidth: this.props.scene.lookupTextureWidth,
           flattenZ: this.props.flattenZ,
