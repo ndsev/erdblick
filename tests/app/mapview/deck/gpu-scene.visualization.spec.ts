@@ -1068,6 +1068,25 @@ describe("GpuScene contribution lifecycle", () => {
     expect(scene.snapshot().lastZIndexLookupRows).toBe(2);
   });
 
+  it("shares worker owner keys while retained and gives a reopened tile fresh keys", () => {
+    const { scene } = createScene();
+    const request = () => scene.prepareRender("tile origin", [11, 48, 0], [
+      { identity: "road style", mapTileKey: "tile", styleOrder: 0, lod: 7 },
+    ]);
+    const first = request();
+    const replacement = request();
+    expect(first.origin.key).toBe(replacement.origin.key);
+    expect(first.contributions[0].key).toBe(replacement.contributions[0].key);
+    scene.finishRender(first);
+    scene.finishRender(replacement);
+    scene.removeContribution("road style");
+    const reopened = request();
+    expect(reopened.origin.slot).toBe(first.origin.slot);
+    expect(reopened.origin.key).not.toBe(first.origin.key);
+    expect(reopened.contributions[0].key).not.toBe(first.contributions[0].key);
+    scene.finishRender(reopened);
+  });
+
   it("rejects a superseded packet without replacing the visible revision", () => {
     const { scene } = createScene();
     const input = [

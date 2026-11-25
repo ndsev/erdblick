@@ -6,7 +6,6 @@
 import { Texture, type Device } from "@luma.gl/core";
 import type { TileFeatureId } from "../../inspection/inspection.model";
 import { featurePickIdentityKey, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
-import { sipHash64Hex } from "../../utils/hash.util";
 import {
     GpuMaterialFlag,
     GpuRenderPacketView,
@@ -540,6 +539,10 @@ export class GpuScene {
     StagedRender
   >();
   private readonly presentationReleases: InstalledContribution[] = [];
+  // Worker packets echo these opaque keys alongside the scene generation.
+  // Tiles share an owner while it is retained. Reopening a retired identity
+  // gets a fresh key, even if the allocator reuses its previous physical slot.
+  private nextOwnerKey = 0n;
   private packetSequence = 0;
   private nextActivationToken = 0;
   private _revision = 0;
@@ -1959,7 +1962,7 @@ export class GpuScene {
       }
       return existing;
     }
-    const key = this.uniqueHash(identity, "gpu-origin-v1", this.originsByKey);
+    const key = ++this.nextOwnerKey;
     const slotRange = this.originSlots.allocate(1);
     const initialPosition: [number, number, number] = position ?? [0, 0, 0];
     const entry: OriginEntry = {
@@ -2012,17 +2015,13 @@ export class GpuScene {
     entry.resolved = true;
   }
 
-  /** Reserve one collision-checked producer identity; revisions own GPU slots. */
+  /** Reserve the producer key shared by its active and in-flight revisions. */
   private reserveContribution(identity: string): ContributionEntry {
     const existing = this.contributionByIdentity.get(identity);
     if (existing) {
       return existing;
     }
-    const key = this.uniqueHash(
-      identity,
-      "gpu-contribution-v1",
-      this.contributionByKey,
-    );
+    const key = ++this.nextOwnerKey;
     const entry: ContributionEntry = {
       identity,
       key,
@@ -2068,19 +2067,6 @@ export class GpuScene {
     }
     this.contributionByIdentity.delete(entry.identity);
     this.contributionByKey.delete(entry.key);
-  }
-
-  /** Produce a deterministic 64-bit key and fail rather than conflate collisions. */
-  private uniqueHash<T>(
-    identity: string,
-    namespace: string,
-    existing: Map<bigint, T>,
-  ): bigint {
-    const key = BigInt(`0x${sipHash64Hex(identity, namespace)}`);
-    if (existing.has(key)) {
-      throw new Error(`GPU scene key collision for '${identity}'.`);
-    }
-    return key;
   }
 
   /** Permanently reject this renderer generation after an unsafe partial publish. */
