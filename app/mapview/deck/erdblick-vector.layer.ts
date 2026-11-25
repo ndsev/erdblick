@@ -313,7 +313,6 @@ function sameSceneShaderProps(
     left.contributionTexture === right.contributionTexture &&
     left.orderAddressTexture === right.orderAddressTexture &&
     left.zIndexTexture === right.zIndexTexture &&
-    left.lookupTextureWidth === right.lookupTextureWidth &&
     left.flattenZ === right.flattenZ &&
     left.primitiveDepthBias === right.primitiveDepthBias &&
     left.semanticRole === right.semanticRole &&
@@ -811,7 +810,6 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
       contributionTexture,
       orderAddressTexture,
       zIndexTexture,
-      lookupTextureWidth: this.props.scene.lookupTextureWidth,
       flattenZ: this.props.flattenZ,
       primitiveDepthBias: 0,
       semanticRole: 0,
@@ -1095,7 +1093,6 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
           contributionTexture,
           orderAddressTexture,
           zIndexTexture,
-          lookupTextureWidth: this.props.scene.lookupTextureWidth,
           flattenZ: this.props.flattenZ,
           primitiveDepthBias: primitiveDepthBias(item.source.kind),
           semanticRole: semanticRole(item.source.flags),

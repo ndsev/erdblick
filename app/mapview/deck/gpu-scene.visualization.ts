@@ -22,7 +22,8 @@ import {
 import { GpuRangeAllocator, type GpuRecordRange } from "./gpu-range-allocator.model";
 import { GpuSceneOrder, type GpuLookupUpdate } from "./gpu-scene-order.model";
 
-const LOOKUP_TEXTURE_WIDTH = 1024;
+/** All scene lookup textures grow vertically. Vertex programs use this same fixed row stride. */
+export const GPU_SCENE_LOOKUP_WIDTH = 1024;
 const MAX_PICKING_INDEX = 0x00ff_fffe;
 const MAX_ACTIVATION_TOKEN = 0x00ff_ffff;
 
@@ -332,11 +333,11 @@ class FloatLookupTable {
       let remainingTexels = slotCount * this.texelsPerSlot;
       let sourceValue = 0;
       while (remainingTexels > 0) {
-        const x = texelOffset % LOOKUP_TEXTURE_WIDTH;
-        const y = Math.floor(texelOffset / LOOKUP_TEXTURE_WIDTH);
+        const x = texelOffset % GPU_SCENE_LOOKUP_WIDTH;
+        const y = Math.floor(texelOffset / GPU_SCENE_LOOKUP_WIDTH);
         const width = Math.min(
           remainingTexels,
-          LOOKUP_TEXTURE_WIDTH - x,
+          GPU_SCENE_LOOKUP_WIDTH - x,
         );
         this.gpuTexture!.writeData(
           source.subarray(sourceValue, sourceValue + width * this.componentsPerTexel),
@@ -424,16 +425,16 @@ class FloatLookupTable {
     }
     const requiredTexels = requiredSlots * this.texelsPerSlot;
     let height = Math.max(1, this.gpuTexture?.height ?? 1);
-    while (height * LOOKUP_TEXTURE_WIDTH < requiredTexels) {
+    while (height * GPU_SCENE_LOOKUP_WIDTH < requiredTexels) {
       height *= 2;
     }
-    const nextValues = new Float32Array(height * LOOKUP_TEXTURE_WIDTH * this.componentsPerTexel);
+    const nextValues = new Float32Array(height * GPU_SCENE_LOOKUP_WIDTH * this.componentsPerTexel);
     nextValues.set(this.values);
     const nextTexture = this.device.createTexture({
       id: this.id,
       dimension: "2d",
       format: this.componentsPerTexel === 1 ? "r32float" : "rgba32float",
-      width: LOOKUP_TEXTURE_WIDTH,
+      width: GPU_SCENE_LOOKUP_WIDTH,
       height,
       usage: Texture.SAMPLE | Texture.COPY_DST,
       sampler: {
@@ -445,7 +446,7 @@ class FloatLookupTable {
     });
     try {
       nextTexture.writeData(nextValues, {
-        width: LOOKUP_TEXTURE_WIDTH,
+        width: GPU_SCENE_LOOKUP_WIDTH,
         height,
       });
       this._uploadedBytes += nextValues.byteLength;
@@ -459,7 +460,7 @@ class FloatLookupTable {
     this.gpuTexture = nextTexture;
     this.values = nextValues;
     this.capacitySlots = Math.floor(
-      (height * LOOKUP_TEXTURE_WIDTH) / this.texelsPerSlot,
+      (height * GPU_SCENE_LOOKUP_WIDTH) / this.texelsPerSlot,
     );
     this._revision += 1;
   }
@@ -1509,10 +1510,6 @@ export class GpuScene {
 
   get zIndexTexture(): Texture | null {
     return this.zIndexLookup.texture;
-  }
-
-  get lookupTextureWidth(): number {
-    return LOOKUP_TEXTURE_WIDTH;
   }
 
   /** Exclusive scene-global picking bound required by sparse target textures. */

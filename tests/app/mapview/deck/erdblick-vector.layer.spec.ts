@@ -249,7 +249,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -291,7 +290,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -330,7 +328,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -359,7 +356,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
     };
     const layer = new ErdblickVectorLayer({
@@ -399,7 +395,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
     };
     const layer = new ErdblickVectorMaskLayer({
@@ -446,7 +441,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
     };
     const layer = new ErdblickVectorMaskLayer({
@@ -483,7 +477,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -591,7 +584,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const [surfaceLayer, vectorLayer] = createErdblickVectorLayers(
       "vector",
@@ -635,7 +627,6 @@ describe("ErdblickVectorLayer model order", () => {
       contributionTexture: {},
       orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
