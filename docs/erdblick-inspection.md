@@ -241,10 +241,13 @@ Inspection is also a useful handoff tool:
 - **GeoJSON export** – export the current inspected selection as a GeoJSON FeatureCollection.
 - **Browser history** – the browser’s Back and Forward buttons walk through previous inspection layouts.
 
-Expand **Geometry** to see the original vertices. A collapsed vertex shows its
-measurements and three coordinate values in separate bubbles, with their units.
-Click a bubble to reveal its field. Expanding the vertex shows each value on its
-own named row, including **longitude**, **latitude** and **height**.
+Expand **Geometry** to see the original vertices. Each vertex shows **longitude**,
+**latitude** and **height** first, followed by its measurements. Click a bubble
+to reveal its field. The panel displays numbers with up to eight decimal places.
+GeoJSON exports and searches use the original values.
+
+Selecting a vertex shows its geometry name and vertex index in the panel header,
+for example **geometry ADAS, vertex 3**. An unnamed geometry uses its index.
 
 The badge on a measurement row names the owning attribute. **Open source record**
 jumps to the original array value that produced the reading. For an interpolated

@@ -219,16 +219,16 @@ export class InspectionFeatureTile {
         }
     }
 
-    /** Resolve the host ID for a feature, attribute, relation or shape-point selection. */
-    contains(featureId: string): boolean {
+    /** Borrow the named host while its restricted tile is open. The callback can retain copied values. */
+    peekFeature<T>(baseFeatureId: string, read: (feature: Feature) => T): T | null {
         return this.peek(layer => {
-            const feature = layer.find(stripFeatureInspectionTarget(featureId));
+            const feature = layer.find(baseFeatureId);
             try {
-                return !feature.isNull();
+                return feature.isNull() ? null : read(feature);
             } finally {
                 feature.delete();
             }
-        }) ?? false;
+        });
     }
 }
 
@@ -239,7 +239,9 @@ export class InspectionFeatureTile {
 export class FeatureWrapper implements TileFeatureId {
     constructor(
         readonly featureId: string,
-        readonly featureTile: InspectionFeatureTile
+        readonly featureTile: InspectionFeatureTile,
+        /** Presentation metadata from this snapshot. Selection links keep the original geometry ordinal. */
+        readonly pointGeometryName?: string
     ) { }
 
     get mapTileKey(): string {
@@ -250,21 +252,8 @@ export class FeatureWrapper implements TileFeatureId {
      * Borrow a native feature only for this synchronous callback. Missing features
      * return null; the feature and tile wrappers are deleted before this call returns.
      */
-    peek<T>(callback: (feature: any) => T): T | null {
-        return this.featureTile.peek(layer => {
-            const feature = layer.find(
-                stripFeatureInspectionTarget(this.featureId)
-            );
-            if (feature.isNull()) {
-                feature.delete();
-                return null;
-            }
-            try {
-                return callback(feature);
-            } finally {
-                feature.delete();
-            }
-        });
+    peek<T>(callback: (feature: Feature) => T): T | null {
+        return this.featureTile.peekFeature(stripFeatureInspectionTarget(this.featureId), callback);
     }
 
     equals(other: FeatureWrapper | null): boolean {

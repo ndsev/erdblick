@@ -57,13 +57,15 @@ describe("native shape-point streams in the browser WASM", () => {
                             // The ordinary feature opens with decoded readings at its original
                             // vertices. Detailed contributor links are loaded for a selected point.
                             const featureTree = feature.inspectionModel();
+                            expect(feature.shapePointGeometryName(geometryOrdinal)).toBe(expected.row.geometryName);
+                            expect(feature.shapePointGeometryName(0xffffffff)).toBe("");
                             const geometry = child(featureTree, "Geometry");
                             const preview = child(child(geometry, geometryOrdinal), pointIndex);
                             const axes = ["longitude", "latitude", "height"];
                             const coordinates = axes.map(key => child(preview, key));
                             expect(coordinates.map(axis => axis.value)).toEqual(expected.row.position);
-                            expect(preview.valueBubbles?.filter(b => b.kind === "coordinate").map(b => b.targetNodeId))
-                                .toEqual(coordinates.map(axis => axis.nodeId));
+                            expect(preview.children?.slice(0, 3).map(row => row.key)).toEqual(axes);
+                            expect(preview.valueBubbles?.slice(0, 3).map(b => b.targetNodeId)).toEqual(coordinates.map(axis => axis.nodeId));
                             const reading = child(preview, "curvature");
                             expect(reading.value).toBeCloseTo(expected.row.values[0][0], 9);
                             expect(reading.keyBubbles).toContainEqual({

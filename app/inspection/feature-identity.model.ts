@@ -290,11 +290,12 @@ export function tileFeatureInteractionTargetsEqual(
         first.featureId === second.featureId;
 }
 
-/** Human-facing vertex labels keep both original ordinals without printing the datasource identifier. */
-export function displayFeatureId(featureId: string, includeEntrySuffix = false): string {
+/** Prefer the geometry's name on a resolved vertex. A bare pick or unnamed geometry uses its ordinal. */
+export function displayFeatureId(feature: {featureId: string; pointGeometryName?: string}, includeEntrySuffix = false): string {
+    const {featureId, pointGeometryName} = feature;
     const target = parseFeatureInspectionTarget(featureId);
     if (target.scope === "shapepoint") {
-        return `${target.baseFeatureId} · geometry ${target.geometryOrdinal}, vertex ${target.pointIndex}`;
+        return `${target.baseFeatureId} · geometry ${pointGeometryName || target.geometryOrdinal}, vertex ${target.pointIndex}`;
     }
     return includeEntrySuffix ? featureId : target.baseFeatureId;
 }

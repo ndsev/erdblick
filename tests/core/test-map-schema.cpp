@@ -204,8 +204,9 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
         auto const& axis = children(vertex, axes[i]);
         CHECK(axis.at("value") == vertex.at("value")[i]);
         CHECK(axis.at("geoJsonPath") == "geometry.geometries[1].coordinates[0][" + std::to_string(i) + "]");
-        CHECK(bubbles[2 + i].at("targetNodeId") == axis.at("nodeId"));
-        CHECK(bubbles[2 + i].at("label") == axis.at("displayValue"));
+        CHECK(vertex.at("children")[i].at("key") == axes[i]);
+        CHECK(bubbles[i].at("targetNodeId") == axis.at("nodeId"));
+        CHECK(bubbles[i].at("label") == axis.at("displayValue"));
     }
 
     auto reading = inspect(1, 1);
@@ -298,11 +299,15 @@ TEST_CASE("An interpolated measurement opens the preceding station even when the
     parser.setDataSourceInfo(sourceFixture("Profiles", id));
     auto tile = std::make_shared<mapget::TileFeatureLayer>(mapget::TileId::fromWgs84(11., 48., 13),
         "Profiles", "Profiles", parser.info_.at("Profiles").layers_.at("Road"), std::make_shared<mapget::StringPool>("Profiles"));
+    tile->setGeometryAnchor({11., 48., 0.});
     auto feature = tile->newFeature("Road", {{"roadId", 1}});
-    feature->addLine({{11., 48., 0.}, {11.0075, 48., 0.}, {11.01, 48., 0.}});
+    // The offsets are exactly representable in the tile's floats. The final
+    // eight-place label can therefore be checked independently of storage precision.
+    constexpr double station = 0.75 + 1. / 65536.;
+    feature->addLine({{11., 48., 0.}, {11. + station / 64., 48., 0.}, {11. + 1. / 64., 48., 0.}});
     auto profile = feature->attributeLayers()->newLayer("Profiles")->newAttribute("SPEED");
     auto records = tile->newArray();
-    // Store the later station first. The vertex lies three quarters of the way
+    // Store the later station first. The vertex lies just over three quarters of the way
     // between the anchors, so the nearer sample also has the smaller array index.
     for (auto [vertex, raw] : {std::pair{2, 60}, std::pair{0, 80}}) {
         auto record = tile->newObject();
@@ -319,10 +324,16 @@ TEST_CASE("An interpolated measurement opens the preceding station even when the
         auto const& speed = children(vertex, "speed");
         auto const& source = children(children(children(tree, "Attribute Layers"), "Profiles"), "SPEED");
         auto const& rawRecords = children(source, "records");
-        CHECK(speed.at("value").get<double>() == Catch::Approx(65.).margin(.001));
+        CHECK(speed.at("value").get<double>() == Catch::Approx(80. - 20. * station).margin(1e-12));
+        CHECK(speed.at("displayValue") == "64.99969482 km/h");
+        CHECK(children(vertex, "longitude").at("displayValue") == "11.01171899°");
+        CHECK(children(vertex, "longitude").at("value") == 11. + station / 64.);
         CHECK(speed.at("sourceNodeId") == children(children(rawRecords, 1), "raw").at("nodeId"));
         if (details) {
             auto const& contributors = children(speed, "contributors");
+            auto const& weight = children(children(contributors, 1), "weight");
+            CHECK(weight.at("displayValue") == "0.75001526");
+            CHECK(weight.at("value").get<double>() == Catch::Approx(station).margin(1e-12));
             CHECK(children(contributors, 0).at("sourceNodeId") == speed.at("sourceNodeId"));
             CHECK(children(contributors, 1).at("sourceNodeId") == children(children(rawRecords, 0), "raw").at("nodeId"));
         }
@@ -849,6 +860,15 @@ TEST_CASE(
     REQUIRE(computed.setScalarValue(simfil::Value(int64_t{255})));
     CHECK(computed.displayValue_.empty());
     CHECK_FALSE(computed.scalarType_);
+    for (auto [raw, label] : {std::pair{123456.123456789, "123456.12345679"},
+                              std::pair{-0.0123456789, "-0.01234568"},
+                              std::pair{-1e-10, "0"}, std::pair{1e-8, "0.00000001"},
+                              std::pair{2.5, "2.5"}, std::pair{1e100, "1e+100"}}) {
+        Node fraction;
+        REQUIRE(fraction.setScalarValue(simfil::Value(raw)));
+        CHECK(fraction.displayValue_ == label);
+        CHECK(*fraction.value_ == raw);
+    }
     Node flags;
     REQUIRE(flags.setScalarValue(simfil::Value(simfil::Bitmask{
         UINT64_C(0x8000000000000003),
@@ -871,6 +891,7 @@ TEST_CASE(
     erdblick::test::ScalarSchema fixture;
     auto strings = std::make_shared<mapget::StringPool>(fixture.source.stringPoolId_);
     nlohmann::json rows;
+    constexpr double sampledValue = -0.1234567890123;
     SECTION("feature properties")
     {
         auto tile = std::make_shared<mapget::TileFeatureLayer>(
@@ -882,6 +903,7 @@ TEST_CASE(
         auto feature = tile->newFeature("Road", {{"roadId", int64_t{1}}});
         REQUIRE(feature->attributes()->addField("speed", int64_t{255}));
         REQUIRE(feature->attributes()->addField("width", int64_t{12}));
+        REQUIRE(feature->attributes()->addField("reading", sampledValue));
         auto inspected = erdblick::InspectionConverter().convert(feature);
         for (auto const& section : *inspected) {
             if (section.value("key", std::string{}) == "Basic Attributes")
@@ -896,16 +918,20 @@ TEST_CASE(
             fixture.source.mapId_,
             fixture.source.getLayer("Raw"),
             strings);
-        auto root = tile->newCompound(2);
+        auto root = tile->newCompound(3);
         root->setSchema(fixture.rawRoot);
         REQUIRE(root->object()->addField("speed", int64_t{255}));
         REQUIRE(root->object()->addField("width", int64_t{12}));
+        REQUIRE(root->object()->addField("reading", sampledValue));
         tile->addRoot(root);
         rows = erdblick::TileSourceDataLayer(tile).toObject().at("children");
     }
-    // These leaves were stored as ordinary integers. The containing field is
-    // the source of meaning, exactly as it is for converted and raw map data.
-    REQUIRE(rows.size() == 2);
+    REQUIRE(rows.size() == 3);
+    const auto& reading = children(rows, "reading");
+    CHECK(reading.at("value") == sampledValue);
+    CHECK(reading.at("displayValue") == "-0.12345679");
+    CHECK(reading.at("valueBubbles").front().at("label") == reading.at("displayValue"));
+    // The containing fields give the ordinary integer speed and width their schema meanings.
     CHECK(rows[0]["value"] == 255);
     CHECK(rows[0]["displayValue"].get<std::string>().find("UNLIMITED") != std::string::npos);
     CHECK(rows[0]["scalarType"]["typeId"] == fixture.speed);

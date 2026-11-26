@@ -15,7 +15,8 @@ describe("property validity hover", () => {
         const coordinates = [11.566950012345, 48.16831, 0];
         const station = (index: number) => ({key: "observation", children: [
             {key: "raw", value: 23},
-            {key: "binding", type: 129, referenceHoverId: "Way.1:attribute#4:validity#" + index, value: coordinates}
+            {key: "binding", type: 129, referenceHoverId: "Way.1:attribute#4:validity#" + index,
+                value: coordinates, displayValue: "11.56695001, 48.16831, 0"}
         ]});
         const [section] = panel.getFeatureTreeDataFromModel([[{key: "Attribute Layers", children: [
             {key: "survey", hoverId: "Way.1:attribute#4", children: [
@@ -27,7 +28,8 @@ describe("property validity hover", () => {
         const attribute = section.children[0];
         const readings = attribute.children[0];
         const [first, unbound, second] = readings.children;
-        expect(first.children[1].data.value).toBe("11.56695001, 48.16831, 0");
+        expect(first.children[1].data.displayValue).toBe("11.56695001, 48.16831, 0");
+        expect(first.children[1].data.value).toBe("11.566950012345, 48.16831, 0");
         expect(coordinates).toEqual([11.566950012345, 48.16831, 0]);
         const tree = Object.create(InspectionTreeComponent.prototype) as any;
         tree.mapService = {setHoveredFeatures: vi.fn()};
@@ -160,7 +162,7 @@ describe("deferred incoming inspection", () => {
 
     it("uses the validated fresh target for inspection and export without starting another query", async () => {
         const refreshed = {isNull: () => false, delete: vi.fn(), geojson: () => '{"type":"Feature","id":"Surface.1","properties":{"revision":2}}'};
-        const target = {peek: (callback: any) => callback({find: () => refreshed})};
+        const target = {peekFeature: vi.fn((_id: string, read: (host: typeof refreshed) => unknown) => read(refreshed))};
         const tile = {hasIncomingRelations: () => true, loadIncoming: vi.fn().mockResolvedValue({
             model: [], target, complete: true, status: "complete", scope: ["Features:Map:Road:1"], issues: []
         })};
@@ -170,6 +172,7 @@ describe("deferred incoming inspection", () => {
         await Promise.resolve();
         expect(component.inspectionFeature(feature).featureTile).toBe(target);
         expect(JSON.parse(component.exportGeoJson()).features[0].properties.revision).toBe(2);
+        expect(target.peekFeature).toHaveBeenCalledWith(feature.featureId, expect.any(Function));
         component.incomingSection(feature);
         expect(tile.loadIncoming).toHaveBeenCalledTimes(1);
     });

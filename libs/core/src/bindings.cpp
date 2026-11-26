@@ -741,6 +741,13 @@ EMSCRIPTEN_BINDINGS(erdblick)
                 [](FeaturePtr& self, uint32_t geometry, uint32_t point, std::string const& sourceId) {
                     return *InspectionConverter().convertAtShapePoint(self, geometry, point, sourceId); }))
         .function(
+            "shapePointGeometryName",
+            std::function<std::string(FeaturePtr&, uint32_t)>(
+                [](FeaturePtr& self, uint32_t ordinal) {
+                    auto geometry = self->shapePoints(ordinal).geometry();
+                    return geometry ? std::string(geometry->name().value_or("")) : std::string{};
+                }))
+        .function(
             "shapePointPosition",
             std::function<em::val(FeaturePtr&, uint32_t, uint32_t, std::string const&)>(
                 [](FeaturePtr& self, uint32_t geometry, uint32_t point, std::string const& sourceId) {

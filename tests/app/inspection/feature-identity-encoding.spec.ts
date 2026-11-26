@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 
 import {
+    displayFeatureId,
     formatFeatureInspectionTarget,
     hasFeatureInspectionValidity,
     isFeatureInspectionSubTarget,
@@ -21,6 +22,10 @@ describe("tile feature interaction identity", () => {
         const point = {scope: "shapepoint" as const, baseFeatureId: "Lane.545555028.2", geometryOrdinal: 1,
             pointIndex: 0, sourceId: "source/@南~1"};
         const encoded = formatFeatureInspectionTarget(point);
+        expect(displayFeatureId({featureId: encoded, pointGeometryName: "ADAS"}))
+            .toBe("Lane.545555028.2 · geometry ADAS, vertex 0");
+        expect(displayFeatureId({featureId: encoded, pointGeometryName: ""}))
+            .toBe("Lane.545555028.2 · geometry 1, vertex 0");
         expect(encoded).not.toContain("~");
         const url = new URLSearchParams({selection: encoded}).toString();
         expect(parseFeatureInspectionTarget(new URLSearchParams(url).get("selection")!)).toEqual(point);

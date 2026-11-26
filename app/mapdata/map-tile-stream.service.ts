@@ -1021,11 +1021,16 @@ export class MapTileStreamService implements OnDestroy {
 
         return requested.flatMap(feature => {
             const target = parseFeatureInspectionTarget(feature.featureId);
-            const snapshots = tiles.get(feature.mapTileKey) ?? [];
-            const tile = snapshots.find(candidate =>
-                (target.scope !== "shapepoint" || candidate.sourceId === target.sourceId) &&
-                candidate.contains(target.baseFeatureId));
-            return tile ? [new FeatureWrapper(feature.featureId, tile)] : [];
+            for (const tile of tiles.get(feature.mapTileKey) ?? []) {
+                if (target.scope === "shapepoint" && tile.sourceId !== target.sourceId) continue;
+                // Read the optional geometry name during the same lookup that verifies the host.
+                const wrapper = tile.peekFeature(target.baseFeatureId, host => {
+                    const name = target.scope === "shapepoint" ? host.shapePointGeometryName(target.geometryOrdinal) : undefined;
+                    return new FeatureWrapper(feature.featureId, tile, name);
+                });
+                if (wrapper) return [wrapper];
+            }
+            return [];
         });
     }
 

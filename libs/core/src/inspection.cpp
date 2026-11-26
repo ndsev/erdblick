@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -148,10 +149,29 @@ auto byteArrayToDisplayString(const simfil::ByteArray& value) -> std::string
     return "0x" + value.toHex(false);
 }
 
-/** Convert one 3D point to the `[x, y, z]` list format used by inspection arrays. */
-JsValue pointArrayValue(const mapget::Point& point)
+/** Limit displayed fractions without changing the values used by GeoJSON and inspection actions. */
+std::string inspectionNumber(double value)
 {
-    return JsValue::List({JsValue(point.x), JsValue(point.y), JsValue(point.z)});
+    // Keep very large floating-point values compact. Exact identifiers are formatted separately.
+    if (std::abs(value) >= 1e21)
+        return fmt::format("{:.9g}", value);
+    auto text = fmt::format("{:.8f}", value);
+    if (const auto dot = text.find('.'); dot != std::string::npos) {
+        text.erase(text.find_last_not_of('0') + 1);
+        if (text.size() == dot + 1)
+            text.pop_back();
+    }
+    return text == "-0" ? "0" : text;
+}
+
+/** Synthetic positions share the numeric display used by original vertex coordinates.
+ * Original vertices already have three independently clickable coordinate fields. */
+void setInspectionPosition(InspectionConverter::InspectionNode& row, const mapget::Point& point)
+{
+    row.value_ = JsValue::List({JsValue(point.x), JsValue(point.y), JsValue(point.z)});
+    if (!row.shapePoint_)
+        row.displayValue_ = fmt::format("{}, {}, {}", inspectionNumber(point.x),
+                                        inspectionNumber(point.y), inspectionNumber(point.z));
 }
 
 /** Compute the center point of an origin/size box description. */
@@ -1641,7 +1661,7 @@ void InspectionConverter::convertGeometry(
         auto fieldScope = relativePath
             ? push(name, RawPath{*relativePath}, ValueType::Number | ValueType::ArrayBit)
             : push(name, name, ValueType::Number | ValueType::ArrayBit);
-        fieldScope->value_ = pointArrayValue(point);
+        setInspectionPosition(*fieldScope, point);
         if (!relativePath) {
             fieldScope->geoJsonPath_.clear();
         }
@@ -1698,13 +1718,8 @@ void InspectionConverter::convertGeometry(
     auto appendPoint = [&](uint32_t index, mapget::Point const& position) {
         const auto path = geometryCoordinatePath(g, index);
         auto coordinate = push(JsValue(index), RawPath{path}, ValueType::Number | ValueType::ArrayBit);
-        coordinate->value_ = pointArrayValue(position);
         if (geometryOrdinal) {
             coordinate->shapePoint_ = std::pair{*geometryOrdinal, index};
-            if (measuredPoints) {
-                if (auto point = measuredPoints->at(index))
-                    addVertexMeasurements(*coordinate, *point, selectedPoint_ == coordinate->shapePoint_);
-            }
 
             // mapget exports original positions as GeoJSON [longitude, latitude, height].
             // The indexed paths keep each displayed ordinate independently searchable and copyable.
@@ -1712,12 +1727,17 @@ void InspectionConverter::convertGeometry(
                 auto field = push(name, axis, ValueType::Number);
                 field->pointField_ = InspectionNode::PointField::Coordinate;
                 field->value_ = JsValue(value);
-                field->displayValue_ = fmt::format("{:.10g}{}", value, unit);
+                field->displayValue_ = inspectionNumber(value) + std::string(unit);
             };
             addCoordinate("longitude", 0, position.x, "°");
             addCoordinate("latitude", 1, position.y, "°");
             addCoordinate("height", 2, position.z, " m");
+            if (measuredPoints) {
+                if (auto point = measuredPoints->at(index))
+                    addVertexMeasurements(*coordinate, *point, selectedPoint_ == coordinate->shapePoint_);
+            }
         }
+        setInspectionPosition(*coordinate, position);
     };
     uint32_t index = 0;
     g->forEachPoint([&](auto const& position) {
@@ -1753,7 +1773,8 @@ void inspectPointValue(PointInspectionNode& row, simfil::ModelNode::Ptr const& v
 std::string pointReadingText(JsValue const& value, std::string const& unit, std::string const& status)
 {
     if (value.type() == JsValue::Type::Null) return status;
-    return unit.empty() ? value.toString() : value.toString() + " " + unit;
+    auto text = value.type() == JsValue::Type::Number ? inspectionNumber(value.as<double>()) : value.toString();
+    return unit.empty() ? text : text + " " + unit;
 }
 
 /** Match a decoded path component against a displayed field or array index, retaining its type. */
@@ -2018,7 +2039,7 @@ void InspectionConverter::convertSingleValidity(Validity const& v)
             break;
         case Validity::GeoPosOffset: {
             auto ptScope = push(name, name, ValueType::Number | ValueType::ArrayBit);
-            ptScope->value_ = JsValue::List({JsValue(data.x), JsValue(data.y), JsValue(data.z)});
+            setInspectionPosition(*ptScope, data);
             break;
         }
         case Validity::BufferOffset: {
@@ -2096,6 +2117,8 @@ void InspectionConverter::convertAttrPointValidity(
     auto const appendSyntheticNumber = [this](std::string_view name, auto value) {
         auto child = push(name, AbsolutePath{""}, ValueType::Number);
         child->value_ = JsValue(value);
+        if constexpr (std::is_floating_point_v<decltype(value)>)
+            child->displayValue_ = inspectionNumber(value);
     };
     auto const appendSyntheticString = [this](std::string_view name, std::string_view value) {
         auto child = push(name, AbsolutePath{""}, ValueType::String);
@@ -2136,7 +2159,7 @@ void InspectionConverter::convertAttrPointValidity(
                 resolvedPointName,
                 AbsolutePath{""},
                 ValueType::Number | ValueType::ArrayBit);
-            pointScope->value_ = pointArrayValue(sequence->pointAt(logicalIndex));
+            setInspectionPosition(*pointScope, sequence->pointAt(logicalIndex));
         }
 
         auto const kindName = prefix.empty() ? "pointKind" : prefix + "PointKind";
@@ -2218,7 +2241,7 @@ void InspectionConverter::convertField(
             convertSourceDataReferences(geometry->sourceDataReferences(), *fieldScope);
             if (geometry->geomType() == GeomType::Points && geometry->numPoints() == 1) {
                 fieldScope->type_ = ValueType::Number | ValueType::ArrayBit;
-                fieldScope->value_ = pointArrayValue(geometry->pointAt(0));
+                setInspectionPosition(*fieldScope, geometry->pointAt(0));
             }
         }
     }
@@ -2335,6 +2358,7 @@ bool InspectionConverter::InspectionNode::setScalarValue(simfil::Value const& va
     case NativeType::Float:
         value_ = JsValue(value.as<NativeType::Float>());
         type_ = ValueType::Number;
+        displayValue_ = inspectionNumber(value.as<NativeType::Float>());
         break;
     case NativeType::String:
         value_ = JsValue(std::string(value.as<NativeType::String>()));
@@ -2437,10 +2461,9 @@ bool InspectionConverter::InspectionNode::setScalarValue(simfil::Value const& va
                     return raw >= low && raw <= high;
                 });
         if (ordinary && std::isfinite(raw) && std::abs(raw) <= 9007199254740991.0) {
-            displayValue_ =
-                fmt::format("{:.12g} {}", raw * numeric->scale + numeric->offset, numeric->unit);
+            displayValue_ = fmt::format("{} {}", inspectionNumber(raw * numeric->scale + numeric->offset), numeric->unit);
             if (numeric->scale != 1 || numeric->offset != 0)
-                displayValue_ += " (raw " + value_.toString() + ")";
+                displayValue_ += " (raw " + inspectionNumber(raw) + ")";
         }
     }
     if (!names.empty() && value.type == NativeType::String && displayValue_.empty())

@@ -581,16 +581,6 @@ export class FeaturePanelComponent implements OnDestroy {
                 let value = data?.value;
                 if (valueType === coreLib.ValueType.NULL.value && data?.children === undefined) {
                     value = "NULL";
-                } else if ((valueType & coreLib.ValueType.ARRAY.value)
-                    && (valueType & coreLib.ValueType.NUMBER.value)
-                    && Array.isArray(value)) {
-                    // Round the cell text, not the coordinates in the native inspection model.
-                    value = value.map(coordinate => {
-                        const text = String(coordinate);
-                        const dot = text.indexOf(".");
-                        return dot !== -1 && text.length - dot - 1 > 8
-                            ? Number(coordinate).toFixed(8) : text;
-                    }).join(", ");
                 }
 
                 if (valueType & coreLib.ValueType.ARRAY.value) {

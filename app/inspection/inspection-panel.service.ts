@@ -22,7 +22,7 @@ import type { FeatureWrapper } from "../mapdata/feature-inspection.adapter";
 import type { MapTreeNode } from "../mapdata/map-tree.controller";
 import { parseMapPartitionKey } from "../mapdata/partition.model";
 import { InfoMessageService } from "../diagnostics/info.service";
-import { stripFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
+import { displayFeatureId, stripFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
 import { boundedUnicodeString } from "../utils/unicode-string.util";
 import { AppStateService } from "../appstate/appstate.service";
 import {
@@ -734,7 +734,7 @@ export class InspectionPanelService implements AppActionContributor {
 
     /** Formats the user-facing label used for comparison entries. */
     private formatFeatureLabel(features: FeatureWrapper[]): string {
-        return features.map(feature => `${feature.featureTile.mapName}.${feature.featureId}`).join(', ');
+        return features.map(feature => `${feature.featureTile.mapName}.${displayFeatureId(feature, true)}`).join(', ');
     }
 
     /** Builds one comparison entry from an existing feature inspection panel. */

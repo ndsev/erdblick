@@ -272,7 +272,7 @@ export class RightClickMenuService {
         return {
             id: row.identity,
             automationId: `inspect-picked-feature-${index}`,
-            label: displayFeatureId(row.feature.featureId, true),
+            label: displayFeatureId(row.feature, true),
             mapIdLabel: row.mapIdLabel,
             hoverFeature: row.feature,
             command: () => this.inspectionSelection.inspectFeatureIds([row.feature])

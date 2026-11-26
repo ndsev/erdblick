@@ -9,7 +9,6 @@ import {
     vi
 } from "vitest";
 import { MapTileStreamService } from "../../../app/mapdata/map-tile-stream.service";
-import { InspectionFeatureTile } from "../../../app/mapdata/feature-inspection.adapter";
 import type {SourceCatalogRefreshResult} from "../../../app/mapdata/source-catalog.model";
 import { TileDeliveryError } from "../../../app/mapdata/tile-diagnostics.model";
 import { MapgetLayer } from "../../../app/mapdata/mapget-layer.model";
@@ -113,12 +112,16 @@ describe("MapTileStreamService request failures", () => {
         const mapTileKey = coreLib.createMapTileKey("Features", "Map", "Lane", "545555028");
         const sources = ["other", "", "provider"];
         let received = 0;
+        const geometryName = vi.fn((ordinal: number) => ordinal === 1 ? "ADAS" : "");
         const service = serviceHarness({tileLayerParser: {
             readTileLayerMetadata: () => ({
                 id: mapTileKey, partition: tilePartition(545555028), numFeatures: 1, sourceId: sources[received++]
-            })
+            }),
+            readTileFeatureLayer: () => ({
+                find: (id: string) => ({isNull: () => id !== "Lane.2", shapePointGeometryName: geometryName, delete: vi.fn()}),
+                delete: vi.fn()
+            }),
         }});
-        const hasHost = vi.spyOn(InspectionFeatureTile.prototype, "contains").mockImplementation(id => id === "Lane.2");
         const send = vi.spyOn(MapTileStreamClientTiles.prototype, "request")
             .mockImplementation(async function (this: MapTileStreamClientTiles) {
                 sources.forEach(() => this.onFeatures?.(Uint8Array.of(0)));
@@ -129,9 +132,10 @@ describe("MapTileStreamService request failures", () => {
             const features = await service.loadFeatures(featureIds.map(featureId => ({mapTileKey, featureId})));
             expect(features.map(feature => feature.featureId)).toEqual(featureIds.slice(0, 3));
             expect(features.map(feature => feature.featureTile.sourceId)).toEqual(["other", "provider", ""]);
+            expect(features.map(feature => feature.pointGeometryName)).toEqual([undefined, "ADAS", "ADAS"]);
+            expect(geometryName.mock.calls).toEqual([[1], [1]]);
         } finally {
             send.mockRestore();
-            hasHost.mockRestore();
             service.ngOnDestroy();
         }
     });

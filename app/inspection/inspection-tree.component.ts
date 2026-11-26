@@ -878,6 +878,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         if (colKey === "value") {
             if (this.shouldShowValueBubbles(rowNode, rowData)) return this.valueBubbleTooltip(rowData["valueBubbles"]);
             if (rowData?.["pointTarget"]) return "";
+            if (rowData?.["displayValue"]) return rowData["displayValue"];
         }
         const value = rowData?.[colKey];
         return value === null || value === undefined ? "" : String(value);
