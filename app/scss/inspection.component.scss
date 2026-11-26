@@ -1023,7 +1023,9 @@ inspection-tree {
   flex-direction: column;
   gap: 0.25em;
   overflow-x: clip;
-  height: 100vh;
+  // The tab strip already occupies part of the window. Give the tree the height
+  // of its dock tab so its bottom row stays above the tab's clipping edge.
+  height: 100%;
   width: 100%;
 
   &.hidden {
