@@ -769,6 +769,29 @@ TEST_CASE("FeatureInspection preserves unsigned 64-bit identifier rows", "[erdbl
     }
 }
 
+TEST_CASE("Mesh selection supplements the canonical feature ID with its GLB node index", "[erdblick.inspection]")
+{
+    auto tile = makeExternalReferenceInspectionTile(mapget::TileId::fromWgs84(42., 11., 13));
+    auto feature = tile->find("Way.1");
+    REQUIRE(feature);
+    tile->setGlbAttachmentName("scene.glb");
+    feature->attributes()->addField("gltfNodeIndex", tile->newValue(int64_t{0}));
+    auto subtree = InspectionConverter().convert(feature);
+    auto identifiers = findInspectionNodeByKey(*subtree, "Identifiers");
+    REQUIRE(identifiers);
+    CHECK_FALSE(findInspectionDirectChildByKey(*identifiers, "gltfNodeIndex"));
+
+    tile->setInfo("GLTF/nodeSelection", "mesh");
+    auto mesh = InspectionConverter().convert(feature);
+    identifiers = findInspectionNodeByKey(*mesh, "Identifiers");
+    REQUIRE(identifiers);
+    REQUIRE(findInspectionDirectChildByKey(*identifiers, "wayId"));
+    const auto node = findInspectionDirectChildByKey(*identifiers, "gltfNodeIndex");
+    REQUIRE(node);
+    CHECK(node->at("value") == 0);
+    CHECK(node->at("geoJsonPath") == "attributes.gltfNodeIndex");
+}
+
 TEST_CASE("FeatureInspection preserves external feature-reference map ids", "[erdblick.inspection]")
 {
     auto tile = makeExternalReferenceInspectionTile(mapget::TileId::fromWgs84(42., 11., 13));

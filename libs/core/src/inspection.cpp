@@ -1262,6 +1262,21 @@ JsValue InspectionConverter::convert(model_ptr<Feature> const& featurePtr)
             field.type_ = ValueType::String;
             field.geoJsonPath_ = convertString(key).toString();
         }
+
+        // A standalone GLB identifies each mesh by its original node index. The
+        // map can use a different canonical feature ID shared with other providers.
+        if (tile_->glbAttachmentName() && !directChildByKey(*scope, "gltfNodeIndex")) {
+            const auto attrs = featurePtr->attributesOrNull();
+            const auto index = attrs ? attrs->get(stringPool_->get("gltfNodeIndex")) : simfil::ModelNode::Ptr{};
+            if (index && index->type() == simfil::ValueType::Int) {
+                const auto info = tile_->info();
+                const auto mode = info.find("GLTF/nodeSelection");
+                if (mode != info.end() && *mode == "mesh") {
+                    auto row = push("gltfNodeIndex", RawPath{"attributes.gltfNodeIndex"}, ValueType::Number);
+                    row->setScalarValue(simfil::Value::field(*index));
+                }
+            }
+        }
     }
 
     // Basic attributes section.

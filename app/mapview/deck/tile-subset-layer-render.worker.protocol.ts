@@ -1,3 +1,4 @@
+import type {DeckGltfPlacement} from "./gltf-asset-frame.model";
 import type {PointCloudRenderPolicy} from "../point-cloud-policy.model";
 import type {MapSchemaArtifact} from "../../mapdata/source-catalog.model";
 
@@ -161,6 +162,7 @@ export interface TileSubsetRenderBridge {
     pickResults: TileSubsetPickResult[];
     pointCloudPicks?: PointCloudPickResult[];
     glbAttachmentName?: string;
+    gltfPlacement?: DeckGltfPlacement | null;
 }
 
 /**

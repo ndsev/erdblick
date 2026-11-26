@@ -23,6 +23,7 @@ import {
     type DeckTileGltfAssetRef,
     type DeckTileGltfAttachmentSource
 } from "./deck-tile-gltf-asset.adapter";
+import type {DeckGltfPlacement} from "./gltf-asset-frame.model";
 import {DeckLayerRegistry} from "./deck-layer-registry.util";
 import type {DeckInteractionEffect} from "./deck-interaction-effect.util";
 import {
@@ -40,6 +41,7 @@ const MAX_TILE_SUBSET_RENDER_VERTICES = 20_000_000;
 /** A parsed attachment retained until installation or discard; its recipient owns both references. */
 export interface PreparedTileSubsetGltf {
     asset: DeckTileGltfAsset;
+    placement: DeckGltfPlacement;
     assetRef: DeckTileGltfAssetRef;
     attachmentRef: TileAttachmentRef;
 }
@@ -48,12 +50,14 @@ export interface PreparedTileSubsetGltf {
 export interface TileSubsetGltfSource {
     key: string;
     asset: DeckTileGltfAsset;
+    placement: DeckGltfPlacement;
     data: DeckGltfNodeStyleContribution["data"];
     modelMatrix: Matrix4 | null;
 }
 
 interface SharedGltfContribution {
     asset: DeckTileGltfAsset;
+    placement: DeckGltfPlacement;
     order: number;
     priority: number;
     styleOrder: number;
@@ -80,7 +84,7 @@ export class TileSubsetGltfPresentation {
     private active: PreparedTileSubsetGltf | null = null;
     private lifecycleVersion = 0;
     private readonly pendingAttachmentRefs = new Set<TileAttachmentRef>();
-    private baseSourceActive = false;
+    private baseSourceKey: string | null = null;
     private pickSourceActive = false;
     private readonly interactionSources = new Map<
         string,
@@ -103,11 +107,15 @@ export class TileSubsetGltfPresentation {
      */
     async prepare(
         result: TileSubsetRenderBridge,
-        device: Device | null,
-        coordinateOrigin: [number, number, number]
+        device: Device | null
     ): Promise<PreparedTileSubsetGltf | null> {
         const attachmentName = result.glbAttachmentName?.trim() ?? "";
         if (!attachmentName || !result.gltfNodes.nodeIndices.length || !device) {
+            return null;
+        }
+        const placement = result.gltfPlacement;
+        if (!placement) {
+            console.warn(`Invalid GLTF/assetFrame on '${this.state.mapTileKey}'.`);
             return null;
         }
         const attachmentRef = this.owner.retainAttachment(
@@ -117,9 +125,8 @@ export class TileSubsetGltfPresentation {
         const lifecycleVersion = this.lifecycleVersion;
         this.pendingAttachmentRefs.add(attachmentRef);
         const source: DeckTileGltfAttachmentSource = {
-            cacheKey: `${this.state.mapTileKey}:${attachmentName}:${this.state.valueVersion}`,
+            cacheKey: attachmentRef.key,
             attachmentName,
-            tilePosition: [...coordinateOrigin],
             readBytes: async () => (await attachmentRef.ready)?.bytes ?? null
         };
         const assetRef = this.assetStore.retain(source);
@@ -147,7 +154,7 @@ export class TileSubsetGltfPresentation {
             attachmentRef.release();
             return null;
         }
-        return {asset, assetRef, attachmentRef};
+        return {asset, placement, assetRef, attachmentRef};
     }
 
     /** Releases a prepared value rejected by the visualization's stale guard. */
@@ -206,13 +213,21 @@ export class TileSubsetGltfPresentation {
                     renderPriority: priority
                 });
             }
-            const key = this.gltfKey;
+            // Only identical placements may merge base styles and interaction tints.
+            // A replaced subset can briefly coexist with another owner's old contribution.
+            const {asset, placement} = prepared;
+            const placementKey = JSON.stringify([
+                asset.cacheKey, placement.origin, placement.metersPerUnit, placement.nodeSelection
+            ]);
+            const key = `${this.state.mapTileKey}/gltf/${placementKey}`;
+            if (this.baseSourceKey !== key) this.removeBaseSource(registry);
             this.upsertSharedGltf(
                 registry,
                 key,
                 this.owner.ownerId,
                 {
-                    asset: prepared.asset,
+                    asset,
+                    placement,
                     order: 375 + this.owner.styleOrder,
                     priority,
                     styleOrder: this.owner.styleOrder,
@@ -220,10 +235,11 @@ export class TileSubsetGltfPresentation {
                 },
                 modelMatrix
             );
-            this.baseSourceActive = true;
+            this.baseSourceKey = key;
             source = {
                 key,
-                asset: prepared.asset,
+                asset,
+                placement,
                 data,
                 modelMatrix
             };
@@ -335,6 +351,7 @@ export class TileSubsetGltfPresentation {
             sourceId,
             {
                 asset: source.asset,
+                placement: source.placement,
                 order: overlay.order,
                 priority: overlay.order,
                 styleOrder: overlay.order,
@@ -376,7 +393,7 @@ export class TileSubsetGltfPresentation {
             this.removePickSource(registry);
             this.reconcileInteractions(registry, new Set());
         } else {
-            this.baseSourceActive = false;
+            this.baseSourceKey = null;
             this.pickSourceActive = false;
             this.interactionSources.clear();
         }
@@ -388,10 +405,6 @@ export class TileSubsetGltfPresentation {
         this.clear(registry);
     }
 
-    private get gltfKey(): string {
-        return `${this.state.mapTileKey}/gltf`;
-    }
-
     private get pickKey(): string {
         return deckSubsetGltfPickProxyKey(
             this.state.mapTileKey,
@@ -401,11 +414,11 @@ export class TileSubsetGltfPresentation {
 
     /** Remove the ordinary GLTF node contribution only when it was published. */
     private removeBaseSource(registry: DeckLayerRegistry): void {
-        if (!this.baseSourceActive) {
+        if (!this.baseSourceKey) {
             return;
         }
-        registry.removeShared(this.gltfKey, this.owner.ownerId);
-        this.baseSourceActive = false;
+        registry.removeShared(this.baseSourceKey, this.owner.ownerId);
+        this.baseSourceKey = null;
     }
 
     /** Remove the invisible GLTF pick proxy only when it was published. */
@@ -467,6 +480,7 @@ export class TileSubsetGltfPresentation {
                             data: item.contribution.data
                         })),
                         asset: first.asset,
+                        placement: first.placement,
                         pickable: false,
                         modelMatrix
                     })

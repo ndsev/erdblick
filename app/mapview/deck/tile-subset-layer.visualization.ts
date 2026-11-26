@@ -682,8 +682,7 @@ export class TileSubsetLayerVisualization {
         );
         const preparedGltf = await this.gltfPresentation.prepare(
             result.bridge,
-            (sceneHandle.scene as DeckScene | undefined)?.device ?? null,
-            origin
+            (sceneHandle.scene as DeckScene | undefined)?.device ?? null
         );
         if (this.disposed ||
             signature !== this.requestedSignature ||

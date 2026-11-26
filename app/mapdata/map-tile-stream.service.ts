@@ -753,6 +753,7 @@ export class MapTileStreamService implements OnDestroy {
         incarnation?: number;
     }): TileAttachmentRef {
         const key = [
+            request.sourceId ?? "",
             request.mapId,
             request.layerId,
             partitionKey(request.partition),

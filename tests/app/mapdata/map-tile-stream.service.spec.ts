@@ -56,6 +56,24 @@ function serviceHarness(mapInfo: object = {}): MapTileStreamService {
 }
 
 describe("MapTileStreamService request failures", () => {
+    it("shares attachment bytes only within a provider, partition and incarnation", async () => {
+        const service = serviceHarness();
+        const fetch = vi.spyOn(service as any, "fetchTileAttachment").mockResolvedValue({
+            bytes: new Uint8Array([1]), etag: null, mimeType: "model/gltf-binary"
+        });
+        const request = {mapId: "Map", layerId: "Display3D", partition: tilePartition(1), name: "tile.glb", incarnation: 2};
+        const refs = ["first", "first", "second"].map(sourceId => service.retainTileAttachment({...request, sourceId}));
+        try {
+            await Promise.all(refs.map(ref => ref.ready));
+            expect(refs[0].key).toBe(refs[1].key);
+            expect(refs[0].key).not.toBe(refs[2].key);
+            expect(fetch).toHaveBeenCalledTimes(2);
+        } finally {
+            refs.forEach(ref => ref.release());
+            service.ngOnDestroy();
+        }
+    });
+
     it("accepts a structured vertex selector only in its observed feature partition", async () => {
         const service = serviceHarness();
         const locate = vi.spyOn(service, "locateFeature");

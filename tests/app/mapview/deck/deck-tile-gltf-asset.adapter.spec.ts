@@ -5,6 +5,7 @@ import {
     vi
 } from "vitest";
 
+import {readGltfPlacement} from "../../../../app/mapview/deck/gltf-asset-frame.model";
 import {
     DeckTileGltfAssetStore,
     type DeckTileGltfAsset,
@@ -16,13 +17,11 @@ function fixture() {
     const source: DeckTileGltfAttachmentSource = {
         cacheKey: "map/layer/42:mesh.glb",
         attachmentName: "mesh.glb",
-        tilePosition: [1, 2, 3],
         readBytes: vi.fn()
     };
     const asset: DeckTileGltfAsset = {
         cacheKey: source.cacheKey,
         attachmentName: source.attachmentName,
-        tilePosition: source.tilePosition,
         byteLength: 3,
         sceneCount: 1,
         modelNodeCount: 1,
@@ -34,6 +33,19 @@ function fixture() {
 }
 
 describe("DeckTileGltfAssetStore", () => {
+    it("distinguishes selection from placement and validates a declared frame", () => {
+        const origin: [number, number, number] = [14, 53, 0];
+        const frame = {anchor: [13, 52, -12.5], axes: "east-up-south", metersPerUnit: 0.01};
+        expect(readGltfPlacement({}, origin)).toEqual({origin, metersPerUnit: null, nodeSelection: "subtree"});
+        expect(readGltfPlacement({"GLTF/nodeSelection": "mesh"}, origin)).toEqual({origin, metersPerUnit: null, nodeSelection: "mesh"});
+        expect(readGltfPlacement({"GLTF/assetFrame": frame}, origin)).toEqual({
+            origin: frame.anchor, metersPerUnit: 0.01, nodeSelection: "subtree"
+        });
+        for (const invalid of [{axes: "unknown"}, {anchor: [0, 92, 0]}, {anchor: [0, 0, NaN]}, {metersPerUnit: 0}]) {
+            expect(readGltfPlacement({"GLTF/assetFrame": {...frame, ...invalid}}, origin)).toBeNull();
+        }
+    });
+
     it("coalesces parsing and releases the shared CPU asset at the last ref", async () => {
         const {source, asset} = fixture();
         const loader = vi.fn().mockResolvedValue(asset);

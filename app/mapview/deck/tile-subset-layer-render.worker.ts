@@ -1,3 +1,5 @@
+import type {TileSubsetRenderBridge} from "./tile-subset-layer-render.worker.protocol";
+import {readGltfPlacement} from "./gltf-asset-frame.model";
 import {DEFAULT_POINT_CLOUD_MAX_POINTS} from "../point-cloud-policy.model";
 import {
     coreLib,
@@ -286,7 +288,12 @@ function render(task: TileSubsetLayerRenderTask): TileSubsetLayerRenderResult {
         );
         const packetMs = performance.now() - packetStartedAt;
         const bridgeStartedAt = performance.now();
-        const bridge = renderer.renderBridgeResult();
+        const bridge: TileSubsetRenderBridge = renderer.renderBridgeResult();
+        if (bridge.glbAttachmentName && bridge.gltfNodes.nodeIndices.length) {
+            // The routing prefix contains only numeric statistics. Read the source's
+            // nested frame from the exact subset that supplied these node indices.
+            bridge.gltfPlacement = readGltfPlacement(subset.info(), bridge.coordinateOrigin);
+        }
         const bridgeMs = performance.now() - bridgeStartedAt;
         const renderMs = performance.now() - renderStartedAt;
         result = {
