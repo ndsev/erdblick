@@ -65,6 +65,15 @@ erdblick::SharedUint8Array schemaBytes(mapget::MapSchema const& graph)
     return erdblick::SharedUint8Array(stream.str());
 }
 
+/** Find a direct inspection row by its original field name or numeric array index. */
+nlohmann::json const& children(nlohmann::json const& parent, nlohmann::json const& key)
+{
+    auto const& rows = parent.is_array() ? parent : parent.at("children");
+    auto found = std::ranges::find_if(rows, [&](auto const& row) { return row.at("key") == key; });
+    REQUIRE(found != rows.end());
+    return *found;
+}
+
 }  // namespace
 
 TEST_CASE("Finishing style completion releases its point projection on cache eviction",
@@ -163,12 +172,6 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     auto inspect = [&](uint32_t geometry, uint32_t point) {
         return *erdblick::InspectionConverter().convertAtShapePoint(feature, geometry, point, tile->sourceId());
     };
-    auto children = [](nlohmann::json const& parent, nlohmann::json const& key) -> nlohmann::json const& {
-        auto const& rows = parent.is_array() ? parent : parent.at("children");
-        auto found = std::ranges::find_if(rows, [&](auto const& row) { return row.at("key") == key; });
-        REQUIRE(found != rows.end());
-        return *found;
-    };
     auto vertexAt = [&](auto const& tree, uint32_t geometry, uint32_t point) -> nlohmann::json const& {
         return children(children(children(tree, "Geometry"), geometry), point);
     };
@@ -180,7 +183,7 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     CHECK(slope.at("value") == 0);
     CHECK_FALSE(slope.contains("children"));
     auto const& attribute = children(children(children(preview, "Attribute Layers"), "Adas"), "GRADE");
-    CHECK(slope.at("sourceNodeId") == attribute.at("nodeId"));
+    CHECK(slope.at("sourceNodeId") == children(children(attribute, "codes"), 0).at("nodeId"));
     CHECK(slope.at("keyBubbles").front().at("label") == "Adas.GRADE");
 
     // The same source publishes a second, schema-defined name and unit. Neither
@@ -194,14 +197,15 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
             return bubble.at("targetNodeId") == row.at("nodeId") && bubble.at("label") == label;
         });
     };
-    CHECK(hasBubble(slope, "slope 0 %"));
-    CHECK(hasBubble(angle, "surveyAngle 0 deg"));
-    const std::array axes = {"Longitude", "Latitude", "Height"};
+    CHECK(hasBubble(slope, "0 %"));
+    CHECK(hasBubble(angle, "0 deg"));
+    const std::array axes = {"longitude", "latitude", "height"};
     for (size_t i = 0; i < axes.size(); ++i) {
         auto const& axis = children(vertex, axes[i]);
         CHECK(axis.at("value") == vertex.at("value")[i]);
         CHECK(axis.at("geoJsonPath") == "geometry.geometries[1].coordinates[0][" + std::to_string(i) + "]");
         CHECK(bubbles[2 + i].at("targetNodeId") == axis.at("nodeId"));
+        CHECK(bubbles[2 + i].at("label") == axis.at("displayValue"));
     }
 
     auto reading = inspect(1, 1);
@@ -212,7 +216,7 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     CHECK(children(record, "raw").at("value") == -13);
     const auto& rawOccurrence = children(children(children(reading, "Attribute Layers"), "Adas"), "GRADE");
     CHECK(record.at("sourceNodeId") == children(children(rawOccurrence, "codes"), 1).at("nodeId"));
-    CHECK(sample.at("sourceNodeId") == rawOccurrence.at("nodeId"));
+    CHECK(sample.at("sourceNodeId") == record.at("sourceNodeId"));
     CHECK(vertexAt(reading, 1, 1).at("children").size() == 5);
     const auto& validities = children(rawOccurrence, "validity");
     REQUIRE(validities.at("children").size() == 3);
@@ -257,6 +261,72 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
             bubbleTargets.insert(bubble.at("targetNodeId").get<std::string>());
     }
     CHECK(bubbleTargets == targets);
+}
+
+TEST_CASE("An interpolated measurement opens the preceding station even when the next station is nearer",
+          "[erdblick.inspection][shapepoint]")
+{
+    auto graph = std::make_shared<mapget::MapSchema>();
+    auto layer = graph->newLayer("Road", mapget::LayerType::Features);
+    auto road = layer->newFeature({"Road", {{{"roadId", {}, mapget::IdPartDataType::U32}}}});
+    layer->setRootSchema(road.id());
+    auto integer = graph->schemaType(graph->primitive(simfil::SchemaType::Kind::Int));
+    auto recordType = graph->newObjectType();
+    recordType.addField("vertex", integer);
+    recordType.addField("raw", integer);
+    auto attribute = graph->newAttribute("Profile");
+    attribute.addField("records", graph->schemaType(graph->arrayOf(recordType.id())));
+    layer->bindAttribute(attribute, "Road", "Profiles", "SPEED");
+
+    mapget::PointSeries series;
+    series.featureType_ = "Road";
+    series.attributeLayer_ = "Profiles";
+    series.attribute_ = "SPEED";
+    series.omittedValidityCovers_ = true;
+    series.records_ = {"records"};
+    series.position_.kind_ = mapget::PointSeries::Position::Kind::VertexIndex;
+    series.position_.field_ = {"vertex"};
+    series.sampling_ = mapget::PointSeries::Sampling::Linear;
+    series.measure_ = mapget::PointSeries::Measure::Wgs84Planar2D;
+    series.fields_ = {{.name_ = "speed", .path_ = {"raw"}, .unit_ = "km/h"}};
+    layer->addPointSeries(std::move(series));
+    graph->finalize();
+
+    erdblick::TileLayerParser parser;
+    std::string id(graph->schemaId());
+    parser.installMapSchema(schemaBytes(*graph), id);
+    parser.setDataSourceInfo(sourceFixture("Profiles", id));
+    auto tile = std::make_shared<mapget::TileFeatureLayer>(mapget::TileId::fromWgs84(11., 48., 13),
+        "Profiles", "Profiles", parser.info_.at("Profiles").layers_.at("Road"), std::make_shared<mapget::StringPool>("Profiles"));
+    auto feature = tile->newFeature("Road", {{"roadId", 1}});
+    feature->addLine({{11., 48., 0.}, {11.0075, 48., 0.}, {11.01, 48., 0.}});
+    auto profile = feature->attributeLayers()->newLayer("Profiles")->newAttribute("SPEED");
+    auto records = tile->newArray();
+    // Store the later station first. The vertex lies three quarters of the way
+    // between the anchors, so the nearer sample also has the smaller array index.
+    for (auto [vertex, raw] : {std::pair{2, 60}, std::pair{0, 80}}) {
+        auto record = tile->newObject();
+        REQUIRE(record->addField("vertex", tile->newValue(int64_t{vertex})));
+        REQUIRE(record->addField("raw", tile->newValue(int64_t{raw})));
+        records->append(record);
+    }
+    REQUIRE(profile->addField("records", records));
+
+    for (bool details : {false, true}) {
+        const auto tree = details ? *erdblick::InspectionConverter().convertAtShapePoint(feature, 0, 1, tile->sourceId())
+                                  : *erdblick::InspectionConverter().convert(feature);
+        auto const& vertex = children(children(children(tree, "Geometry"), 0), 1);
+        auto const& speed = children(vertex, "speed");
+        auto const& source = children(children(children(tree, "Attribute Layers"), "Profiles"), "SPEED");
+        auto const& rawRecords = children(source, "records");
+        CHECK(speed.at("value").get<double>() == Catch::Approx(65.).margin(.001));
+        CHECK(speed.at("sourceNodeId") == children(children(rawRecords, 1), "raw").at("nodeId"));
+        if (details) {
+            auto const& contributors = children(speed, "contributors");
+            CHECK(children(contributors, 0).at("sourceNodeId") == speed.at("sourceNodeId"));
+            CHECK(children(contributors, 1).at("sourceNodeId") == children(children(rawRecords, 0), "raw").at("nodeId"));
+        }
+    }
 }
 
 TEST_CASE(

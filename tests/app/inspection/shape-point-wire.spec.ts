@@ -56,9 +56,10 @@ describe("native shape-point streams in the browser WASM", () => {
                         try {
                             // The ordinary feature opens with decoded readings at its original
                             // vertices. Detailed contributor links are loaded for a selected point.
-                            const geometry = child(feature.inspectionModel(), "Geometry");
+                            const featureTree = feature.inspectionModel();
+                            const geometry = child(featureTree, "Geometry");
                             const preview = child(child(geometry, geometryOrdinal), pointIndex);
-                            const axes = ["Longitude", "Latitude", "Height"];
+                            const axes = ["longitude", "latitude", "height"];
                             const coordinates = axes.map(key => child(preview, key));
                             expect(coordinates.map(axis => axis.value)).toEqual(expected.row.position);
                             expect(preview.valueBubbles?.filter(b => b.kind === "coordinate").map(b => b.targetNodeId))
@@ -69,6 +70,8 @@ describe("native shape-point streams in the browser WASM", () => {
                                 kind: "attribute", label: `${expected.attributeLayer}.${expected.attribute}`
                             });
                             expect(reading.children?.some(node => node.key === "contributors")).toBeFalsy();
+                            const previewAttribute = child(child(child(featureTree, "Attribute Layers"), expected.attributeLayer), expected.attribute);
+                            expect(reading.sourceNodeId).toBe(expected.recordPath.reduce(child, previewAttribute).nodeId);
                             expect(preview.valueBubbles).toContainEqual(expect.objectContaining({
                                 label: expect.stringContaining(expected.unit), targetNodeId: reading.nodeId
                             }));
@@ -82,8 +85,8 @@ describe("native shape-point streams in the browser WASM", () => {
                             const record = child(child(sample, "contributors"), 0);
                             expect(child(record, "raw").value).toBe(expected.raw);
                             const raw = child(child(child(tree, "Attribute Layers"), expected.attributeLayer), expected.attribute);
-                            expect(sample.sourceNodeId).toBe(raw.nodeId);
                             expect(record.sourceNodeId).toBe(expected.recordPath.reduce(child, raw).nodeId);
+                            expect(sample.sourceNodeId).toBe(record.sourceNodeId);
                             const missing = feature.inspectionModelAtShapePoint(geometryOrdinal, 0xffffffff, hit.sourceId);
                             expect(child(missing, "Shape point unavailable")).toBeDefined();
                             expect(feature.shapePointPosition(geometryOrdinal, 0xffffffff, hit.sourceId)).toBeFalsy();

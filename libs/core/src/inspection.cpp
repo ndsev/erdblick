@@ -1021,7 +1021,7 @@ void buildVertexBubbles(InspectionNode& vertex)
         }
         const auto name = inspectionKeyString(field);
         vertex.valueBubbles_.push_back(makeValueBubble(
-            name + " " + field.displayValue_, field.nodeId_,
+            field.displayValue_, field.nodeId_,
             field.pointField_ == Kind::Coordinate ? "coordinate" : "scalar", name));
     }
 }
@@ -1714,9 +1714,9 @@ void InspectionConverter::convertGeometry(
                 field->value_ = JsValue(value);
                 field->displayValue_ = fmt::format("{:.10g}{}", value, unit);
             };
-            addCoordinate("Longitude", 0, position.x, "°");
-            addCoordinate("Latitude", 1, position.y, "°");
-            addCoordinate("Height", 2, position.z, " m");
+            addCoordinate("longitude", 0, position.x, "°");
+            addCoordinate("latitude", 1, position.y, "°");
+            addCoordinate("height", 2, position.z, " m");
         }
     };
     uint32_t index = 0;
@@ -1760,24 +1760,54 @@ std::string pointReadingText(JsValue const& value, std::string const& unit, std:
 template<class Node>
 auto inspectionChild(Node& row, JsValue const& key) -> Node*
 {
+    // Raw arrays normally retain their original order. A direct lookup avoids
+    // rescanning a long series for every vertex. Some specialized rows are
+    // omitted from inspection, so verify the key before using its position.
+    if (key.type() == JsValue::Type::Number) {
+        const auto index = key.as<double>();
+        if (index >= 0 && index < row.children_.size()) {
+            auto& child = row.children_[static_cast<size_t>(index)];
+            if (child.key_.type() == JsValue::Type::Number && child.key_.template as<double>() == index)
+                return &child;
+        }
+    }
     for (auto& child : row.children_)
         if (child.key_.type() == key.type() && child.key_.toString() == key.toString())
             return &child;
     return nullptr;
 }
+
+/** Follow the resolver's typed field names and array indices within this occurrence.
+ * The path names the raw value for both record arrays and parallel value arrays. */
+PointInspectionNode const* sourceAtMeasurementPath(PointInspectionNode const& attribute,
+                                                  simfil::ModelNode::Ptr const& path)
+{
+    if (!path || !path->size()) return nullptr;
+    auto source = &attribute;
+    for (uint32_t i = 0; source && i < path->size(); ++i) {
+        const auto part = simfil::Value::field(*path->at(i));
+        if (part.type == simfil::ValueType::String)
+            source = inspectionChild(*source, JsValue(std::string(part.as<simfil::ValueType::String>())));
+        else if (part.type == simfil::ValueType::Int)
+            source = inspectionChild(*source, JsValue(double(part.as<simfil::ValueType::Int>())));
+        else
+            return nullptr;
+    }
+    return source;
+}
 }
 
 void InspectionConverter::readMeasurement(InspectionNode& row, simfil::ModelNode::Ptr const& sample,
-                                          InspectionNode const* raw)
+                                          InspectionNode const& attribute, bool detailed)
 {
-    // A whole-feature preview copies just the reading. Selecting a vertex or a
-    // validity marker opens the resolver's full explanation, including raw values.
+    // A whole-feature preview needs only the decoded reading and its shortcut.
+    // The selected vertex and validity markers also expose the full explanation.
     auto get = [&](std::string_view name) { return sample->get(stringPool_->get(name)); };
     auto text = [&](std::string_view name) {
         auto member = get(name);
         return member ? member->toJson().get<std::string>() : std::string{};
     };
-    if (raw) inspectPointValue(row, sample, *stringPool_);
+    if (detailed) inspectPointValue(row, sample, *stringPool_);
     // A vertex field is itself the decoded scalar. An attribute validity marker
     // exposes a structured candidate whose scalar lives in its "value" child.
     const InspectionNode* reading = &row;
@@ -1786,27 +1816,31 @@ void InspectionConverter::readMeasurement(InspectionNode& row, simfil::ModelNode
     else
         reading = inspectionChild(row, JsValue("value"));
     row.displayValue_ = pointReadingText(reading ? reading->value_ : JsValue(), text("unit"), text("status"));
-    if (!raw) {
+    if (!detailed) {
         if (auto alternative = get("alternative")) {
             auto& branch = row.children_.emplace_back();
             branch.key_ = JsValue("alternative");
             inspectPointValue(branch, alternative, *stringPool_);
         }
-        return;
     }
 
-    if (auto contributors = inspectionChild(row, JsValue("contributors"))) {
-        for (auto& record : contributors->children_) {
-            auto path = inspectionChild(record, JsValue("path"));
-            if (!path) continue;
-            auto source = raw;
-            for (auto const& part : path->children_) {
-                source = inspectionChild(*source, part.value_);
-                if (!source) break;
+    // Mapget orders interpolation contributors by station. Its first path is
+    // the exact sample or the preceding anchor, regardless of weight or array order.
+    auto shortcut = &attribute;
+    auto records = get("contributors");
+    auto recordRows = detailed ? inspectionChild(row, JsValue("contributors")) : nullptr;
+    if (records) {
+        const auto count = detailed ? records->size() : std::min<size_t>(1, records->size());
+        for (size_t i = 0; i < count; ++i) {
+            auto path = records->at(i)->get(stringPool_->get("path"));
+            if (auto source = sourceAtMeasurementPath(attribute, path)) {
+                if (i == 0) shortcut = source;
+                if (recordRows) sourceLinks_.emplace_back(&recordRows->children_[i], source);
             }
-            if (source) sourceLinks_.emplace_back(&record, source);
         }
     }
+    if (row.pointField_ == InspectionNode::PointField::Measurement)
+        sourceLinks_.emplace_back(&row, shortcut);
 }
 
 void InspectionConverter::addMarkerMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples,
@@ -1823,7 +1857,7 @@ void InspectionConverter::addMarkerMeasurements(InspectionNode& row, simfil::Mod
         for (uint32_t j = 0; j < candidates->size(); ++j) {
             auto& candidate = field.children_.emplace_back();
             candidate.key_ = JsValue(j);
-            readMeasurement(candidate, candidates->at(j), &raw);
+            readMeasurement(candidate, candidates->at(j), raw, true);
         }
         if (field.children_.size() == 1)
             field.displayValue_ = field.children_.front().displayValue_;
@@ -1855,8 +1889,7 @@ void InspectionConverter::addVertexMeasurements(InspectionNode& vertex, ShapePoi
                         field.key_ = convertString(samples->keyAt(f));
                         field.pointField_ = InspectionNode::PointField::Measurement;
                         field.keyBubbles_.push_back({owner, "attribute"});
-                        sourceLinks_.emplace_back(&field, &raw);
-                        readMeasurement(field, candidates->at(c), detailed ? &raw : nullptr);
+                        readMeasurement(field, candidates->at(c), raw, detailed);
                         if (detailed) addPointProvenance(field, occurrence, raw);
                     }
                 }

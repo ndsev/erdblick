@@ -258,6 +258,7 @@ export class FeatureFilterOptions {
                                                         <button type="button"
                                                                 class="inspection-value-bubble"
                                                                 [ngClass]="valueBubbleClasses(bubble)"
+                                                                [attr.aria-label]="rowData['pointTarget'] && bubble.kind !== 'overflow' ? bubble.colorKey + ' ' + bubble.label : null"
                                                                 (click)="onValueBubbleClick($event, bubble)">
                                                             {{ valueBubbleDisplayText(bubble) }}
                                                         </button>
@@ -291,7 +292,7 @@ export class FeatureFilterOptions {
                                         </a>
                                     } @else if (col.key === "value" && rowData["displayValue"]) {
                                         <span class="inspection-cell-primary-value">{{ rowData["displayValue"] }}</span>
-                                    } @else {
+                                    } @else if (col.key !== "value" || !rowData["pointTarget"]) {
                                         <span class="inspection-cell-primary-value"
                                               (click)="onNodeClick($event, rowData, col.key)"
                                               (mouseenter)="onNodeValueHover(rowData, col.key)"
@@ -874,8 +875,9 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
 
     /** Provides one cell-level tooltip, using bubble labels only when bubbles are visibly replacing the value text. */
     protected cellTooltip(rowNode: any, rowData: any, colKey: string): string {
-        if (colKey === "value" && this.shouldShowValueBubbles(rowNode, rowData)) {
-            return this.valueBubbleTooltip(rowData["valueBubbles"]);
+        if (colKey === "value") {
+            if (this.shouldShowValueBubbles(rowNode, rowData)) return this.valueBubbleTooltip(rowData["valueBubbles"]);
+            if (rowData?.["pointTarget"]) return "";
         }
         const value = rowData?.[colKey];
         return value === null || value === undefined ? "" : String(value);

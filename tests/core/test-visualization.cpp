@@ -995,7 +995,7 @@ TEST_CASE("FeatureInspection bounds point previews across clusters without trunc
     REQUIRE(vertex->at("geometryOrdinal") == 3);
     REQUIRE(vertex->at("pointIndex") == 150);
     REQUIRE(vertex->at("valueBubbles").size() == 3);
-    const std::array axes = {"Longitude", "Latitude", "Height"};
+    const std::array axes = {"longitude", "latitude", "height"};
     for (size_t i = 0; i < axes.size(); ++i) {
         const auto* axis = findInspectionNodeByKey(*vertex, axes[i]);
         REQUIRE(axis);

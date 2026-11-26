@@ -314,8 +314,9 @@ public:
     /** Keep attribute-scope marker candidates grouped under their named fields. */
     void addMarkerMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples, InspectionNode const& raw);
 
-    /** Show a decoded value and unit. For a detailed reading, link its contributors to the raw attribute. */
-    void readMeasurement(InspectionNode& row, simfil::ModelNode::Ptr const& sample, InspectionNode const* raw);
+    /** Link a decoded reading to its source value. Detailed rows also expose each contributor. */
+    void readMeasurement(InspectionNode& row, simfil::ModelNode::Ptr const& sample,
+                         InspectionNode const& attribute, bool detailed);
 
     /** Shared across all point geometries in one selected feature. */
     size_t remainingPointPreview_ = 256;

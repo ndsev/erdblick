@@ -241,15 +241,18 @@ Inspection is also a useful handoff tool:
 - **GeoJSON export** – export the current inspected selection as a GeoJSON FeatureCollection.
 - **Browser history** – the browser’s Back and Forward buttons walk through previous inspection layouts.
 
-Expand **Geometry** to see the original vertices. **Longitude**, **Latitude** and
-**Height** each have their own bubble. A vertex also shows a bubble for each
-reading its datasource assigns there, such as **curvature 0 1/m**. Click any
-bubble to open that field directly. On a measurement row, the badge names the
-owning attribute. Overlapping readings have separate rows and source links.
-Ordinary feature attributes such as road names stay under **Attribute Layers**.
+Expand **Geometry** to see the original vertices. A collapsed vertex shows its
+measurements and three coordinate values in separate bubbles, with their units.
+Click a bubble to reveal its field. Expanding the vertex shows each value on its
+own named row, including **longitude**, **latitude** and **height**.
 
-Click the vertex number to select it. Expand a measurement to see its unit,
-matching validities, interpolation weights and contributing source records.
+The badge on a measurement row names the owning attribute. **Open source record**
+jumps to the original array value that produced the reading. For an interpolated
+reading it opens the preceding sample along the profile. Click the vertex number
+and expand the measurement to see both samples, their weights and individual
+links. For example, a midpoint of **70 km/h** between **80** and **60 km/h**
+links directly to the **80 km/h** entry. Overlapping readings each link to their
+own occurrence. Ordinary attributes such as road names stay under **Attribute Layers**.
 
 Point geometries share a preview budget of 256 coordinates per selected feature,
 including features with several point-cloud clusters. A truncated geometry shows
