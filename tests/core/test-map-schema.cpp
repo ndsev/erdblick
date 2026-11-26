@@ -13,6 +13,8 @@
 #include "mapget/model/subsetlayer.h"
 
 #include <algorithm>
+#include <array>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -116,7 +118,8 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     series.omittedValidityCovers_ = true;
     series.records_ = {"codes"};
     series.markerTag_ = "grade-station";
-    series.fields_ = {{.name_ = "slope", .unit_ = "%", .codec_ = "fifths"}};
+    series.fields_ = {{.name_ = "slope", .unit_ = "%", .codec_ = "fifths"},
+                      {.name_ = "surveyAngle", .unit_ = "deg", .codec_ = "fifths"}};
     layer->addPointCodec("fifths", {.scale_ = .2});
     layer->addPointSeries(std::move(series));
     graph->finalize();
@@ -166,39 +169,51 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
         REQUIRE(found != rows.end());
         return *found;
     };
-    auto readPoint = [&](auto const& tree, uint32_t geometry, uint32_t point) -> nlohmann::json const& {
-        return children(children(children(children(tree, "Geometry"), geometry), point), "Point attributes");
+    auto vertexAt = [&](auto const& tree, uint32_t geometry, uint32_t point) -> nlohmann::json const& {
+        return children(children(children(tree, "Geometry"), geometry), point);
     };
-    auto reading = inspect(1, 1);
-    auto preview = *erdblick::InspectionConverter().convert(feature);
+    const auto preview = *erdblick::InspectionConverter().convert(feature);
     CHECK(children(children(children(preview, "Attribute Layers"), "Names"), "ROAD_NAME").dump().find("Main Street")
           != std::string::npos);
-    CHECK(readPoint(preview, 1, 0).at("children").size() == 1);
-    auto const& vertex = children(children(children(preview, "Geometry"), 1), 0);
-    auto const& position = children(vertex, "Coordinates");
-    CHECK(position.at("value") == vertex.at("value"));
-    auto const& summary = children(children(children(readPoint(preview, 1, 0), "Adas.GRADE"), "Measurements"), "slope");
-    auto const& candidate = children(summary, 0);
-    CHECK(candidate.at("value") == 0);
-    CHECK_FALSE(candidate.contains("children"));
-    REQUIRE(vertex.at("valueBubbles").size() == 2);
-    CHECK(vertex.at("valueBubbles")[0].at("label") == "slope 0 %");
-    CHECK(vertex.at("valueBubbles")[0].at("targetNodeId") == candidate.at("nodeId"));
-    CHECK(vertex.at("valueBubbles")[1].at("targetNodeId") == position.at("nodeId"));
-    // Explicitly inspecting one vertex still explains which ordinary occurrences
-    // cover it, without presenting their values as measurements.
-    auto const& ordinary = children(readPoint(reading, 1, 1), "Names.ROAD_NAME");
-    CHECK(children(ordinary, "name").at("value") == "Main Street");
-    CHECK(ordinary.contains("sourceNodeId"));
-    CHECK(std::ranges::none_of(ordinary.at("children"), [](auto const& row) { return row.at("key") == "Measurements"; }));
-    const auto& output = children(readPoint(reading, 1, 1), "Adas.GRADE");
-    CHECK(children(output, "slope").at("value").get<double>() == Catch::Approx(-2.6));
-    const auto& sample = children(children(children(output, "Measurements"), "slope"), 0);
+    auto const& vertex = vertexAt(preview, 1, 0);
+    auto const& slope = children(vertex, "slope");
+    CHECK(slope.at("value") == 0);
+    CHECK_FALSE(slope.contains("children"));
+    auto const& attribute = children(children(children(preview, "Attribute Layers"), "Adas"), "GRADE");
+    CHECK(slope.at("sourceNodeId") == attribute.at("nodeId"));
+    CHECK(slope.at("keyBubbles").front().at("label") == "Adas.GRADE");
+
+    // The same source publishes a second, schema-defined name and unit. Neither
+    // its field name nor the owner's raw record path is built into the inspector.
+    auto const& angle = children(vertex, "surveyAngle");
+    CHECK(angle.at("displayValue") == "0 deg");
+    const auto& bubbles = vertex.at("valueBubbles");
+    REQUIRE(bubbles.size() == 5);
+    auto hasBubble = [&](auto const& row, std::string_view label) {
+        return std::ranges::any_of(bubbles, [&](auto const& bubble) {
+            return bubble.at("targetNodeId") == row.at("nodeId") && bubble.at("label") == label;
+        });
+    };
+    CHECK(hasBubble(slope, "slope 0 %"));
+    CHECK(hasBubble(angle, "surveyAngle 0 deg"));
+    const std::array axes = {"Longitude", "Latitude", "Height"};
+    for (size_t i = 0; i < axes.size(); ++i) {
+        auto const& axis = children(vertex, axes[i]);
+        CHECK(axis.at("value") == vertex.at("value")[i]);
+        CHECK(axis.at("geoJsonPath") == "geometry.geometries[1].coordinates[0][" + std::to_string(i) + "]");
+        CHECK(bubbles[2 + i].at("targetNodeId") == axis.at("nodeId"));
+    }
+
+    auto reading = inspect(1, 1);
+    auto const& sample = children(vertexAt(reading, 1, 1), "slope");
+    CHECK(sample.at("value").get<double>() == Catch::Approx(-2.6));
     CHECK(children(sample, "unit").at("value") == "%");
     const auto& record = children(children(sample, "contributors"), 0);
     CHECK(children(record, "raw").at("value") == -13);
     const auto& rawOccurrence = children(children(children(reading, "Attribute Layers"), "Adas"), "GRADE");
     CHECK(record.at("sourceNodeId") == children(children(rawOccurrence, "codes"), 1).at("nodeId"));
+    CHECK(sample.at("sourceNodeId") == rawOccurrence.at("nodeId"));
+    CHECK(vertexAt(reading, 1, 1).at("children").size() == 5);
     const auto& validities = children(rawOccurrence, "validity");
     REQUIRE(validities.at("children").size() == 3);
     CHECK(children(children(validities, 0), "direction").at("value") == "POSITIVE");
@@ -207,13 +222,41 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     CHECK(children(station, "tag").at("value") == "grade-station");
     CHECK_FALSE(station.contains("pointIndex"));
     const auto& marker = children(children(children(station, "Measurements"), "slope"), 0);
+    CHECK(marker.at("value").is_null());
     CHECK(children(marker, "value").at("value").get<double>() == Catch::Approx(-2.6));
     CHECK(children(children(marker, "contributors"), 0).at("sourceNodeId") == record.at("sourceNodeId"));
     CHECK(rawOccurrence.dump().find("_mapgetPointSeriesGeometry") == std::string::npos);
     auto zero = inspect(1, 0);
-    CHECK(children(children(readPoint(zero, 1, 0), "Adas.GRADE"), "slope").at("value") == 0);
+    CHECK(children(vertexAt(zero, 1, 0), "slope").at("value") == 0);
     auto centerline = inspect(0, 1);
-    CHECK(readPoint(centerline, 0, 1).at("value") == "No point measurements at this vertex.");
+    CHECK(vertexAt(centerline, 0, 1).at("children").size() == 3);
+
+    // A second occurrence of the same attribute keeps its own value, bubble and
+    // backlink even though the schema field and the original vertex coincide.
+    auto second = feature->attributeLayers()->newLayer("Adas")->newAttribute("GRADE");
+    second->setPointSeriesGeometry(1);
+    auto otherCodes = tile->newArray();
+    otherCodes->append(int64_t{5});
+    otherCodes->append(int64_t{10});
+    REQUIRE(second->addField("codes", otherCodes));
+    const auto overlapping = *erdblick::InspectionConverter().convert(feature);
+    std::vector<double> valuesAtVertex;
+    std::set<std::string> origins, targets;
+    for (auto const& field : vertexAt(overlapping, 1, 0).at("children")) {
+        if (field.at("key") != "surveyAngle") continue;
+        valuesAtVertex.push_back(field.at("value").get<double>());
+        origins.insert(field.at("sourceNodeId").get<std::string>());
+        targets.insert(field.at("nodeId").get<std::string>());
+    }
+    CHECK(valuesAtVertex == std::vector<double>{0., 1.});
+    CHECK(origins.size() == 2);
+    CHECK(targets.size() == 2);
+    std::set<std::string> bubbleTargets;
+    for (auto const& bubble : vertexAt(overlapping, 1, 0).at("valueBubbles")) {
+        if (bubble.at("colorKey") == "surveyAngle")
+            bubbleTargets.insert(bubble.at("targetNodeId").get<std::string>());
+    }
+    CHECK(bubbleTargets == targets);
 }
 
 TEST_CASE(

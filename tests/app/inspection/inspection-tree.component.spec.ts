@@ -26,16 +26,12 @@ describe("inspectionSearchNumberLiteral", () => {
 });
 
 describe("expandPathToFirstHighlightedRow", () => {
-    it("opens measurements on a formerly collapsed coordinate and counts expanded rows before it", () => {
-        const field: TreeTableNode = {data: {key: "curvature"}, expanded: false};
-        const measurements: TreeTableNode = {data: {key: "Measurements"}, children: [field]};
-        const occurrence: TreeTableNode = {data: {key: "LaneAdasLayerWithGeo.CURVATURE"}, children: [measurements]};
-        const coordinates: TreeTableNode = {data: {key: "Coordinates"}, expanded: false};
-        const roadName: TreeTableNode = {data: {key: "Names.ROAD_NAME"}, expanded: false};
-        const attributes: TreeTableNode = {data: {key: "Point attributes"}, children: [roadName, occurrence]};
+    it("opens the selected vertex and leaves field provenance collapsed", () => {
+        const curvature: TreeTableNode = {data: {key: "curvature"}, expanded: false};
+        const longitude: TreeTableNode = {data: {key: "Longitude"}};
         const point: TreeTableNode = {
             data: {key: 31, inspectionFocus: true, pointSelected: true},
-            expanded: false, children: [coordinates, attributes]
+            expanded: false, children: [curvature, longitude]
         };
         const geometry: TreeTableNode = {data: {key: "Geometry"}, expanded: false, children: [point]};
         const relations: TreeTableNode = {
@@ -44,12 +40,9 @@ describe("expandPathToFirstHighlightedRow", () => {
         };
 
         expect(expandPathToFirstHighlightedRow([relations, geometry])).toBe(202);
-        expect([geometry, point, attributes, occurrence, measurements].map(row => row.expanded))
-            .toEqual([true, true, true, true, true]);
-        expect(coordinates.expanded).toBe(false);
-        expect(attributes.children).toEqual([occurrence, roadName]);
-        expect(roadName.expanded).toBe(false);
-        expect(field.expanded).toBe(false);
+        expect(geometry.expanded).toBe(true);
+        expect(point.expanded).toBe(true);
+        expect(curvature.expanded).toBe(false);
     });
 
     it("reopens a restored collapsed path and returns the resulting visible index", () => {

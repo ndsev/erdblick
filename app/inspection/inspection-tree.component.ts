@@ -167,6 +167,7 @@ export class FeatureFilterOptions {
                 @if (rowData) {
                     <tr [ttRow]="rowNode"
                         [attr.data-inspection-node-id]="rowData['nodeId']"
+                        [attr.aria-current]="rowData['pointSelected'] ? 'true' : null"
                         (click)="onRowClick($event, rowNode)"
                         (mouseenter)="onRowHover(rowData)"
                         (mouseleave)="onRowHoverExit(rowData)"
@@ -195,11 +196,6 @@ export class FeatureFilterOptions {
                                     }
                                     @if (col.key === "key" && rowData["incomingLoading"]) {
                                         <i class="pi pi-spinner pi-spin" role="status" aria-label="Loading incoming relations"></i>
-                                    }
-                                    @if (col.key === "value" && rowData["pointTarget"] && !rowData["pointSelected"]) {
-                                        <button type="button" class="inspection-value-action" data-testid="inspect-shape-point"
-                                                aria-label="Inspect vertex" title="Inspect vertex measurements"
-                                                (click)="inspectPointRow($event, rowData)"><i class="pi pi-search"></i></button>
                                     }
                                     @if (col.key === "value" && rowData["pointRange"]; as range) {
                                         <span (click)="$event.stopPropagation()">
@@ -274,6 +270,12 @@ export class FeatureFilterOptions {
                                                 }
                                             }
                                         </span>
+                                    } @else if (col.key === "key" && rowData["pointTarget"] && !rowData["pointSelected"]) {
+                                        <button type="button" class="inspection-cell-primary-value inspection-vertex-index"
+                                                [attr.aria-label]="'Select vertex ' + rowData['key']"
+                                                (click)="inspectPointRow($event, rowData)"
+                                                [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
+                                        </button>
                                     } @else if (col.key === "value" && isFeatureIdValueRow(rowData)) {
                                         <a href=""
                                            class="inspection-cell-primary-value"
@@ -866,6 +868,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         if (bubble?.kind === "attribute-layer-id") {
             return `Attribute layer ID ${bubble?.label ?? ""}`.trim();
         }
+        if (bubble?.kind === "attribute") return bubble.label;
         return "";
     }
 
@@ -2019,9 +2022,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
             const isTopLevelNode = parent === null;
             const isRelationTypeNode = parent && parent.data["key"] === "Relations";
             const isSection = node.data && node.data["type"] === this.InspectionValueType.SECTION.value;
-            // A vertex with only Coordinates already shows its location in a bubble.
-            // Keep it as compact as its measured neighbours until the user opens it.
-            const expandSingleChild = node.children?.length === 1 && !node.data?.["pointTarget"];
+            const expandSingleChild = node.children?.length === 1;
             const isAttributeLayerNode = parent?.data?.["key"] === "Attribute Layers";
             const attributeCount = node.children?.length ?? 0;
             if (node.expanded === undefined) {

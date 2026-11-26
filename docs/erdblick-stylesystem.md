@@ -375,11 +375,11 @@ Within an occurrence, `$validities` identifies the matching assignments and
 several alternatives apply.
 
 Pick the marker or its label, or open **Geometry** in feature inspection and
-click **Inspect vertex** beside a coordinate. **Point attributes** shows the
-decoded values, units, source codes and interpolation weights supplied for that
-vertex. **Open source record** jumps to the original field. Geometry inspection
-works with the style switched off. Saved vertex selections retain their source
-revision and report when the map has changed.
+click the vertex number. Each measurement appears under its schema field name.
+Expand it to see the decoded value, unit, source codes and interpolation weights.
+**Open source record** on a contributor jumps to its original field. Geometry
+inspection works with the style switched off. A saved selection opens the same
+geometry and vertex indices on the current feature from that datasource.
 
 <!-- mcp:
 title: "Style matching fields"

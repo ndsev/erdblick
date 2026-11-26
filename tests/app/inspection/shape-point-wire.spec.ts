@@ -14,6 +14,7 @@ interface InspectionRow {
     value: unknown;
     nodeId?: string;
     sourceNodeId?: string;
+    keyBubbles?: {label: string; kind: string}[];
     valueBubbles?: {label: string; kind: string; targetNodeId: string}[];
     children?: InspectionRow[];
 }
@@ -57,27 +58,31 @@ describe("native shape-point streams in the browser WASM", () => {
                             // vertices. Detailed contributor links are loaded for a selected point.
                             const geometry = child(feature.inspectionModel(), "Geometry");
                             const preview = child(child(geometry, geometryOrdinal), pointIndex);
-                            const coordinates = child(preview, "Coordinates");
-                            expect(coordinates.value).toEqual(expected.row.position);
-                            const measured = child(child(preview, "Point attributes"), `${expected.attributeLayer}.${expected.attribute}`);
-                            const reading = child(child(child(measured, "Measurements"), "curvature"), 0);
+                            const axes = ["Longitude", "Latitude", "Height"];
+                            const coordinates = axes.map(key => child(preview, key));
+                            expect(coordinates.map(axis => axis.value)).toEqual(expected.row.position);
+                            expect(preview.valueBubbles?.filter(b => b.kind === "coordinate").map(b => b.targetNodeId))
+                                .toEqual(coordinates.map(axis => axis.nodeId));
+                            const reading = child(preview, "curvature");
                             expect(reading.value).toBeCloseTo(expected.row.values[0][0], 9);
+                            expect(reading.keyBubbles).toContainEqual({
+                                kind: "attribute", label: `${expected.attributeLayer}.${expected.attribute}`
+                            });
                             expect(reading.children?.some(node => node.key === "contributors")).toBeFalsy();
-                            expect(preview.valueBubbles).toEqual(expect.arrayContaining([
-                                expect.objectContaining({label: expect.stringContaining(expected.unit), targetNodeId: reading.nodeId}),
-                                expect.objectContaining({kind: "coordinates", targetNodeId: coordinates.nodeId})
-                            ]));
+                            expect(preview.valueBubbles).toContainEqual(expect.objectContaining({
+                                label: expect.stringContaining(expected.unit), targetNodeId: reading.nodeId
+                            }));
                             const centerline = child(child(geometry, 0), pointIndex);
-                            expect(centerline.children?.map(row => row.key)).toEqual(["Coordinates"]);
+                            expect(centerline.children?.map(row => row.key)).toEqual(axes);
                             const tree = feature.inspectionModelAtShapePoint(geometryOrdinal, pointIndex, hit.sourceId);
                             const vertex = child(child(child(tree, "Geometry"), geometryOrdinal), pointIndex);
-                            const occurrence = child(child(vertex, "Point attributes"), `${expected.attributeLayer}.${expected.attribute}`);
-                            const sample = child(child(child(occurrence, "Measurements"), "curvature"), 0);
+                            const sample = child(vertex, "curvature");
                             expect(child(sample, "value").value).toBeCloseTo(expected.row.values[0][0], 9);
                             expect(child(sample, "unit").value).toBe(expected.unit);
                             const record = child(child(sample, "contributors"), 0);
                             expect(child(record, "raw").value).toBe(expected.raw);
                             const raw = child(child(child(tree, "Attribute Layers"), expected.attributeLayer), expected.attribute);
+                            expect(sample.sourceNodeId).toBe(raw.nodeId);
                             expect(record.sourceNodeId).toBe(expected.recordPath.reduce(child, raw).nodeId);
                             const missing = feature.inspectionModelAtShapePoint(geometryOrdinal, 0xffffffff, hit.sourceId);
                             expect(child(missing, "Shape point unavailable")).toBeDefined();

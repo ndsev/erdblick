@@ -1006,35 +1006,23 @@ std::string relationRowHoverId(model_ptr<Relation> const& relation, std::string 
     return relationHoverId;
 }
 
-/** Show each decoded measurement at its vertex. Contributors, record indices and raw
- * codes stay under the individual reading. The coordinate remains reachable on every vertex. */
+/** Build the collapsed vertex from the same scalar rows that the user opens.
+ * Several observations can share a field name. Each bubble targets its own row. */
 void buildVertexBubbles(InspectionNode& vertex)
 {
-    auto attributes = directChildByKey(vertex, "Point attributes");
-    bool overflow = false;
-    if (attributes) {
-        for (auto const& occurrence : attributes->children_) {
-            auto measurements = directChildByKey(occurrence, "Measurements");
-            if (!measurements) continue;
-            for (auto const& field : measurements->children_) {
-                for (auto const& candidate : field.children_) {
-                    if (candidate.displayValue_.empty()) continue;
-                    if (vertex.valueBubbles_.size() >= kMaxAggregateValues) {
-                        overflow = true;
-                        break;
-                    }
-                    auto name = inspectionKeyString(field);
-                    vertex.valueBubbles_.push_back(makeValueBubble(
-                        name + " " + candidate.displayValue_, candidate.nodeId_, "scalar", name));
-                }
-            }
+    size_t measurementCount = 0;
+    for (auto const& field : vertex.children_) {
+        using Kind = InspectionNode::PointField;
+        if (field.pointField_ == Kind::None || field.displayValue_.empty()) continue;
+        if (field.pointField_ == Kind::Measurement && ++measurementCount > kMaxAggregateValues) {
+            if (measurementCount == kMaxAggregateValues + 1)
+                vertex.valueBubbles_.push_back(makeValueBubble("…", vertex.nodeId_, "overflow", "overflow"));
+            continue;
         }
-    }
-    if (overflow)
-        vertex.valueBubbles_.push_back(makeValueBubble("…", vertex.nodeId_, "overflow", "overflow"));
-    if (auto position = directChildByKey(vertex, "Coordinates")) {
+        const auto name = inspectionKeyString(field);
         vertex.valueBubbles_.push_back(makeValueBubble(
-            position->displayValue_, position->nodeId_, "coordinates", "Coordinates"));
+            name + " " + field.displayValue_, field.nodeId_,
+            field.pointField_ == Kind::Coordinate ? "coordinate" : "scalar", name));
     }
 }
 
@@ -1051,10 +1039,13 @@ BubblePropagation buildPropagatedValueBubbles(InspectionNode& node, std::string_
     auto childContributionsTruncated = false;
     std::optional<uint8_t> bestContributionRank;
     auto const key = inspectionKeyString(node);
-    if (node.shapePoint_) {
+    if (node.shapePoint_ || node.pointField_ != InspectionNode::PointField::None) {
         for (auto& child : node.children_)
             buildPropagatedValueBubbles(child, key);
-        buildVertexBubbles(node);
+        if (node.shapePoint_)
+            buildVertexBubbles(node);
+        else if (!node.displayValue_.empty())
+            node.valueBubbles_.push_back(makeValueBubble(node.displayValue_, node.nodeId_, "scalar", key));
         // A geometry's collapsed summary describes the geometry itself. Each
         // vertex owns its readings so they stay associated with the right position.
         return {};
@@ -1327,7 +1318,7 @@ JsValue InspectionConverter::convert(model_ptr<Feature> const& featurePtr)
             // One range shares assignment and sample indexes across all vertices of this geometry.
             // Ordinary feature types can display their coordinates without constructing any point context.
             std::optional<ShapePointRange> measuredPoints;
-            if (!measurementOwners_.empty() || (selectedPoint_ && selectedPoint_->first == currentExportGeometryIndex))
+            if (!measurementOwners_.empty())
                 measuredPoints = featurePtr->shapePoints(currentExportGeometryIndex);
             convertGeometry(JsValue(currentExportGeometryIndex), geom, geometryObjectPath,
                             currentExportGeometryIndex, measuredPoints ? &*measuredPoints : nullptr);
@@ -1487,8 +1478,7 @@ void InspectionConverter::convertAttributeLayer(
             if (std::ranges::find(measurementOwners_, owner) == measurementOwners_.end())
                 measurementOwners_.push_back(owner);
         }
-        if (selectedPoint_)
-            rawAttributes_.push_back(&*attrScope);
+        rawAttributes_.push_back(&*attrScope);
         convertSourceDataReferences(attr->sourceDataReferences(), *attrScope);
 
         auto hasFields = false;
@@ -1540,7 +1530,7 @@ void InspectionConverter::convertAttributeLayer(
                 }
                 // A raw station can still be inspected when it has no corresponding position.
                 try {
-                    addMeasurements(*row, view.markerSamples(i), &*attrScope);
+                    addMarkerMeasurements(*row, view.markerSamples(i), *attrScope);
                 } catch (mapget::PointQueryError const& error) {
                     markerDiagnostic(error);
                 }
@@ -1696,18 +1686,22 @@ void InspectionConverter::convertGeometry(
         coordinate->value_ = pointArrayValue(position);
         if (geometryOrdinal) {
             coordinate->shapePoint_ = std::pair{*geometryOrdinal, index};
-            auto& location = coordinate->children_.emplace_back();
-            location.key_ = JsValue("Coordinates");
-            location.value_ = coordinate->value_;
-            location.type_ = coordinate->type_;
-            location.geoJsonPath_ = coordinate->geoJsonPath_;
-            location.displayValue_ = fmt::format("{:.10g}, {:.10g}, {:.10g}", position.x, position.y, position.z);
-
-            const bool selected = selectedPoint_ == coordinate->shapePoint_;
-            if (selected || (measuredPoints && !measurementOwners_.empty())) {
-                const auto point = measuredPoints ? measuredPoints->at(index) : std::nullopt;
-                convertPointAttributes(*coordinate, point ? &*point : nullptr, selected);
+            if (measuredPoints) {
+                if (auto point = measuredPoints->at(index))
+                    addVertexMeasurements(*coordinate, *point, selectedPoint_ == coordinate->shapePoint_);
             }
+
+            // mapget exports original positions as GeoJSON [longitude, latitude, height].
+            // The indexed paths keep each displayed ordinate independently searchable and copyable.
+            auto addCoordinate = [&](std::string_view name, uint32_t axis, double value, std::string_view unit) {
+                auto field = push(name, axis, ValueType::Number);
+                field->pointField_ = InspectionNode::PointField::Coordinate;
+                field->value_ = JsValue(value);
+                field->displayValue_ = fmt::format("{:.10g}{}", value, unit);
+            };
+            addCoordinate("Longitude", 0, position.x, "°");
+            addCoordinate("Latitude", 1, position.y, "°");
+            addCoordinate("Height", 2, position.z, " m");
         }
     };
     uint32_t index = 0;
@@ -1758,141 +1752,116 @@ auto inspectionChild(Node& row, JsValue const& key) -> Node*
 }
 }
 
-void InspectionConverter::addMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples,
-                                         InspectionNode const* raw)
+void InspectionConverter::readMeasurement(InspectionNode& row, simfil::ModelNode::Ptr const& sample,
+                                          InspectionNode const* raw)
 {
-    if (!samples || !samples->size()) return;
-    auto& readings = row.children_.emplace_back();
-    readings.key_ = JsValue("Measurements");
+    // A whole-feature preview copies just the reading. Selecting a vertex or a
+    // validity marker opens the resolver's full explanation, including raw values.
+    auto get = [&](std::string_view name) { return sample->get(stringPool_->get(name)); };
+    auto text = [&](std::string_view name) {
+        auto member = get(name);
+        return member ? member->toJson().get<std::string>() : std::string{};
+    };
+    if (raw) inspectPointValue(row, sample, *stringPool_);
+    // A vertex field is itself the decoded scalar. An attribute validity marker
+    // exposes a structured candidate whose scalar lives in its "value" child.
+    const InspectionNode* reading = &row;
+    if (row.pointField_ == InspectionNode::PointField::Measurement)
+        inspectPointValue(row, get("value"), *stringPool_);
+    else
+        reading = inspectionChild(row, JsValue("value"));
+    row.displayValue_ = pointReadingText(reading ? reading->value_ : JsValue(), text("unit"), text("status"));
     if (!raw) {
-        // Copy only the reading into a whole-feature preview. The potentially large
-        // contributor paths and raw records belong to the explicitly inspected vertex.
-        for (uint32_t i = 0; i < samples->size(); ++i) {
-            auto candidates = samples->at(i);
-            if (!candidates || !candidates->size()) continue;
-            auto& field = readings.children_.emplace_back();
-            field.key_ = convertString(samples->keyAt(i));
-            field.type_ = ValueType::ArrayBit;
-            for (uint32_t j = 0; j < candidates->size(); ++j) {
-                auto sample = candidates->at(j);
-                auto& candidate = field.children_.emplace_back();
-                candidate.key_ = JsValue(j);
-                inspectPointValue(candidate, sample->get(stringPool_->get("value")), *stringPool_);
-                auto text = [&](std::string_view key) -> std::string {
-                    auto member = sample->get(stringPool_->get(key));
-                    return member ? member->toJson().get<std::string>() : std::string{};
-                };
-                candidate.displayValue_ = pointReadingText(candidate.value_, text("unit"), text("status"));
-                if (auto alternative = sample->get(stringPool_->get("alternative"))) {
-                    auto& branch = candidate.children_.emplace_back();
-                    branch.key_ = JsValue("alternative");
-                    inspectPointValue(branch, alternative, *stringPool_);
-                }
-            }
-            if (field.children_.size() == 1)
-                field.displayValue_ = field.children_.front().displayValue_;
+        if (auto alternative = get("alternative")) {
+            auto& branch = row.children_.emplace_back();
+            branch.key_ = JsValue("alternative");
+            inspectPointValue(branch, alternative, *stringPool_);
         }
         return;
     }
 
-    inspectPointValue(readings, samples, *stringPool_);
-
-    // A contributor names the original raw attribute field including its array
-    // index. Store a tree link only when that exact path is present in this feature.
-    for (auto& field : readings.children_) {
-        for (auto& candidate : field.children_) {
-            auto value = inspectionChild(candidate, JsValue("value"));
-            auto unit = inspectionChild(candidate, JsValue("unit"));
-            auto status = inspectionChild(candidate, JsValue("status"));
-            candidate.displayValue_ = pointReadingText(value ? value->value_ : JsValue(),
-                                                       unit ? unit->value_.toString() : "",
-                                                       status ? status->value_.toString() : "");
-            if (field.children_.size() == 1)
-                field.displayValue_ = candidate.displayValue_;
-            auto contributors = inspectionChild(candidate, JsValue("contributors"));
-            if (!contributors) continue;
-            for (auto& record : contributors->children_) {
-                auto path = inspectionChild(record, JsValue("path"));
-                if (!path) continue;
-                auto source = raw;
-                for (auto const& part : path->children_) {
-                    source = inspectionChild(*source, part.value_);
-                    if (!source) break;
-                }
-                if (source) sourceLinks_.emplace_back(&record, source);
+    if (auto contributors = inspectionChild(row, JsValue("contributors"))) {
+        for (auto& record : contributors->children_) {
+            auto path = inspectionChild(record, JsValue("path"));
+            if (!path) continue;
+            auto source = raw;
+            for (auto const& part : path->children_) {
+                source = inspectionChild(*source, part.value_);
+                if (!source) break;
             }
+            if (source) sourceLinks_.emplace_back(&record, source);
         }
     }
 }
 
-void InspectionConverter::convertPointAttributes(InspectionNode& coordinate, ShapePointView const* point, bool selected)
+void InspectionConverter::addMarkerMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples,
+                                                InspectionNode const& raw)
 {
-    auto& section = coordinate.children_.emplace_back();
-    section.key_ = JsValue("Point attributes");
-    section.type_ = ValueType::Section;
-    if (point && selected) {
-        // Inspect vertex is an explicit request for the full context of this one
-        // point, including covered occurrences and their links back to the feature.
+    if (!samples || !samples->size()) return;
+    auto& readings = row.children_.emplace_back();
+    readings.key_ = JsValue("Measurements");
+    for (uint32_t i = 0; i < samples->size(); ++i) {
+        auto candidates = samples->at(i);
+        auto& field = readings.children_.emplace_back();
+        field.key_ = convertString(samples->keyAt(i));
+        field.type_ = ValueType::ArrayBit;
+        for (uint32_t j = 0; j < candidates->size(); ++j) {
+            auto& candidate = field.children_.emplace_back();
+            candidate.key_ = JsValue(j);
+            readMeasurement(candidate, candidates->at(j), &raw);
+        }
+        if (field.children_.size() == 1)
+            field.displayValue_ = field.children_.front().displayValue_;
+    }
+}
+
+void InspectionConverter::addVertexMeasurements(InspectionNode& vertex, ShapePointView const& point, bool detailed)
+{
+    auto attributes = point.queryContext()->get(stringPool_->get("$attributes"));
+    for (auto const& [layerId, nameId] : measurementOwners_) {
         try {
-            auto occurrences = point->queryContext()->get(stringPool_->get("$attributes"));
+            auto layer = attributes->get(layerId);
+            auto occurrences = layer ? layer->get(nameId) : simfil::ModelNode::Ptr{};
+            if (!occurrences) continue;
             for (uint32_t i = 0; i < occurrences->size(); ++i) {
                 auto occurrence = occurrences->at(i);
-                auto get = [&](std::string_view key) { return occurrence->get(stringPool_->get(key)); };
-                auto& row = section.children_.emplace_back();
-                row.key_ = JsValue(fmt::format("{}.{}", get("$layer")->toJson().get<std::string>(),
-                                               get("$name")->toJson().get<std::string>()));
-                auto const& raw = *rawAttributes_.at(get("$attributeIndex")->toJson().get<uint32_t>());
-                addMeasurements(row, get("$samples"), &raw);
-                addPointProvenance(row, occurrence, raw);
-            }
-        } catch (mapget::PointQueryError const& error) {
-            section.value_ = JsValue(std::string(error.what()));
-            return;
-        }
-    } else if (point) {
-        auto attributes = point->queryContext()->get(stringPool_->get("$attributes"));
-        for (auto const& [layerId, nameId] : measurementOwners_) {
-            try {
-                // Named lookup restricts validity matching to declared measurement owners.
-                // A road name covering the same vertex still belongs to the host attribute tree.
-                auto layer = attributes->get(layerId);
-                auto occurrences = layer ? layer->get(nameId) : simfil::ModelNode::Ptr{};
-                if (!occurrences) continue;
-                for (uint32_t i = 0; i < occurrences->size(); ++i) {
-                    auto occurrence = occurrences->at(i);
-                    auto samples = occurrence->get(stringPool_->get("$samples"));
-                    if (!samples || !samples->size()) continue;
+                auto samples = occurrence->get(stringPool_->get("$samples"));
+                if (!samples || !samples->size()) continue;
+                const auto ordinal = occurrence->get(stringPool_->get("$attributeIndex"))->toJson().get<uint32_t>();
+                const auto& raw = *rawAttributes_.at(ordinal);
+                const auto owner = fmt::format("{}.{}", *stringPool_->resolve(layerId), *stringPool_->resolve(nameId));
 
-                    auto& row = section.children_.emplace_back();
-                    row.key_ = JsValue(fmt::format("{}.{}", *stringPool_->resolve(layerId), *stringPool_->resolve(nameId)));
-                    addMeasurements(row, samples, nullptr);
-                    if (row.children_.front().children_.empty()) {
-                        // A sparse series can cover a geometry while having no reading at this index.
-                        section.children_.pop_back();
+                // The keys of $samples are the datasource's declared measurement
+                // fields. Each candidate belongs to this occurrence at this vertex.
+                for (uint32_t f = 0; f < samples->size(); ++f) {
+                    auto candidates = samples->at(f);
+                    for (uint32_t c = 0; c < candidates->size(); ++c) {
+                        auto& field = vertex.children_.emplace_back();
+                        field.key_ = convertString(samples->keyAt(f));
+                        field.pointField_ = InspectionNode::PointField::Measurement;
+                        field.keyBubbles_.push_back({owner, "attribute"});
+                        sourceLinks_.emplace_back(&field, &raw);
+                        readMeasurement(field, candidates->at(c), detailed ? &raw : nullptr);
+                        if (detailed) addPointProvenance(field, occurrence, raw);
                     }
                 }
-            } catch (mapget::PointQueryError const& error) {
-                auto& diagnostic = section.children_.emplace_back();
-                diagnostic.key_ = JsValue(fmt::format("{}.{}", *stringPool_->resolve(layerId), *stringPool_->resolve(nameId)));
-                diagnostic.value_ = JsValue(std::string(error.what()));
-                diagnostic.type_ = ValueType::String;
             }
+        } catch (mapget::PointQueryError const& error) {
+            auto& diagnostic = vertex.children_.emplace_back();
+            diagnostic.key_ = JsValue(fmt::format("{}.{}", *stringPool_->resolve(layerId), *stringPool_->resolve(nameId)));
+            diagnostic.value_ = JsValue(std::string(error.what()));
+            diagnostic.type_ = ValueType::String;
         }
-    }
-    if (section.children_.empty()) {
-        if (selected) section.value_ = JsValue("No point measurements at this vertex.");
-        else coordinate.children_.pop_back();
     }
 }
 
-void InspectionConverter::addPointProvenance(InspectionNode& row, simfil::ModelNode::Ptr const& occurrence,
+void InspectionConverter::addPointProvenance(InspectionNode& field, simfil::ModelNode::Ptr const& occurrence,
                                             InspectionNode const& raw)
 {
-    sourceLinks_.emplace_back(&row, &raw);
-    row.sourceDataRefs_ = raw.sourceDataRefs_;
+    field.sourceDataRefs_ = raw.sourceDataRefs_;
     auto append = [&](std::string_view label, simfil::ModelNode::Ptr const& value) -> InspectionNode* {
         if (!value) return nullptr;
-        auto& child = row.children_.emplace_back();
+        auto& child = field.children_.emplace_back();
         child.key_ = JsValue(std::string(label));
         inspectPointValue(child, value, *stringPool_);
         return &child;
@@ -1903,20 +1872,6 @@ void InspectionConverter::addPointProvenance(InspectionNode& row, simfil::ModelN
         for (auto& validity : validities->children_) {
             auto source = !list->hoverId_.empty() ? list : inspectionChild(*list, validity.value_);
             if (source) sourceLinks_.emplace_back(&validity, source);
-        }
-    }
-    // Preserve the selected occurrence's named projections, including ambiguity diagnostics.
-    for (uint32_t j = 0; j < occurrence->size(); ++j) {
-        auto key = occurrence->keyAt(j);
-        auto field = stringPool_->resolve(key);
-        if (!field || field->starts_with('$')) continue;
-        try {
-            append(*field, occurrence->get(key));
-        } catch (mapget::PointQueryError const& error) {
-            auto& diagnostic = row.children_.emplace_back();
-            diagnostic.key_ = JsValue(std::string(*field));
-            diagnostic.value_ = JsValue(std::string(error.what()));
-            diagnostic.type_ = ValueType::String;
         }
     }
 }

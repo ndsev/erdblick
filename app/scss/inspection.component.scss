@@ -271,6 +271,32 @@ inspection-tree {
     font-family: monospace;
   }
 
+  // Long schema-qualified owners share the key column with the measurement name.
+  .inspection-key-bubbles:has(.inspection-key-bubble-attribute) {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 45%;
+  }
+
+  .inspection-key-bubble-attribute {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .inspection-vertex-index {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+
+    &:hover, &:focus-visible {
+      text-decoration: underline;
+    }
+  }
+
   .inspection-value-bubbles {
     align-items: center;
     display: inline-flex;

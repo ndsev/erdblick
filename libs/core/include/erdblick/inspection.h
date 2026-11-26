@@ -72,6 +72,9 @@ public:
         std::string nodeId_;
         /** Only original Geometry coordinates can open a vertex. Synthetic validity points have no selector. */
         std::optional<std::pair<uint32_t, uint32_t>> shapePoint_;
+        /** Only these direct vertex children contribute a coordinate or a decoded reading to its summary. */
+        enum class PointField : uint8_t { None, Coordinate, Measurement };
+        PointField pointField_ = PointField::None;
         /** Visible point clouds show a bounded preview; an index input reaches every original vertex. */
         std::optional<std::pair<uint32_t, uint32_t>> pointRange_;
         std::string sourceNodeId_;
@@ -302,14 +305,17 @@ public:
     // Fill link IDs after finalizeTree assigns IDs to both ends.
     std::vector<InspectionNode*> rawAttributes_;
     std::vector<std::pair<InspectionNode*, InspectionNode const*>> sourceLinks_;
-    /** Resolve the displayed vertex's measurements. Only a selected vertex includes source records. */
-    void convertPointAttributes(InspectionNode& coordinate, mapget::ShapePointView const* point, bool selected);
+    /** Add one field per resolved sample from the attached point-series declarations. */
+    void addVertexMeasurements(InspectionNode& vertex, mapget::ShapePointView const& point, bool detailed);
 
-    /** Add validity and source links to the occurrence opened through Inspect vertex. */
+    /** Explain which validity of the owning attribute covers this particular reading. */
     void addPointProvenance(InspectionNode& row, simfil::ModelNode::Ptr const& occurrence, InspectionNode const& raw);
 
-    /** Copy decoded readings and units. A raw attribute also makes the full contributor tree available. */
-    void addMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples, InspectionNode const* raw);
+    /** Keep attribute-scope marker candidates grouped under their named fields. */
+    void addMarkerMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples, InspectionNode const& raw);
+
+    /** Show a decoded value and unit. For a detailed reading, link its contributors to the raw attribute. */
+    void readMeasurement(InspectionNode& row, simfil::ModelNode::Ptr const& sample, InspectionNode const* raw);
 
     /** Shared across all point geometries in one selected feature. */
     size_t remainingPointPreview_ = 256;
