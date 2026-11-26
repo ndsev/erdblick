@@ -30,11 +30,12 @@ describe("expandPathToFirstHighlightedRow", () => {
         const field: TreeTableNode = {data: {key: "curvature"}, expanded: false};
         const measurements: TreeTableNode = {data: {key: "Measurements"}, children: [field]};
         const occurrence: TreeTableNode = {data: {key: "LaneAdasLayerWithGeo.CURVATURE"}, children: [measurements]};
-        const restriction: TreeTableNode = {data: {key: "PROHIBITED_PASSAGE"}, expanded: false};
-        const attributes: TreeTableNode = {data: {key: "Point attributes"}, children: [restriction, occurrence]};
+        const coordinates: TreeTableNode = {data: {key: "Coordinates"}, expanded: false};
+        const roadName: TreeTableNode = {data: {key: "Names.ROAD_NAME"}, expanded: false};
+        const attributes: TreeTableNode = {data: {key: "Point attributes"}, children: [roadName, occurrence]};
         const point: TreeTableNode = {
             data: {key: 31, inspectionFocus: true, pointSelected: true},
-            expanded: false, children: [attributes]
+            expanded: false, children: [coordinates, attributes]
         };
         const geometry: TreeTableNode = {data: {key: "Geometry"}, expanded: false, children: [point]};
         const relations: TreeTableNode = {
@@ -45,8 +46,9 @@ describe("expandPathToFirstHighlightedRow", () => {
         expect(expandPathToFirstHighlightedRow([relations, geometry])).toBe(202);
         expect([geometry, point, attributes, occurrence, measurements].map(row => row.expanded))
             .toEqual([true, true, true, true, true]);
-        expect(attributes.children).toEqual([occurrence, restriction]);
-        expect(restriction.expanded).toBe(false);
+        expect(coordinates.expanded).toBe(false);
+        expect(attributes.children).toEqual([occurrence, roadName]);
+        expect(roadName.expanded).toBe(false);
         expect(field.expanded).toBe(false);
     });
 

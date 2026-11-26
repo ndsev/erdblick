@@ -6,29 +6,28 @@
 import type {TreeTableNode} from "primeng/api";
 
 /**
- * An original coordinate is a leaf in whole-feature inspection. Selecting
- * it adds Point attributes and its decoded readings to the same tree row.
- * Leave individual candidates and their raw source records for the user to open.
+ * Selecting a vertex opens its measured fields in place. The Coordinates row,
+ * individual candidates and their raw source records keep their own expansion state.
  */
 function openPointMeasurements(point: TreeTableNode): void {
-    for (const section of point.children ?? []) {
-        section.expanded = true;
-        const measured: TreeTableNode[] = [];
-        const ordinary: TreeTableNode[] = [];
-        for (const occurrence of section.children ?? []) {
-            const readings = occurrence.children?.find(child => child.data?.["key"] === "Measurements");
-            if (readings) {
-                occurrence.expanded = true;
-                readings.expanded = true;
-                measured.push(occurrence);
-            } else {
-                ordinary.push(occurrence);
-            }
+    const section = point.children?.find(child => child.data?.["key"] === "Point attributes");
+    if (!section) return;
+    section.expanded = true;
+    const measured: TreeTableNode[] = [];
+    const ordinary: TreeTableNode[] = [];
+    for (const occurrence of section.children ?? []) {
+        const readings = occurrence.children?.find(child => child.data?.["key"] === "Measurements");
+        if (readings) {
+            occurrence.expanded = true;
+            readings.expanded = true;
+            measured.push(occurrence);
+        } else {
+            ordinary.push(occurrence);
         }
-        // A road can have dozens of applicable passage restrictions before its
-        // curvature record. Keep source order within each group and retain node IDs.
-        section.children = [...measured, ...ordinary];
     }
+    // Inspect vertex also exposes ordinary covering occurrences. Keep readings
+    // first while preserving source order within each group.
+    section.children = [...measured, ...ordinary];
 }
 
 /**

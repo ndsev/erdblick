@@ -970,6 +970,11 @@ TEST_CASE("FeatureInspection bounds point previews across clusters without trunc
     REQUIRE(vertex);
     REQUIRE(vertex->at("geometryOrdinal") == 3);
     REQUIRE(vertex->at("pointIndex") == 150);
+    auto const* coordinates = findInspectionNodeByKey(*vertex, "Coordinates");
+    REQUIRE(coordinates);
+    CHECK(coordinates->at("value") == vertex->at("value"));
+    REQUIRE(vertex->at("valueBubbles").size() == 1);
+    CHECK(vertex->at("valueBubbles").front().at("targetNodeId") == coordinates->at("nodeId"));
     REQUIRE(findInspectionNodeByKey(*vertex, "Point attributes"));
     REQUIRE_FALSE(findInspectionNodeByGeoJsonPath(*picked, "geometry.geometries[3].coordinates[149]"));
     REQUIRE(feature->geom()->toJson() == exported);

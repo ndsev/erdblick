@@ -241,10 +241,22 @@ Inspection is also a useful handoff tool:
 - **GeoJSON export** – export the current inspected selection as a GeoJSON FeatureCollection.
 - **Browser history** – the browser’s Back and Forward buttons walk through previous inspection layouts.
 
+Expand **Geometry** to see the original vertices. Each collapsed vertex shows its
+coordinates and a bubble for each available point measurement, such as
+**curvature 0 1/m**. Click a bubble to reveal its reading and unit, or expand
+the vertex to inspect its coordinates. A vertex with no reading still opens.
+Measurements follow the datasource's declared geometry and assignment range.
+Ordinary feature attributes such as road names stay under **Attribute Layers**.
+
+Use **Inspect vertex** to select the point and see the matching validities,
+interpolation weights and links to the contributing source records. Its detailed
+view also lists ordinary attribute occurrences that cover that one vertex.
+
 Point geometries share a preview budget of 256 coordinates per selected feature,
 including features with several point-cloud clusters. A truncated geometry shows
 its full point count and how many coordinates are previewed. Lines, polygons and
-meshes retain their existing coordinate display. Full feature GeoJSON is generated
+meshes list all their vertices. Use **Vertex index** to inspect a point outside
+the preview. Full feature GeoJSON is generated
 when you choose an export action; it includes all coordinates, including those
 omitted from the inspection preview.
 

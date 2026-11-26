@@ -2019,14 +2019,16 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
             const isTopLevelNode = parent === null;
             const isRelationTypeNode = parent && parent.data["key"] === "Relations";
             const isSection = node.data && node.data["type"] === this.InspectionValueType.SECTION.value;
-            const hasSingleChild = node.children && node.children.length === 1;
+            // A vertex with only Coordinates already shows its location in a bubble.
+            // Keep it as compact as its measured neighbours until the user opens it.
+            const expandSingleChild = node.children?.length === 1 && !node.data?.["pointTarget"];
             const isAttributeLayerNode = parent?.data?.["key"] === "Attribute Layers";
             const attributeCount = node.children?.length ?? 0;
             if (node.expanded === undefined) {
                 node.expanded = isTopLevelNode
                     || isRelationTypeNode
                     || isSection
-                    || hasSingleChild
+                    || expandSingleChild
                     || (isAttributeLayerNode && attributeCount <= 10);
             }
 

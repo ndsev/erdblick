@@ -14,6 +14,7 @@ interface InspectionRow {
     value: unknown;
     nodeId?: string;
     sourceNodeId?: string;
+    valueBubbles?: {label: string; kind: string; targetNodeId: string}[];
     children?: InspectionRow[];
 }
 
@@ -52,6 +53,22 @@ describe("native shape-point streams in the browser WASM", () => {
                     try {
                         const feature = tile.find(featureId);
                         try {
+                            // The ordinary feature opens with decoded readings at its original
+                            // vertices. Detailed contributor links are loaded for a selected point.
+                            const geometry = child(feature.inspectionModel(), "Geometry");
+                            const preview = child(child(geometry, geometryOrdinal), pointIndex);
+                            const coordinates = child(preview, "Coordinates");
+                            expect(coordinates.value).toEqual(expected.row.position);
+                            const measured = child(child(preview, "Point attributes"), `${expected.attributeLayer}.${expected.attribute}`);
+                            const reading = child(child(child(measured, "Measurements"), "curvature"), 0);
+                            expect(reading.value).toBeCloseTo(expected.row.values[0][0], 9);
+                            expect(reading.children?.some(node => node.key === "contributors")).toBeFalsy();
+                            expect(preview.valueBubbles).toEqual(expect.arrayContaining([
+                                expect.objectContaining({label: expect.stringContaining(expected.unit), targetNodeId: reading.nodeId}),
+                                expect.objectContaining({kind: "coordinates", targetNodeId: coordinates.nodeId})
+                            ]));
+                            const centerline = child(child(geometry, 0), pointIndex);
+                            expect(centerline.children?.map(row => row.key)).toEqual(["Coordinates"]);
                             const tree = feature.inspectionModelAtShapePoint(geometryOrdinal, pointIndex, hit.sourceId);
                             const vertex = child(child(child(tree, "Geometry"), geometryOrdinal), pointIndex);
                             const occurrence = child(child(vertex, "Point attributes"), `${expected.attributeLayer}.${expected.attribute}`);

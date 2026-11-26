@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include "interop/js-object.h"
 #include "mapget/model/feature.h"
+#include "mapget/model/shapepoint.h"
 #include "sfl/small_vector.hpp"
 #include "simfil/model/string-pool.h"
 #include "mapget/model/featurelayer.h"
@@ -230,7 +231,8 @@ public:
         JsValue const& key,
         mapget::model_ptr<mapget::Geometry> const& r,
         std::optional<std::string_view> geometryObjectPath = std::nullopt,
-        std::optional<uint32_t> geometryOrdinal = std::nullopt);
+        std::optional<uint32_t> geometryOrdinal = std::nullopt,
+        mapget::ShapePointRange const* measuredPoints = nullptr);
 
     /** Convert a validity collection and optionally namespace the emitted hover ids. */
     void convertValidity(
@@ -293,12 +295,20 @@ public:
 
     std::string featureId_;
     std::optional<std::pair<uint32_t, uint32_t>> selectedPoint_;
-    simfil::ModelNode::Ptr selectedPointContext_;
+    // Only attached attributes with a point-series declaration can supply a vertex measurement.
+    // Several occurrences of one name share the same indexed lookup in the point context.
+    std::vector<std::pair<simfil::StringId, simfil::StringId>> measurementOwners_;
     // A contributor links to the ordinary attribute tree in this very feature.
     // Fill link IDs after finalizeTree assigns IDs to both ends.
     std::vector<InspectionNode*> rawAttributes_;
     std::vector<std::pair<InspectionNode*, InspectionNode const*>> sourceLinks_;
-    void convertPointAttributes(InspectionNode& coordinate);
+    /** Resolve the displayed vertex's measurements. Only a selected vertex includes source records. */
+    void convertPointAttributes(InspectionNode& coordinate, mapget::ShapePointView const* point, bool selected);
+
+    /** Add validity and source links to the occurrence opened through Inspect vertex. */
+    void addPointProvenance(InspectionNode& row, simfil::ModelNode::Ptr const& occurrence, InspectionNode const& raw);
+
+    /** Copy decoded readings and units. A raw attribute also makes the full contributor tree available. */
     void addMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples, InspectionNode const* raw);
 
     /** Shared across all point geometries in one selected feature. */

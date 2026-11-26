@@ -105,6 +105,9 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     codes.asArray().addElement(graph->schemaType(graph->primitive(Kind::Int)));
     attr.addField("codes", codes);
     layer->bindAttribute(attr, "Road", "Adas", "GRADE");
+    auto names = graph->newAttribute("road-name", "RoadName");
+    names.addField("name", graph->schemaType(graph->primitive(Kind::String)));
+    layer->bindAttribute(names, "Road", "Names", "ROAD_NAME");
     mapget::PointSeries series;
     series.featureType_ = "Road";
     series.attributeLayer_ = "Adas";
@@ -149,6 +152,11 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     values->append(int64_t{0});
     values->append(int64_t{-13});
     REQUIRE(occurrence->addField("codes", values));
+    // This occurrence covers the identical profile. Its validity alone must
+    // never make the name a measurement of its vertices.
+    auto name = feature->attributeLayers()->newLayer("Names")->newAttribute("ROAD_NAME");
+    name->validity()->newGeomName("profile", mapget::Validity::Positive);
+    REQUIRE(name->addField("name", "Main Street"));
     auto inspect = [&](uint32_t geometry, uint32_t point) {
         return *erdblick::InspectionConverter().convertAtShapePoint(feature, geometry, point, tile->sourceId());
     };
@@ -162,6 +170,27 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
         return children(children(children(children(tree, "Geometry"), geometry), point), "Point attributes");
     };
     auto reading = inspect(1, 1);
+    auto preview = *erdblick::InspectionConverter().convert(feature);
+    CHECK(children(children(children(preview, "Attribute Layers"), "Names"), "ROAD_NAME").dump().find("Main Street")
+          != std::string::npos);
+    CHECK(readPoint(preview, 1, 0).at("children").size() == 1);
+    auto const& vertex = children(children(children(preview, "Geometry"), 1), 0);
+    auto const& position = children(vertex, "Coordinates");
+    CHECK(position.at("value") == vertex.at("value"));
+    auto const& summary = children(children(children(readPoint(preview, 1, 0), "Adas.GRADE"), "Measurements"), "slope");
+    auto const& candidate = children(summary, 0);
+    CHECK(candidate.at("value") == 0);
+    CHECK_FALSE(candidate.contains("children"));
+    REQUIRE(vertex.at("valueBubbles").size() == 2);
+    CHECK(vertex.at("valueBubbles")[0].at("label") == "slope 0 %");
+    CHECK(vertex.at("valueBubbles")[0].at("targetNodeId") == candidate.at("nodeId"));
+    CHECK(vertex.at("valueBubbles")[1].at("targetNodeId") == position.at("nodeId"));
+    // Explicitly inspecting one vertex still explains which ordinary occurrences
+    // cover it, without presenting their values as measurements.
+    auto const& ordinary = children(readPoint(reading, 1, 1), "Names.ROAD_NAME");
+    CHECK(children(ordinary, "name").at("value") == "Main Street");
+    CHECK(ordinary.contains("sourceNodeId"));
+    CHECK(std::ranges::none_of(ordinary.at("children"), [](auto const& row) { return row.at("key") == "Measurements"; }));
     const auto& output = children(readPoint(reading, 1, 1), "Adas.GRADE");
     CHECK(children(output, "slope").at("value").get<double>() == Catch::Approx(-2.6));
     const auto& sample = children(children(children(output, "Measurements"), "slope"), 0);
@@ -184,7 +213,7 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     auto zero = inspect(1, 0);
     CHECK(children(children(readPoint(zero, 1, 0), "Adas.GRADE"), "slope").at("value") == 0);
     auto centerline = inspect(0, 1);
-    CHECK(readPoint(centerline, 0, 1).at("value") == "No attributes cover this vertex.");
+    CHECK(readPoint(centerline, 0, 1).at("value") == "No point measurements at this vertex.");
 }
 
 TEST_CASE(
