@@ -33,6 +33,8 @@ constexpr uint16_t kKnownMaterialFlags =
     static_cast<uint16_t>(GpuMaterialFlag::DualStrokePath) |
     static_cast<uint16_t>(GpuMaterialFlag::SemanticSupport) |
     static_cast<uint16_t>(GpuMaterialFlag::SemanticOverlay) |
+    static_cast<uint16_t>(GpuMaterialFlag::PointSquare) |
+    static_cast<uint16_t>(GpuMaterialFlag::PointTangent) |
     static_cast<uint16_t>(GpuMaterialFlag::PointRing) |
     static_cast<uint16_t>(GpuMaterialFlag::SurfaceShading) |
     kGpuScreenLengthAnchorFlags;
@@ -245,8 +247,8 @@ private:
         (flags & static_cast<uint16_t>(GpuMaterialFlag::SimplePath)) != 0U;
     auto const dualStrokePath =
         (flags & static_cast<uint16_t>(GpuMaterialFlag::DualStrokePath)) != 0U;
-    auto const pointRing =
-        (flags & static_cast<uint16_t>(GpuMaterialFlag::PointRing)) != 0U;
+    auto const pointShapes = flags & (static_cast<uint16_t>(GpuMaterialFlag::PointRing) |
+        static_cast<uint16_t>(GpuMaterialFlag::PointSquare) | static_cast<uint16_t>(GpuMaterialFlag::PointTangent));
     auto const surfaceShading =
         (flags & static_cast<uint16_t>(GpuMaterialFlag::SurfaceShading)) != 0U;
     auto const screenLengthAnchor = static_cast<uint16_t>(
@@ -260,7 +262,7 @@ private:
     if ((compactPath && simplePath) ||
         (dualStrokePath && !compactPath && !simplePath) ||
         (semanticRoles != 0U && !std::has_single_bit(semanticRoles)) ||
-        (pointRing && kind != GpuPrimitiveKind::Point) ||
+        (pointShapes && (kind != GpuPrimitiveKind::Point || !std::has_single_bit(uint16_t(pointShapes)))) ||
         (surfaceShading && kind != GpuPrimitiveKind::SurfaceTriangle) ||
         ((compactPath || simplePath) &&
             kind != GpuPrimitiveKind::PathSegment) ||
@@ -273,7 +275,7 @@ private:
         return 0U;
     }
     switch (kind) {
-    case GpuPrimitiveKind::Point: return kGpuPointRecordBytes;
+    case GpuPrimitiveKind::Point: return (flags & static_cast<uint16_t>(GpuMaterialFlag::PointTangent)) ? kGpuTangentRecordBytes : kGpuPointRecordBytes;
     case GpuPrimitiveKind::PathSegment:
         return simplePath
             ? dualStrokePath

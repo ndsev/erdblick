@@ -381,6 +381,29 @@ Expand it to see the decoded value, unit, source codes and interpolation weights
 inspection works with the style switched off. A saved selection opens the same
 geometry and vertex indices on the current feature from that datasource.
 
+### Drawing a stroke relative to the geometry
+
+A shape-point rule can draw a stroke in the map plane. Its axis is the original line's local heading, including neighbours omitted by a point filter. At the last vertex, `$pointIndex == $pointCount - 1` and the heading uses the incoming segment. A line without a horizontal direction supplies a null heading and produces no stroke.
+
+```yaml
+- type: Road
+  geometry: line
+  scope: shapepoint
+  point-tangent-mode: arrow
+  point-tangent-angle: 90
+  point-tangent-length: 16
+  point-tangent-thickness: 2
+  point-tangent-length-unit: pixels
+  point-tangent-thickness-unit: pixels
+  color: "#efab36"
+```
+
+Angles increase clockwise from digitization. An `arrow` starts at the vertex and an `end-arrow` ends there. A `bar` extends equally on both sides and `capped` adds two end caps. An explicit `none` suppresses the stroke and still allows a label. Length and thickness can independently use CSS pixels or metres. The normal colour, opacity and colour scale apply to the entire stroke. A `point-shape: square-outline` marker has a hollow face and a solid picking area.
+
+Many drawing properties accept a sibling `<property>-expression`. The style editor lists the supported keys. For example, set `point-tangent-length: 12` together with `point-tangent-length-expression: $pointIndex + 6` to compute length per vertex and retain 12 as the fallback. The evaluator projects each distinct expression once in its feature or entry scope. Empty or null results use the literal or inherited value. A value of the wrong type or outside the accepted range also records a style diagnostic.
+
+The filter planner resolves geometry masks, name and type patterns, LOD ranges, relation traversal and point-cloud grouping before it requests any rows. These settings take literal values. Compound materials such as `glow` also take a literal record.
+
 <!-- mcp:
 title: "Style matching fields"
 keywords: ["filter", "type", "geometry name", "semantic geometry", "fidelity", "lod-range"]

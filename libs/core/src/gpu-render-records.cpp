@@ -750,7 +750,7 @@ void GpuRenderPacketBuilder::appendPoint(
     GpuPointRecordData const& point,
     bool billboard,
     bool depthTest,
-    bool ring)
+    bool ring, bool square)
 {
     impl_->recordPickPresentation(
         point.style,
@@ -763,16 +763,23 @@ void GpuRenderPacketBuilder::appendPoint(
         false,
         GpuScreenLengthAnchor::None,
         point.style.semanticZIndexRole,
-        ring);
+        ring) | (square ? static_cast<uint16_t>(GpuMaterialFlag::PointSquare) : 0U) |
+        (point.tangent ? static_cast<uint16_t>(GpuMaterialFlag::PointTangent) : 0U);
     auto const streamIndex = impl_->stream(
         GpuPrimitiveKind::Point,
         flags,
-        kGpuPointRecordBytes,
+        point.tangent ? kGpuTangentRecordBytes : kGpuPointRecordBytes,
         point.style);
     auto bytes = impl_->recordBuffers[streamIndex].appendRecord();
     appendPoint3(bytes, point.position);
     appendScalar(bytes, point.radius);
     impl_->appendCommon(bytes, point.style, uint32_t{1U});
+    if (auto const& stroke = point.tangent) {
+        appendScalar(bytes, stroke->headingRadians);
+        appendScalar(bytes, stroke->thickness);
+        appendScalar(bytes, stroke->mode);
+        appendScalar(bytes, stroke->unitFlags);
+    }
 
 }
 

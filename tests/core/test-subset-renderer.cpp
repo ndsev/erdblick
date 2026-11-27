@@ -26,6 +26,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace erdblick;
@@ -801,6 +802,120 @@ rules:
 }
 
 TEST_CASE(
+    "Tangent strokes project original headings, restore per-row fallbacks and keep the vertex pick",
+    "[erdblick.subset-renderer][shapepoint]")
+{
+    auto info = rendererLayerInfo();
+    auto strings = std::make_shared<mapget::StringPool>("Survey");
+    auto source = std::make_shared<mapget::PartitionFeatureLayer>(
+        mapget::TileId::fromWgs84(11, 48, 13),
+        "Survey",
+        "TestMap",
+        info,
+        strings);
+    auto road = source->newFeature("Road", {{"roadId", int64_t{8}}});
+    auto line = source->newGeometry(mapget::GeomType::Line, 3);
+    line->setName("survey");
+    line->append({11, 48, 0});
+    line->append({11, 48.001, 0});
+    line->append({11, 48.002, 0});
+    road->addGeometry(line);
+
+    auto style = rendererStyle(R"yaml(
+name: Survey bearings
+version: 2
+rules:
+  - scope: shapepoint
+    type: Road
+    geometry: line
+    point-filter: $pointIndex != 1
+    point-tangent-mode: bar
+    point-tangent-mode-expression: "$pointIndex == 0 and 'arrow' or null"
+    point-tangent-angle: 90
+    point-tangent-angle-expression: "$pointIndex == 0 and -90 or null"
+    point-tangent-length: 12
+    point-tangent-length-expression: "$pointIndex == 0 and 24 or null"
+    point-tangent-thickness: 2
+    point-tangent-thickness-unit: meter
+    color: '#abcdef'
+)yaml");
+    REQUIRE(style.isValid());
+    auto plan =
+        planStyleFilter(style, *info, FeatureStyleRule::NoHighlight, FeatureStyleRule::kMaximumLod);
+    REQUIRE(plan.valid);
+    REQUIRE(plan.channels.size() == 1);
+    auto const& slots = plan.channels.front().entryFields_;
+    CHECK(std::count(slots.begin(), slots.end(), "$heading") == 1);
+    mapget::FeatureLayerFilterRequest request{
+        .filterId_ = "survey",
+        .generation_ = 1,
+        .channels_ = plan.channels};
+    auto filtered = request.filter(*source);
+    REQUIRE(filtered);
+    TileSubsetLayer subset(*filtered);
+    TileSubsetLayerRenderer renderer(
+        0,
+        subset.id(),
+        style,
+        int(FeatureStyleRule::NoHighlight),
+        FeatureStyleRule::kMaximumLod);
+    installSubset(renderer, subset);
+    renderer.run();
+    RendererPacketView packet(renderer);
+    REQUIRE(packet.issues().empty());
+    auto streams = packet.streams(GpuPrimitiveKind::Point);
+    REQUIRE(streams.size() == 1);
+    auto const& stream = streams.front();
+    REQUIRE(stream.flags & uint16_t(GpuMaterialFlag::PointTangent));
+    REQUIRE(stream.stride == kGpuTangentRecordBytes);
+    REQUIRE(stream.count == 2);
+    auto picks = packet.picks();
+    for (unsigned row = 0; row < stream.count; ++row) {
+        auto record = stream.dataOffset + row * stream.stride;
+        CHECK(packet.read<float>(record + 12) == (row == 0 ? 24.f : 12.f));
+        auto expectedAngle = glm::radians(row == 0 ? -90. : 90.);
+        CHECK(packet.read<float>(record + 40) == Catch::Approx(expectedAngle).margin(1e-5));
+        CHECK(packet.read<float>(record + 44) == 2.f);
+        CHECK(
+            packet.read<float>(record + 48) ==
+            float(
+                row == 0 ? FeatureStyleRule::TangentMode::Arrow :
+                           FeatureStyleRule::TangentMode::Bar));
+        CHECK(packet.read<float>(record + 52) == 2.f);
+        auto pick = picks.at(packet.read<uint32_t>(record + 32));
+        auto target = subset.resolvePick(pick.channelOrdinal, pick.entryOrdinal, pick.endpointRole);
+        CHECK(target.at("pointIndex") == row * 2);
+        CHECK(target.at("geometryOrdinal") == 0);
+    }
+
+    auto silent = rendererStyle(R"yaml(
+name: Disabled tangent
+version: 2
+rules:
+  - type: Road
+    scope: shapepoint
+    geometry: line
+    point-tangent-mode: none
+)yaml");
+    auto silentPlan = planStyleFilter(silent, *info, FeatureStyleRule::NoHighlight,
+                                      FeatureStyleRule::kMaximumLod);
+    REQUIRE(silentPlan.valid);
+    REQUIRE(silentPlan.channels.at(0).entryFields_.empty());
+    request.channels_ = silentPlan.channels;
+    auto silentRows = request.filter(*source);
+    REQUIRE(silentRows);
+    TileSubsetLayer silentSubset(*silentRows);
+    REQUIRE(silentSubset.numEntries() == 3);
+    TileSubsetLayerRenderer silentRenderer(0, silentSubset.id(), silent, int(FeatureStyleRule::NoHighlight),
+                                          FeatureStyleRule::kMaximumLod);
+    installSubset(silentRenderer, silentSubset);
+    silentRenderer.run();
+    RendererPacketView silentPacket(silentRenderer);
+    CHECK(silentPacket.streams(GpuPrimitiveKind::Point).empty());
+    CHECK(silentPacket.picks().empty());
+}
+
+TEST_CASE(
     "TileSubsetLayerRenderer preserves distinct point clusters within one feature",
     "[erdblick.subset-renderer][pointcloud]")
 {
@@ -1060,6 +1175,83 @@ rules:
     REQUIRE_THROWS_AS(
         installSubset(duplicateRenderer, TileSubsetLayer(subset)),
         std::logic_error);
+}
+
+TEST_CASE(
+    "Feature drawing expressions share projection slots and restore their own literal fallbacks",
+    "[erdblick.subset-renderer][projection]")
+{
+    auto info = rendererLayerInfo();
+    auto style = rendererStyle(R"yaml(
+name: Per-road appearance
+version: 2
+rules:
+  - type: Road
+    geometry: line
+    geometry-name: centerline
+    color: white
+    width: 4
+    opacity: 1
+    width-expression: paint
+    opacity-expression: paint
+)yaml");
+    auto plan =
+        planStyleFilter(style, *info, FeatureStyleRule::NoHighlight, FeatureStyleRule::kMaximumLod);
+    REQUIRE(plan.valid);
+    REQUIRE(plan.channels.size() == 1);
+    auto const& fields = plan.channels[0].featureFields_;
+    REQUIRE(fields == std::vector<std::string>{"paint"});
+    CHECK(plan.channels[0].entryFields_.empty());
+
+    auto strings = std::make_shared<mapget::StringPool>("Survey");
+    auto subset = std::make_shared<mapget::TileSubsetLayer>(
+        mapget::TileId::fromWgs84(11, 48, 13),
+        "Survey",
+        "TestMap",
+        info,
+        strings,
+        "roads",
+        1);
+    auto channel = subset->newChannel(
+        "style-rule:0",
+        mapget::Scope::Feature,
+        1U << static_cast<uint8_t>(mapget::GeomType::Line),
+        "centerline",
+        fields);
+    auto geometry = lineGeometry(*subset, "centerline");
+    auto add = [&](int64_t id, simfil::ModelNode::Ptr paint)
+    {
+        channel->newFeatureEntry(
+            subset->newFeatureId("Road", {{"roadId", id}}),
+            geometry,
+            std::vector<simfil::ModelNode::Ptr>{paint});
+    };
+    add(1, projectedScalar(*subset, 0.5));
+    add(2, projectedScalar(*subset, int64_t{7}));  // Valid width, outside the opacity range.
+    add(3, subset->newArray());                    // No result for this road.
+
+    TileSubsetLayerRenderer renderer(
+        0,
+        "Features:TestMap:Road:0",
+        style,
+        static_cast<int>(FeatureStyleRule::NoHighlight),
+        FeatureStyleRule::kMaximumLod);
+    installSubset(renderer, TileSubsetLayer(subset));
+    renderer.run();
+    RendererPacketView packet(renderer);
+    auto paths = packet.streams(GpuPrimitiveKind::PathSegment);
+    REQUIRE(paths.size() == 1);
+    auto const& path = paths.front();
+    REQUIRE(path.count == 3);
+    for (auto [row, width, alpha] : {std::tuple{0, 0.5f, 128}, {1, 7.f, 255}, {2, 4.f, 255}}) {
+        auto record = path.dataOffset + row * path.stride;
+        CHECK(packet.read<float>(record + 24U) == width);
+        CHECK(packet.read<uint8_t>(record + 35U) == alpha);
+    }
+    auto issues = packet.issues();
+    REQUIRE(issues.size() == 1);
+    CHECK(issues.front().property == "opacity-expression");
+    CHECK(issues.front().expression == "paint");
 }
 
 TEST_CASE(

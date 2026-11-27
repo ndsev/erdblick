@@ -46,6 +46,9 @@ import {
     POINT_BILLBOARD_VERTEX_SHADER,
     POINT_FRAGMENT_SHADER,
     POINT_RING_FRAGMENT_SHADER,
+    POINT_SQUARE_FRAGMENT_SHADER,
+    TANGENT_VERTEX_SHADER,
+    TANGENT_FRAGMENT_SHADER,
     POINT_VERTEX_SHADER,
     SIMPLE_PATH_BILLBOARD_VERTEX_SHADER,
     SIMPLE_PATH_FRAGMENT_SHADER,
@@ -95,6 +98,12 @@ const POINT_LAYOUT: BufferLayout[] = [
     ],
   },
 ];
+
+const TANGENT_LAYOUT: BufferLayout[] = [{
+  ...POINT_LAYOUT[0],
+  byteStride: 56,
+  attributes: [...POINT_LAYOUT[0].attributes!, {attribute: "instanceTangent", format: "float32x4", byteOffset: 40}],
+}];
 
 const PATH_LAYOUT: BufferLayout[] = [
   {
@@ -524,6 +533,9 @@ function primitiveProgram(source: GpuSceneMaterialStore): {
   const billboard = (source.flags & GpuMaterialFlag.Billboard) !== 0;
   switch (source.kind) {
     case GpuPrimitiveKind.Point:
+      if (source.flags & GpuMaterialFlag.PointTangent) {
+        return {vertexShader: TANGENT_VERTEX_SHADER, fragmentShader: TANGENT_FRAGMENT_SHADER, layout: TANGENT_LAYOUT};
+      }
       return {
         vertexShader: billboard
           ? POINT_BILLBOARD_VERTEX_SHADER
@@ -531,7 +543,7 @@ function primitiveProgram(source: GpuSceneMaterialStore): {
         fragmentShader:
           (source.flags & GpuMaterialFlag.PointRing) !== 0
             ? POINT_RING_FRAGMENT_SHADER
-            : POINT_FRAGMENT_SHADER,
+            : source.flags & GpuMaterialFlag.PointSquare ? POINT_SQUARE_FRAGMENT_SHADER : POINT_FRAGMENT_SHADER,
         layout: POINT_LAYOUT,
       };
     case GpuPrimitiveKind.PathSegment:

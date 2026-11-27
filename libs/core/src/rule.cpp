@@ -326,6 +326,7 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
     /// Generic Rule Fields
     /////////////////////////////////////
 
+    parseDrawingProperties(yaml);
     if (yaml["geometry"].IsDefined()) {
         // Parse target geometry types.
         geometryTypes_ = 0;  // Reset inherited geometry types.
@@ -1148,6 +1149,13 @@ FeatureStyleRule::expressionUses() const
             result.emplace_back(std::move(property), expression);
         }
     };
+    bool needsHeading = tangent_.mode != TangentMode::None;
+    for (auto const& [index, expression] : drawingExpressions_) {
+        auto const& name = drawingProperties()[index].key;
+        append(name + "-expression", expression);
+        needsHeading = needsHeading || name == "point-tangent-mode";
+    }
+    if (needsHeading) append("point-tangent-heading", "$heading");
     append("filter", filter_);
     if (entryFilter_) {
         append(scope_ == ShapePoint ? "point-filter" : "attribute-filter", *entryFilter_);

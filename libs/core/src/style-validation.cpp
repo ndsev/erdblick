@@ -1948,6 +1948,22 @@ bool validateStyleRuleYamlImpl(
 
     // Literal validation above cannot establish expression syntax or relationships
     // between independently valid properties. Check those before nested styles.
+    for (auto const& key : FeatureStyleRule::drawingExpressionProperties()) {
+        markInvalid(validateExpression(ruleYaml, key + "-expression", false, rulePath, source, report, sourceRuleIndex));
+    }
+    for (auto const& key : {"point-tangent-length", "point-tangent-thickness"}) {
+        markInvalid(validateNumericRange(ruleYaml, key, 0, std::numeric_limits<float>::max(), rulePath, report, sourceRuleIndex));
+    }
+    for (auto const& item : ruleYaml) {
+        if (!item.first.IsScalar()) continue;
+        auto const key = item.first.Scalar();
+        if (key.ends_with("-expression") && !styleAuthoringSchema().at("records").at("rule").contains(key)) {
+            rejectRemoved(key, "This property does not support a drawing expression.");
+        }
+        if (key.starts_with("point-tangent-") && !pointScope) {
+            rejectRemoved(key, "A tangent stroke requires scope: shapepoint.");
+        }
+    }
     markInvalid(validateExpression(ruleYaml, "filter", true, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateExpression(ruleYaml, "attribute-filter", false, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateExpression(ruleYaml, "point-filter", false, rulePath, source, report, sourceRuleIndex));

@@ -237,6 +237,9 @@ public:
      */
     [[nodiscard]] uint8_t minimumLod(BoundEvalFun const& evalFun) const;
 
+    /** The view overlay uses the same source feature LOD gate as the geometry paint. */
+    [[nodiscard]] std::string const& minimumLodExpression() const { return minimumLodExpression_; }
+
     /** Report whether geometry emitted by this rule may be selected in the UI. */
     [[nodiscard]] bool selectable() const;
 
@@ -268,6 +271,27 @@ public:
      * integer RGBA expressions retain their own alpha.
      */
     [[nodiscard]] std::optional<glm::fvec4> color(BoundEvalFun const& evalFun) const;
+
+    /** Per-vertex stroke in the horizontal plane, relative to source digitization. */
+    // Values are packed into the tangent instance consumed by the vertex and fragment shaders.
+    enum class TangentMode : uint8_t { None = 0, Arrow = 1, EndArrow = 2, Bar = 3, Capped = 4 };
+    struct PointTangent {
+        TangentMode mode = TangentMode::None;
+        double angle = 0.0;
+        float length = 14.0F;
+        float thickness = 2.0F;
+        LengthUnit lengthUnit = LengthUnit::Pixel;
+        LengthUnit thicknessUnit = LengthUnit::Pixel;
+    };
+    [[nodiscard]] PointTangent const& pointTangent() const { return tangent_; }
+    [[nodiscard]] bool usesPointTangent() const { return usesPointTangent_; }
+    [[nodiscard]] bool squareOutline() const { return squareOutline_; }
+
+    /** Authoring, validation and projection planning use the same property vocabulary. */
+    static std::vector<std::string> const& drawingExpressionProperties();
+    bool hasDrawingExpressions() const { return !drawingExpressions_.empty(); }
+    /** Resolve only authored bindings into a reusable per-renderer copy of this leaf. */
+    void resolveDrawingProperties(BoundEvalFun const& eval, FeatureStyleRule& target) const;
 
     /** Report whether the rule explicitly overrides the base RGB tint. */
     [[nodiscard]] bool hasExplicitColor() const;
@@ -567,6 +591,17 @@ public:
     [[nodiscard]] std::optional<Glow> const& glow() const;
 
 private:
+    struct DrawingProperty {
+        std::string key;
+        std::function<bool(FeatureStyleRule&, FeatureStyleRule const&, simfil::Value const&)> assign;
+    };
+    static std::vector<DrawingProperty> const& drawingProperties();
+    void parseDrawingProperties(YAML::Node const& yaml);
+    std::vector<std::pair<size_t, std::string>> drawingExpressions_;
+    PointTangent tangent_;
+    bool usesPointTangent_ = false;
+    bool squareOutline_ = false;
+
     Scope scope_ = Feature;
     uint32_t highlightModesMask_ = 1U << NoHighlight;
     LodRange lodRange_{};

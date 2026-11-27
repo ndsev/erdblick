@@ -3,7 +3,7 @@
  * The packet model exposes typed record ranges without owning GPU resources
  * or constructing the scene that consumes them.
  */
-export const GPU_RENDER_PACKET_ABI_VERSION = 18;
+export const GPU_RENDER_PACKET_ABI_VERSION = 19;
 export const GPU_RENDER_PACKET_HEADER_BYTES = 160;
 // One oversized fragment is still admitted by itself, so this ceiling is also
 // the maximum unavoidable geometry upload burst from one admission task.
@@ -46,6 +46,8 @@ export enum GpuMaterialFlag {
   SemanticOverlay = 1 << 9,
   PointRing = 1 << 10,
   SurfaceShading = 1 << 11,
+  PointSquare = 1 << 12,
+  PointTangent = 1 << 13,
 }
 
 export enum GpuLabelFlag {
@@ -604,7 +606,7 @@ export class GpuRenderPacketView {
       const compactPath = (flags & GpuMaterialFlag.CompactPath) !== 0;
       const simplePath = (flags & GpuMaterialFlag.SimplePath) !== 0;
       const dualStrokePath = (flags & GpuMaterialFlag.DualStrokePath) !== 0;
-      const pointRing = (flags & GpuMaterialFlag.PointRing) !== 0;
+      const pointShapes = flags & (GpuMaterialFlag.PointRing | GpuMaterialFlag.PointSquare | GpuMaterialFlag.PointTangent);
       const surfaceShading =
         (flags & GpuMaterialFlag.SurfaceShading) !== 0;
       const screenLengthAnchor =
@@ -634,14 +636,14 @@ export class GpuRenderPacketView {
                     ? 84
                     : 76
                   : -1
-                : expectedStrides[kind];
+                : (flags & GpuMaterialFlag.PointTangent) ? 56 : expectedStrides[kind];
       if (
         expectedStride !== recordStride ||
         recordCount * recordStride !== recordsBytes ||
         !Number.isFinite(glowRadius) ||
         glowRadius < 0 ||
         this.u32(offset + 44) !== 0 ||
-        (pointRing && kind !== GpuPrimitiveKind.Point) ||
+        (pointShapes && (kind !== GpuPrimitiveKind.Point || (pointShapes & (pointShapes - 1)) !== 0)) ||
         (surfaceShading && kind !== GpuPrimitiveKind.SurfaceTriangle) ||
         !validScreenLengthAnchor ||
         (screenLengthAnchor !== 0 &&
@@ -661,6 +663,8 @@ export class GpuRenderPacketView {
             GpuMaterialFlag.ScreenLengthCenterAnchor |
             GpuMaterialFlag.SemanticSupport |
             GpuMaterialFlag.SemanticOverlay |
+            GpuMaterialFlag.PointSquare |
+            GpuMaterialFlag.PointTangent |
             GpuMaterialFlag.PointRing |
             GpuMaterialFlag.SurfaceShading
           )) !==

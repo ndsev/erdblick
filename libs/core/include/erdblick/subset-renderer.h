@@ -613,6 +613,9 @@ private:
     ProjectedGeometryCache featureProjectionCacheScratch_;
     uint32_t vertexCount_ = 0;
 
+    // Each renderer owns its resolved leaves. Static rules take the allocation-free path.
+    std::unordered_map<FeatureStyleRule const*, FeatureStyleRule> evaluatedRules_;
+    FeatureStyleRule const& drawingRule(FeatureStyleRule const&, BoundEvalFun const&);
     std::unordered_map<uint32_t, PickResult> bridgePickResults_;
     std::vector<PickRef> pickRefs_;
     std::vector<float> pickNavigationAltitudes_;

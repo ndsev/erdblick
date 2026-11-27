@@ -394,6 +394,32 @@ double resolvedZIndex(
         std::numeric_limits<double>::quiet_NaN());
 }
 
+/** Convert the original line bearing and style offset to one GPU instance.
+ * A disabled stroke or an isolated vertex has no oriented drawing or pick. */
+std::optional<GpuPointTangent> projectedTangent(
+    FeatureStyleRule::PointTangent const& stroke, BoundEvalFun const& pointEval)
+{
+    if (stroke.mode == FeatureStyleRule::TangentMode::None || stroke.length <= 0 || stroke.thickness <= 0)
+        return {};
+    auto heading = pointEval.evaluate("$heading");
+    double degrees;
+    if (heading.isa(simfil::ValueType::Float))
+        degrees = heading.as<simfil::ValueType::Float>();
+    else if (heading.isa(simfil::ValueType::Int))
+        degrees = static_cast<double>(heading.as<simfil::ValueType::Int>());
+    else
+        return {};
+    if (!std::isfinite(degrees)) return {};
+    using Unit = FeatureStyleRule::LengthUnit;
+    auto flags = (stroke.lengthUnit == Unit::Meter ? 1 : 0) | (stroke.thicknessUnit == Unit::Meter ? 2 : 0);
+    return GpuPointTangent{
+        .headingRadians = static_cast<float>(glm::radians(std::remainder(degrees + stroke.angle, 360.))),
+        .thickness = stroke.thickness,
+        .mode = static_cast<float>(stroke.mode),
+        .unitFlags = static_cast<float>(flags)
+    };
+}
+
 JsValue gltfBuffersToJs(
     TileSubsetLayerRenderer::GltfBuffers const& buffers)
 {
@@ -1051,6 +1077,14 @@ bool TileSubsetLayerRenderer::forEachAdmittedRule(
     return matched;
 }
 
+FeatureStyleRule const& TileSubsetLayerRenderer::drawingRule(FeatureStyleRule const& rule, BoundEvalFun const& eval)
+{
+    if (!rule.hasDrawingExpressions()) return rule;
+    auto [it, inserted] = evaluatedRules_.try_emplace(&rule, rule);
+    rule.resolveDrawingProperties(eval, it->second);
+    return it->second;
+}
+
 void TileSubsetLayerRenderer::renderFeature(
     uint32_t channelOrdinal,
     uint32_t entryOrdinal,
@@ -1158,7 +1192,7 @@ void TileSubsetLayerRenderer::renderFeature(
             entry,
             geometry,
             featureGeometriesScratch_,
-            *(*rules)[index],
+            drawingRule(*(*rules)[index], eval),
             eval,
             featureId,
             selectablePick,
@@ -1290,7 +1324,8 @@ bool TileSubsetLayerRenderer::canFuseFeatureRulePair(
     auto zeroOffset = [](glm::dvec3 const& value) {
         return value.x == 0.0 && value.y == 0.0 && value.z == 0.0;
     };
-    if (outerRule.geometryTypesMask() != kLineMask ||
+    if (outerRule.hasDrawingExpressions() || innerRule.hasDrawingExpressions() ||
+        outerRule.geometryTypesMask() != kLineMask ||
         innerRule.geometryTypesMask() != kLineMask ||
         outerRule.geometryName() != innerRule.geometryName() ||
         outerRule.hasLabel() || innerRule.hasLabel() ||
@@ -1369,7 +1404,8 @@ void TileSubsetLayerRenderer::renderAttribute(
     topLevelRule.forEachMatchingRule(
         context,
         entryEval,
-        [&](FeatureStyleRule const& rule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& rule = drawingRule(authored, entryEval);
             auto const pick = pickIndex(
                 channelOrdinal,
                 entryOrdinal,
@@ -1475,12 +1511,16 @@ void TileSubsetLayerRenderer::renderShapePoint(
     auto hostEval = makeEvalFun(binding.featureFields, entry->hostValues(), hostState);
     auto pointEval = makeEvalFun(binding.entryFields, entry->values(), pointState);
     std::optional<uint32_t> selectablePick;
-    binding.rules.front()->forEachMatchingRule(context, pointEval, [&](FeatureStyleRule const& rule) {
+    binding.rules.front()->forEachMatchingRule(context, pointEval, [&](FeatureStyleRule const& authored) {
+        auto const& rule = drawingRule(authored, pointEval);
         // Curvature can colour a marker while slope supplies the label. Either
         // measurement can be present on its own at a particular vertex.
         auto const color = rule.color(pointEval);
         auto const label = rule.hasLabel() ? rule.labelText(pointEval) : std::string{};
-        if (!color && label.empty()) {
+        auto const tangent = color && rule.usesPointTangent()
+            ? projectedTangent(rule.pointTangent(), pointEval) : std::nullopt;
+        auto const drawMarker = color && !rule.usesPointTangent();
+        if (!tangent && !drawMarker && label.empty()) {
             return;
         }
         if (rule.selectable() && !selectablePick) {
@@ -1489,7 +1529,15 @@ void TileSubsetLayerRenderer::renderShapePoint(
         auto const pick = rule.selectable() ? *selectablePick : kUnselectable;
         auto const position = projectWgsPoint(transformPoint(entry->position(), rule, rule.offset()));
         auto const zIndex = resolvedZIndex(rule, pointEval);
-        if (color) {
+        if (tangent) {
+            recordPickNavigationAltitude(pick, std::span{&position, size_t{1}});
+            gpuPacketBuilder_.appendPoint({
+                .position = position, .radius = rule.pointTangent().length,
+                .style = gpuRecordStyle(rule, pointEval, *color, zIndex, pick),
+                .tangent = tangent
+            }, true, rule.depthTest());
+            ++vertexCount_;
+        } else if (drawMarker) {
             if (rule.hasIconUrl()) {
                 appendIcon(position, rule.iconUrl(pointEval), rule, pointEval, *color, zIndex, pick);
             }
@@ -1530,7 +1578,8 @@ void TileSubsetLayerRenderer::renderGroup(
         topLevelRule,
         context,
         eval,
-        [&](FeatureStyleRule const& rule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& rule = drawingRule(authored, eval);
             auto const pick = pickIndex(
                 channelOrdinal,
                 entryOrdinal,
@@ -1607,7 +1656,8 @@ void TileSubsetLayerRenderer::renderRelation(
         topLevelRule,
         relationContext,
         relationEval,
-        [&](FeatureStyleRule const& rule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& rule = drawingRule(authored, relationEval);
             currentDepthIdentity_ = relationDepthIdentity;
             auto const relationPick = pickIndex(
                 channelOrdinal,
@@ -1659,7 +1709,8 @@ void TileSubsetLayerRenderer::renderRelation(
                 endpointStyle->forEachMatchingRule(
                     endpointContext,
                     endpointEval,
-                    [&](FeatureStyleRule const& endpointRule) {
+                    [&](FeatureStyleRule const& authored) {
+                        auto const& endpointRule = drawingRule(authored, endpointEval);
                         std::ostringstream key;
                         key << endpointFeatureId->mapId() << ':'
                             << getEndpointFeatureIdString() << ':'
@@ -3050,7 +3101,8 @@ void TileSubsetLayerRenderer::renderRelationLine(
     marker->forEachMatchingRule(
         markerContext,
         evalFun,
-        [&](FeatureStyleRule const& markerRule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& markerRule = drawingRule(authored, evalFun);
             auto markerColor = markerRule.color(evalFun);
             auto const markerWidth = markerRule.width(evalFun);
             auto const markerArrow = markerRule.arrow(evalFun);
@@ -3314,7 +3366,7 @@ void TileSubsetLayerRenderer::appendPoint(
             .style = gpuRecordStyle(rule, evalFun, color, zIndex, pick),
         },
         rule.billboard().value_or(false),
-        rule.depthTest());
+        rule.depthTest(), false, rule.squareOutline());
     ++vertexCount_;
 }
 

@@ -690,6 +690,118 @@ void main(void) {
 }
 `;
 
+/** A hollow square has a solid hit area. The interaction mask fills that same square on hover. */
+export const POINT_SQUARE_FRAGMENT_SHADER = `\
+#version 300 es
+#define SHADER_NAME erdblick-vertex-square-fragment
+precision highp float;
+in vec4 vColor;
+in vec2 vUnitPosition;
+in float vRadius;
+layout(location = 0) out vec4 fragColor;
+void main(void) {
+  float edge = (1.0 - max(abs(vUnitPosition.x), abs(vUnitPosition.y))) * vRadius;
+#ifndef ERDBLICK_MASK_RENDER
+  if (picking.isActive < 0.5 && edge > 1.5) discard;
+#endif
+  fragColor = vColor;
+  DECKGL_FILTER_COLOR(fragColor, geometry);
+}
+`;
+
+/** Project the original horizontal bearing at this vertex, including globe rotation.
+ * Pixel dimensions use the local clip-space depth each frame. Metres use the
+ * projected metre vector at that same anchor. Both share the source vertex pick. */
+// The packet stores FeatureStyleRule::TangentMode as an exact integer in one float.
+const TANGENT_MODES = `
+const float TANGENT_ARROW = 1.0;
+const float TANGENT_END_ARROW = 2.0;
+const float TANGENT_CAPPED = 4.0;
+bool tangentHasArrowhead(float mode) {
+  return mode == TANGENT_ARROW || mode == TANGENT_END_ARROW;
+}
+`;
+
+export const TANGENT_VERTEX_SHADER = `\
+#version 300 es
+#define SHADER_NAME erdblick-vertex-tangent
+in vec3 positions;
+in vec3 instancePosition;
+in float instanceRadius;
+in uint instanceZIndex;
+in vec4 instanceColor;
+in uvec4 instanceMetadata;
+in vec4 instanceTangent;
+out vec4 vColor;
+out vec2 vStroke;
+flat out vec4 vDimensions;
+${TANGENT_MODES}
+void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
+  vec4 commonPosition;
+  vec4 clip;
+  gpuScene_projectLocal(instancePosition, instanceMetadata.x, commonPosition, clip);
+  vec2 bearing = vec2(sin(instanceTangent.x), cos(instanceTangent.x));
+  vec3 along = gpuScene_rotateCommonOffset(commonPosition, project_size(vec3(bearing, 0.0)));
+  vec3 across = gpuScene_rotateCommonOffset(commonPosition, project_size(vec3(-bearing.y, bearing.x, 0.0)));
+  // Differentiate the homogeneous projection directly: subtracting two already
+  // rounded screen positions loses the bearing of metre-scale vectors at low zoom.
+  vec4 da = project.viewProjectionMatrix * vec4(along, 0.0);
+  vec4 db = project.viewProjectionMatrix * vec4(across, 0.0);
+  vec2 pixelScale = project.viewportSize * 0.5 / (max(clip.w, 0.000001) * project.devicePixelRatio);
+  vec2 a = (da.xy - clip.xy / clip.w * da.w) * pixelScale;
+  vec2 b = (db.xy - clip.xy / clip.w * db.w) * pixelScale;
+  vec2 direction = a / max(length(a), 0.00000001);
+  vec2 normal = vec2(-direction.y, direction.x);
+  int units = int(instanceTangent.w);
+  float len = instanceRadius * (((units & 1) != 0) ? length(a) : 1.0);
+  float thickness = instanceTangent.y * (((units & 2) != 0) ? abs(dot(normal,b)) : 1.0);
+  float mode = instanceTangent.z;
+  float wing = tangentHasArrowhead(mode) ? min(len * 0.44, max(2.5, thickness * 1.8))
+                                         : mode == TANGENT_CAPPED ? thickness * 1.5 : thickness * 0.5;
+  float halfWidth = max(wing, thickness * 0.5) + 1.0;
+  float x = (positions.x + 1.0) * 0.5 * len;
+  vStroke = vec2(x, positions.y * halfWidth);
+  vDimensions = vec4(len, thickness, wing, mode);
+  float origin = mode == TANGENT_ARROW ? 0.0 : mode == TANGENT_END_ARROW ? len : len * 0.5;
+  geometry.position = commonPosition;
+  geometry.uv = positions.xy;
+  gl_Position = clip;
+  gl_Position.xy += gpuScene_pixelSizeToNdc(direction * (x-origin) + normal * vStroke.y) * clip.w;
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
+  DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
+  vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
+  DECKGL_FILTER_COLOR(vColor, geometry);
+}
+`;
+
+export const TANGENT_FRAGMENT_SHADER = `\
+#version 300 es
+#define SHADER_NAME erdblick-vertex-tangent-fragment
+precision highp float;
+in vec4 vColor;
+in vec2 vStroke;
+flat in vec4 vDimensions;
+layout(location = 0) out vec4 fragColor;
+${TANGENT_MODES}
+void main(void) {
+  float len = vDimensions.x;
+  float width = vDimensions.y;
+  float wing = vDimensions.z;
+  float halfWidth = width * 0.5;
+  float head = min(len * 0.50, wing * 1.6);
+  if (tangentHasArrowhead(vDimensions.w) && vStroke.x >= len - head) {
+    halfWidth = wing * (len - vStroke.x) / max(head, 0.00001);
+  } else if (vDimensions.w == TANGENT_CAPPED && min(vStroke.x, len-vStroke.x) < width) {
+    halfWidth = wing;
+  }
+  float edge = halfWidth - abs(vStroke.y);
+  if (edge < -0.5) discard;
+  fragColor = vec4(vColor.rgb, vColor.a * smoothstep(-0.5, 0.5, edge));
+  DECKGL_FILTER_COLOR(fragColor, geometry);
+}
+`;
+
 export const ICON_VERTEX_SHADER = `\
 #version 300 es
 #define SHADER_NAME erdblick-gpu-icon-vertex
