@@ -1420,6 +1420,19 @@ NativeJsValue TileSubsetLayer::findShapePointPickReferences(
     uint32_t pointIndex,
     std::string const& sourceId) const
 {
+    return findVertexRows(featureId, geometryOrdinal, pointIndex, sourceId);
+}
+
+NativeJsValue TileSubsetLayer::findGeometryVertexPickReferences(
+    std::string const& featureId, uint32_t geometryOrdinal, std::string const& sourceId) const
+{
+    return findVertexRows(featureId, geometryOrdinal, std::nullopt, sourceId);
+}
+
+NativeJsValue TileSubsetLayer::findVertexRows(
+    std::string const& featureId, uint32_t geometryOrdinal,
+    std::optional<uint32_t> pointIndex, std::string const& sourceId) const
+{
     auto result = JsValue::List();
     auto const* source = model_->localSourceDependency();
     if (!source || source->sourceId_ != sourceId) {
@@ -1434,7 +1447,7 @@ NativeJsValue TileSubsetLayer::findShapePointPickReferences(
         uint32_t row = 0U;
         channel->forEachShapePointEntry([&](auto const& entry) {
             auto const currentRow = row++;
-            if (entry->geometryOrdinal() != geometryOrdinal || entry->pointIndex() != pointIndex) {
+            if (entry->geometryOrdinal() != geometryOrdinal || (pointIndex && entry->pointIndex() != *pointIndex)) {
                 return true;
             }
             auto const id = entry->featureId();
@@ -1446,8 +1459,8 @@ NativeJsValue TileSubsetLayer::findShapePointPickReferences(
                 {"entryOrdinal", JsValue(currentRow)},
                 {"endpointRole", JsValue(0U)},
             }));
-            // Each channel emits a given original vertex at most once.
-            return false;
+            // A single vertex occurs at most once per channel. A geometry can have many.
+            return !pointIndex;
         });
         return true;
     });

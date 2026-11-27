@@ -649,6 +649,15 @@ rules:
     CHECK(layer.findShapePointPickReferences("Road.8", 1, 1, sourceId).empty());
     CHECK(layer.findShapePointPickReferences("Road.7", 3, 1, sourceId).empty());
     CHECK(layer.findShapePointPickReferences("Road.7", 1, 32, sourceId).empty());
+    auto const all = layer.findGeometryVertexPickReferences("Road.7", 1, sourceId);
+    REQUIRE(all.size() == 3U);
+    for (auto const& row : all) {
+        auto const pick = layer.resolvePick(row.at("channelOrdinal"), row.at("entryOrdinal"), row.at("endpointRole"));
+        CHECK(pick.at("geometryOrdinal") == 1);
+        CHECK(pick.at("featureId") == "Road.7");
+    }
+    CHECK(layer.findGeometryVertexPickReferences("Road.8", 1, sourceId).empty());
+    CHECK(layer.findGeometryVertexPickReferences("Road.7", 1, sourceId.empty() ? "survey" : "").empty());
     auto rows = layer.entryRange(0, 3, 1, true);
     REQUIRE(rows.size() == 1);
     CHECK(rows.front().at("pointIndex") == 31);

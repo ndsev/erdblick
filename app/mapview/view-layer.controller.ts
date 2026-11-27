@@ -1345,6 +1345,21 @@ export class ViewLayerController {
             }
         }
 
+        const preview = this.inspection.geometryPreview.value;
+        if (preview && this.geometryDisplayStyle) {
+            const target = {mapTileKey: preview.mapTileKey, featureId: preview.baseFeatureId};
+            const layer = this.resolveInteractionTargetLayer(target)?.mapgetLayer;
+            const effect = this.interactionEffect(this.geometryDisplayStyle, coreLib.HighlightMode.HOVER_HIGHLIGHT, {}, "");
+            if (layer && effect) {
+                const overlays = localOverlaysByLayer.get(layer.key) ?? new Map();
+                overlays.set("geometry-vertex-hover", {
+                    id: "geometry-vertex-hover", targets: [target], vertexGeometry: preview,
+                    geometryDisplayOnly: true, effect, order: INTERACTION_STYLE_ORDER_BASE
+                });
+                localOverlaysByLayer.set(layer.key, overlays);
+            }
+        }
+
         for (const [key, owned] of [...this.styledLayers]) {
             const kind = owned.layer.identity.presentationKind;
             if (kind !== "selection" && kind !== "hover") {
@@ -1541,8 +1556,10 @@ export class ViewLayerController {
         ) ?? [];
         const applicable = overlays.flatMap(overlay => {
             if (overlay.geometryDisplayOnly && visualization.owner.style !== this.geometryDisplayStyle) return [];
-            const targets = overlay.targets.filter(target =>
-                visualization.hasLocalInteractionTarget(target));
+            if (overlay.vertexGeometry) {
+                return overlay.vertexGeometry.mapTileKey === visualization.state.mapTileKey ? [overlay] : [];
+            }
+            const targets = overlay.targets.filter(target => visualization.hasLocalInteractionTarget(target));
             return targets.length ? [{ ...overlay, targets }] : [];
         });
         visualization.setInteractionOverlays(applicable);

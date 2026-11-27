@@ -3,6 +3,7 @@
  * The current Deck view owns the scene lifetime; contribution replacement
  * coordinates uploaded buffers, picking records, labels and retirement.
  */
+import type { GeometryVertexPreview } from "../geometry-display.model";
 import { Texture, type Device } from "@luma.gl/core";
 import type { TileFeatureId } from "../../inspection/inspection.model";
 import { featurePickIdentityKey, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
@@ -71,6 +72,8 @@ interface InstalledContribution {
   resolvedPickIndices: number[];
   /** Targets whose marker, label and other matching rows have all been looked up in this revision. */
   indexedInteractionTargets?: Set<string>;
+  /** Keep only the last preview for this immutable tile contribution. */
+  vertexPreview?: {geometry: GeometryVertexPreview; picks: GpuSceneInteractionPick[]};
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
 }
@@ -145,6 +148,7 @@ export type GpuScenePickResolver = (
 /** Find source rows corresponding to one persisted semantic inspection target. */
 export type GpuScenePickFinder = (
   targetFeatureId: string,
+  geometry?: GeometryVertexPreview,
 ) => readonly GpuScenePickReference[];
 
 const NO_RESOLVED_PICK: GpuScenePickResolver = () => undefined;
@@ -1213,7 +1217,9 @@ export class GpuScene {
   interactionPicks(
     contributionIdentities: ReadonlySet<string>,
     targets: readonly TileFeatureId[],
+    geometry?: GeometryVertexPreview,
   ): GpuSceneInteractionPick[] {
+    if (geometry) return this.geometryVertexPicks(contributionIdentities, geometry);
     const result = new Map<number, GpuSceneInteractionPick>();
     for (const target of targets) {
       // A pointer pick may already have indexed one marker. A separate style
@@ -1240,6 +1246,35 @@ export class GpuScene {
       }
     }
     return [...result.values()];
+  }
+
+  /** Highlight every drawable row in the hovered geometry without resolving each vertex back to a feature. */
+  private geometryVertexPicks(identities: ReadonlySet<string>, geometry: GeometryVertexPreview): GpuSceneInteractionPick[] {
+    const result: GpuSceneInteractionPick[] = [];
+    for (const identity of identities) {
+      const installed = this.contributionByIdentity.get(identity)?.active;
+      const range = installed?.pickingRange;
+      if (!installed || !range || installed.mapTileKey !== geometry.mapTileKey) continue;
+      if (installed.vertexPreview?.geometry !== geometry) {
+        const picks: GpuSceneInteractionPick[] = [];
+        const references = installed.findPickReferences(geometry.baseFeatureId, geometry);
+        // Every square of this geometry uses the same hover tint. The packed row
+        // identifies the actual square even when neighbouring geometries coincide.
+        const identityKey = JSON.stringify([geometry.mapTileKey, geometry.sourceId, geometry.baseFeatureId, geometry.geometryOrdinal]);
+        for (const reference of references) {
+          for (const table of installed.pickTables) {
+            for (const record of table.matchingRecords(reference)) {
+              if (Number.isFinite(record.navigationAltitude)) {
+                picks.push({globalPickIndex: range.firstRecord + record.localPickIndex, identityKey});
+              }
+            }
+          }
+        }
+        installed.vertexPreview = {geometry, picks};
+      }
+      for (const pick of installed.vertexPreview.picks) result.push(pick);
+    }
+    return result;
   }
 
   /** Decode and cache one Deck-selected record while leaving all peers packed. */

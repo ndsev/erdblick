@@ -79,6 +79,7 @@ describe("ViewLayerController", () => {
         const style = {id: "DrivePaths", source: "style", sourceRef: {}};
         controller.viewIndex = 0;
         controller.inspection = {
+            geometryPreview: {value: null},
             selectionIdsTopic: {getValue: () => [{id: 1, features}]},
             hoverIdsTopic: {getValue: () => []}
         };
@@ -618,6 +619,7 @@ describe("ViewLayerController", () => {
             mapgetLayer: {mapId: "Map", layerId: "Road"}
         };
         controller.inspection = {
+            geometryPreview: {value: null},
             selectionIdsTopic: {getValue: () => [{features: [{
                 mapTileKey: "tile-7",
                 featureId: "Road.1:relation#2"

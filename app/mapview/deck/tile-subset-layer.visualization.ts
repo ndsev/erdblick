@@ -1,3 +1,4 @@
+import type { GeometryVertexPreview } from "../geometry-display.model";
 import type { Device } from "@luma.gl/core";
 import { Matrix4 } from "@math.gl/core";
 import type { TileFeatureId } from "../../inspection/inspection.model";
@@ -71,6 +72,7 @@ interface GpuPickSubset {
         entryIndex: bigint,
         validityIndex: bigint
     ): GpuScenePickReference[];
+    findGeometryVertexPickReferences(featureId: string, geometryOrdinal: number, sourceId: string): GpuScenePickReference[];
     findShapePointPickReferences(
         featureId: string,
         geometryOrdinal: number,
@@ -341,8 +343,8 @@ export class TileSubsetLayerVisualization {
                 lod: this.lod,
                 resolvePick: reference =>
                     picksAvailable() ? this.resolveGpuPick(reference, pickSource) : undefined,
-                findPickReferences: targetFeatureId =>
-                    picksAvailable() ? this.findGpuPickReferences(targetFeatureId, pickSource) : []
+                findPickReferences: (targetFeatureId, geometry) =>
+                    picksAvailable() ? this.findGpuPickReferences(targetFeatureId, pickSource, geometry) : []
             }]
         );
         const contribution = reservation.contributions[0];
@@ -832,8 +834,17 @@ export class TileSubsetLayerVisualization {
     /** Find all source rows for a mask; a restored target may need a full semantic lookup. */
     private findGpuPickReferences(
         targetFeatureId: string,
-        source: GpuPickSource
+        source: GpuPickSource,
+        geometry?: GeometryVertexPreview
     ): readonly GpuScenePickReference[] {
+        if (geometry) {
+            if ("blob" in source) {
+                return this.withGpuPickSubset(source, subset => subset.findGeometryVertexPickReferences(
+                    targetFeatureId, geometry.geometryOrdinal, geometry.sourceId)) ?? [];
+            }
+            return source.filter(pick => pick.scope === "shapepoint" && pick.featureId === targetFeatureId &&
+                pick.geometryOrdinal === geometry.geometryOrdinal && (pick.sourceId ?? "") === geometry.sourceId);
+        }
         if (!("blob" in source)) {
             const target = parseFeatureInspectionTarget(targetFeatureId);
             return source.filter(pick => {
