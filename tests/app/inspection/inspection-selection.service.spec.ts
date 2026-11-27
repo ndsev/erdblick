@@ -63,11 +63,11 @@ describe("InspectionSelectionService multi-inspection", () => {
                 center: () => ({ x, y, z: 10 }), boundingRadiusEndPoint: () => ({ x, y, z: 10 })
             })
         }) as unknown as FeatureWrapper;
-        expect(service.featureSetZoomTarget([wrapper(10)])).toEqual({ x: 10, y: 40, z: 110 });
+        expect(service.featureSetZoomTarget([wrapper(10)])).toEqual({ x: 10, y: 40, targetHeight: 10, viewingDistance: 100 });
         const combined = service.featureSetZoomTarget([wrapper(179.9), wrapper(-179.9)])!;
         expect(combined.x).toBeCloseTo(-180);
         expect(combined.y).toBe(40);
-        expect(combined.z).toBeGreaterThan(1000);
+        expect(combined.viewingDistance).toBeGreaterThan(1000);
         expect(service.featureSetZoomTarget([])).toBeUndefined();
         expect(service.featureSetZoomTarget([wrapper(10), wrapper(NaN)])).toBeUndefined();
     });
@@ -77,7 +77,7 @@ describe("InspectionSelectionService multi-inspection", () => {
         const position = vi.fn().mockReturnValueOnce({x: 12, y: 48, z: 100}).mockReturnValueOnce(null);
         const picked = {featureId: "Road.7:shapepoint#2.3@feed",
             peek: (cb: (v: unknown) => unknown) => cb({shapePointPosition: position})} as unknown as FeatureWrapper;
-        expect(service.featureSetZoomTarget([picked])).toEqual({x: 12, y: 48, z: 200});
+        expect(service.featureSetZoomTarget([picked])).toEqual({x: 12, y: 48, targetHeight: 100, viewingDistance: 100});
         expect(position).toHaveBeenCalledWith(2, 3, "feed");
         expect(service.featureSetZoomTarget([picked])).toBeUndefined();
     });

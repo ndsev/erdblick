@@ -18,6 +18,7 @@ import { featureSetsEqual, FeatureWrapper } from "../mapdata/feature-inspection.
 import { MapTileStreamService, RetainedTileExpiryOwner } from "../mapdata/map-tile-stream.service";
 import { parsePartition, partitionKeySuffix } from "../mapdata/partition.model";
 import { TileDeliveryError } from "../mapdata/tile-diagnostics.model";
+import type { FeatureViewTarget } from "../mapview/render-view.model";
 import { MapViewService } from "../mapview/mapview.service";
 import { MapViewState } from "../mapview/mapview.state";
 import { InfoMessageService } from "../diagnostics/info.service";
@@ -621,7 +622,7 @@ export class InspectionSelectionService implements AppActionContributor {
      * camera/focus mutation. Uses native centers/radii; returns undefined if any
      * center is unavailable.
      */
-    featureSetZoomTarget(features: readonly FeatureWrapper[]): Wgs84Point | undefined {
+    featureSetZoomTarget(features: readonly FeatureWrapper[]): FeatureViewTarget | undefined {
         const spheres = features.flatMap(wrapper => wrapper.peek((feature: Feature) => {
             const target = parseFeatureInspectionTarget(wrapper.featureId);
             if (target.scope === "shapepoint") {
@@ -635,20 +636,20 @@ export class InspectionSelectionService implements AppActionContributor {
         if (!spheres.length || spheres.length !== features.length) return undefined;
         if (spheres.length === 1) {
             const { center, radius } = spheres[0];
-            return { x: center.x, y: center.y, z: this.featureZoomAltitude(center.z, radius) };
+            return this.featureViewTarget(center, radius);
         }
         const reference = spheres[0].center.x;
-        const center: Wgs84Point = { x: 0, y: 0, z: 0 };
+        const center = { x: 0, y: 0, z: this.finiteHeight(spheres[0].center.z) };
         for (const sphere of spheres) {
             const delta = ((sphere.center.x - reference + 540) % 360) - 180;
             center.x += reference + delta;
             center.y += sphere.center.y;
-            center.z = Math.max(center.z ?? 0, this.finiteHeight(sphere.center.z));
+            center.z = Math.max(center.z, this.finiteHeight(sphere.center.z));
         }
         center.x = ((center.x / spheres.length + 540) % 360) - 180;
         center.y /= spheres.length;
         const radius = Math.max(...spheres.map(sphere => this.featureBoundingRadiusMeters(center, sphere.center) + sphere.radius));
-        return { x: center.x, y: center.y, z: this.featureZoomAltitude(center.z, radius) };
+        return this.featureViewTarget(center, radius);
     }
 
     /** Resolves the view indices affected by a feature zoom request. */
@@ -713,9 +714,13 @@ export class InspectionSelectionService implements AppActionContributor {
         return Number.isFinite(radius) ? radius : 0;
     }
 
-    /** Converts feature size into a Deck camera altitude with a useful minimum for point-like features. */
-    private featureZoomAltitude(centerHeight: number | undefined, boundingRadius: number): number {
-        return this.finiteHeight(centerHeight) + Math.max(100, 3 * Math.max(0, boundingRadius));
+    /** Keep a point inspectable up close and leave room around either end of a larger geometry. */
+    private featureViewTarget(center: Wgs84Point, radius: number): FeatureViewTarget {
+        return {
+            x: center.x, y: center.y,
+            targetHeight: this.finiteHeight(center.z),
+            viewingDistance: Math.max(100, 3 * radius)
+        };
     }
 
     /** Normalizes optional feature heights from the WASM point representation. */

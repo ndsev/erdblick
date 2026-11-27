@@ -1555,11 +1555,16 @@ export abstract class DeckMapView implements IRenderView {
                 this.locationOverlay.stopLocationAreaHighlight();
                 this.locationOverlay.stopLocationLabel();
                 this.prepareForNavigation();
-                const alt = value.z ?? this.zoomToAltitude(this.viewState.zoom, value.y);
+                // Deck aims at a coordinate on the target plane. Elevating only the
+                // camera leaves the ground under a tall landmark at screen centre.
+                const feature = "viewingDistance" in value;
+                const alt = feature ? value.viewingDistance : value.z ?? this.zoomToAltitude(this.viewState.zoom, value.y);
+                const elevation = feature && !this.useOrthographicProjection ? value.targetHeight : 0;
                 this.viewSettings.setView(
                     this._viewIndex,
                     Cartographic.fromDegrees(value.x, value.y, alt),
-                    this.viewSettings.getCameraOrientation(this._viewIndex)
+                    this.viewSettings.getCameraOrientation(this._viewIndex),
+                    [0, 0, elevation]
                 );
             })
         );

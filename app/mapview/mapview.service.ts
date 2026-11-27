@@ -38,6 +38,7 @@ import {
 } from "./mapview.model";
 import { MapViewState, ViewId } from "./mapview.state";
 import {
+    type FeatureViewTarget,
     IRenderView,
     LocationArea,
     RenderRectangle,
@@ -119,7 +120,10 @@ export class MapViewService implements AppActionContributor {
     readonly viewStateChanged = new Subject<ViewRecalculationReason | string>();
     /** Announces an accepted asynchronous navigation before its data/camera is ready. */
     readonly navigationStarted = new Subject<void>();
-    readonly moveToWgs84PositionTopic = new Subject<{ targetView: number, x: number, y: number, z?: number }>();
+    /** Coordinate jumps set the camera altitude. Feature jumps also specify the point to look at. */
+    readonly moveToWgs84PositionTopic = new Subject<
+        {targetView: number} & ({x: number; y: number; z?: number} | FeatureViewTarget)
+    >();
     readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle }>();
     readonly moveToLocationAreaTopic = new Subject<{ targetView: number; area: LocationArea }>();
     readonly clearLocationHighlightTopic = new Subject<number>();

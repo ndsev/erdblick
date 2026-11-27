@@ -8,6 +8,14 @@ import { Viewport } from "../../build/libs/core/erdblick-core";
 import { TileFeatureId } from "../inspection/inspection.model";
 import { CameraViewState } from "./mapview.model";
 
+/** Aim a feature jump at its WGS84 elevation, at a distance fitted to its extent. */
+export interface FeatureViewTarget {
+    x: number;
+    y: number;
+    targetHeight: number;
+    viewingDistance: number;
+}
+
 /** WGS84 rectangle used for fit-to-bounds navigation requests. */
 export interface RenderRectangle {
     west: number;
