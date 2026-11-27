@@ -1720,6 +1720,44 @@ rules:
     REQUIRE((first[0] & 0xFU) != (east[0] & 0xFU));
 }
 
+TEST_CASE("A view arrow default respects inherited, explicit and expression-backed paints", "[erdblick.subset-renderer]")
+{
+    auto style = rendererStyle(R"yaml(
+name: Arrow choices
+version: 2
+rules:
+  - geometry: line
+    first-of:
+      - geometry-name: implicit
+      - geometry-name: disabled
+        arrow: none
+      - geometry-name: variable
+        arrow-expression: setting
+  - geometry: line
+    arrow: backward
+    first-of:
+      - geometry-name: inherited
+      - geometry-name: override
+        arrow: double
+)yaml");
+    REQUIRE(style.isValid());
+    using Rule = FeatureStyleRule;
+    auto const& leaves = style.rules().at(0).subRules();
+    REQUIRE(leaves.size() == 3U);
+    CHECK(leaves[0].arrow({}) == Rule::NoArrow);
+    CHECK(leaves[0].arrow({}, Rule::ForwardArrow) == Rule::ForwardArrow);
+    CHECK(leaves[1].constantArrow(Rule::ForwardArrow) == Rule::NoArrow);
+    CHECK_FALSE(leaves[2].constantArrow(Rule::ForwardArrow));
+    BoundEvalFun eval;
+    eval.eval_ = [](auto const&) { return simfil::Value::make(std::string("none")); };
+    CHECK(leaves[2].arrow(eval, Rule::ForwardArrow) == Rule::NoArrow);
+    // An invalid expression falls back to the same literal default as an omitted one.
+    CHECK(leaves[2].arrow({}, Rule::ForwardArrow) == Rule::ForwardArrow);
+    CHECK(leaves[2].arrow({}) == Rule::NoArrow);
+    CHECK(style.rules().at(1).subRules().at(0).arrow({}, Rule::ForwardArrow) == Rule::BackwardArrow);
+    CHECK(style.rules().at(1).subRules().at(1).arrow({}, Rule::ForwardArrow) == Rule::DoubleArrow);
+}
+
 TEST_CASE(
     "TileSubsetLayerRenderer fuses compatible bundled line strokes",
     "[erdblick.subset-renderer][performance]")
@@ -1795,6 +1833,17 @@ rules:
     REQUIRE(packet.picks()[0].channelOrdinal == 0U);
     REQUIRE(packet.picks()[0].entryOrdinal == 0U);
     REQUIRE(packet.picks()[0].endpointRole == 0U);
+
+    // Every admitted paint inherits the view default separately. Fusing this
+    // casing and centre stroke would silently discard both coloured arrows.
+    TileSubsetLayerRenderer withDirection(
+        0, "Features:TestMap:Road:0", style, FeatureStyleRule::NoHighlight, FeatureStyleRule::kMaximumLod);
+    withDirection.setDigitizationDirection(true);
+    installSubset(withDirection, TileSubsetLayer(subset));
+    withDirection.run();
+    REQUIRE(packet.arrows().empty());
+    REQUIRE(RendererPacketView(withDirection).arrows().size() == 2U);
+    REQUIRE(RendererPacketView(withDirection).picks().size() == 1U);
 
     auto splitStyle = rendererStyle(R"yaml(
 name: OrderedCasingRules

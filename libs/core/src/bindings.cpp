@@ -839,6 +839,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
             "setCoordinateOrigin",
             &TileSubsetLayerRenderer::setCoordinateOrigin)
         .function(
+            "setDigitizationDirection", &TileSubsetLayerRenderer::setDigitizationDirection)
+        .function(
             "setLineSimplificationTolerance",
             &TileSubsetLayerRenderer::setLineSimplificationTolerance)
         .function("setPointCloudPolicy", &TileSubsetLayerRenderer::setPointCloudPolicy)

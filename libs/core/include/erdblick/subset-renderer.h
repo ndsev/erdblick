@@ -53,6 +53,9 @@ public:
     /** Set the world-space error allowed when simplifying plain line paths. */
     void setLineSimplificationTolerance(double toleranceMeters);
 
+    /** Apply the view preference only to line paints with no authored arrow setting. */
+    void setDigitizationDirection(bool enabled);
+
     /** Immutable input identity and admitted point-instance quota; spacing uses metres. */
     void setPointCloudPolicy(bool enabled, uint32_t maxPoints, double spacingMeters, std::string const& cacheKey);
     [[nodiscard]] double pointCloudDeliveredCount() const { return pointCloudDeliveredCount_; }
@@ -312,9 +315,9 @@ private:
         uint32_t entryOrdinal);
 
     /** Test immutable rule properties once before attempting per-feature stroke fusion. */
-    [[nodiscard]] static bool canFuseFeatureRulePair(
+    [[nodiscard]] bool canFuseFeatureRulePair(
         FeatureStyleRule const& outerRule,
-        FeatureStyleRule const& innerRule);
+        FeatureStyleRule const& innerRule) const;
 
     /** Render one attribute-validity entry without loading its host feature. */
     void renderAttribute(
@@ -661,6 +664,7 @@ private:
     uint32_t gpuIconCatalogVersion_ = 0U;
     uint32_t gpuOriginSlot_ = 0U;
     uint64_t gpuOriginKey_ = 0U;
+    FeatureStyleRule::Arrow defaultLineArrow_ = FeatureStyleRule::NoArrow;
     double lineSimplificationToleranceMeters_ = 0.0;
     bool pointCloudEnabled_ = true;
     bool hasPointCloudRules_ = false;

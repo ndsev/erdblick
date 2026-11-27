@@ -83,6 +83,7 @@ export interface TileSubsetLayerRenderTask {
 
     /** World-space RDP tolerance selected from the current view's pixel scale. */
     lineSimplificationToleranceMeters: number;
+    digitizationDirection?: boolean;
     pointCloud?: PointCloudRenderPolicy;
 
     /** Reuse the worker's single immutable point-cloud input, verified by cacheKey. */

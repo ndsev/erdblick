@@ -290,7 +290,7 @@ presets:
       - {optionId: showLaneTopology, value: true}
 ```
 
-The **Digitization direction** switch in the view header marks the ends of visible lines across styles. Its public control is `view.geometryDisplay`.
+The **Digitization direction** switch gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the
@@ -913,6 +913,9 @@ hint: "A line arrow follows geometry direction unless the style expression chang
 `arrow` accepts `none`, `forward`, `backward`, or `double`, relative
 to the line's digitization direction. `arrow-expression` chooses one of
 these strings per entry, with the literal `arrow` as its fallback.
+If the rule omits a literal `arrow`, the view’s **Digitization direction** setting supplies
+`forward` or `none`. A valid expression result always takes precedence. Inherited settings count as authored.
+Use `arrow: none` for a line such as a casing that should always have a plain end.
 
 ### Icons
 

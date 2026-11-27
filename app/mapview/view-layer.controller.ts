@@ -104,8 +104,6 @@ export class ViewLayerController {
         key: string; selectors: GeometryDisplaySelector[];
     }>>();
     private readonly geometryPlans = new WeakMap<MapgetLayer, {
-        vertices: boolean;
-        direction: boolean;
         groups: GeometryDisplaySelector[][];
         plan: StyleFilterPlan;
         signature: string;
@@ -576,7 +574,6 @@ export class ViewLayerController {
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
         const vertices = this.viewState.state.verticesState.getValue(this.viewIndex);
-        const direction = this.viewState.state.digitizationDirectionState.getValue(this.viewIndex);
         const preview = this.inspection.geometryPreview.value;
         const previewAddress = preview ? parseMapPartitionKey(coreLib, preview.mapTileKey) : null;
         const addDisplay = (mapgetLayer: MapgetLayer, plan: StyleFilterPlan, signature: string,
@@ -649,7 +646,7 @@ export class ViewLayerController {
                     mapgetLayer.layerId,
                     style.id
                 ) ?? {};
-                if (vertices || direction) {
+                if (vertices) {
                     const byLayer = this.geometrySelectors.get(style) ?? new WeakMap();
                     this.geometrySelectors.set(style, byLayer);
                     const stamp = JSON.stringify([plannedLod, planSignature, options]);
@@ -680,18 +677,17 @@ export class ViewLayerController {
                     )
                 });
             }
-            if (vertices || direction) {
+            if (vertices) {
                 // Most pans change only coverage. Reuse the union and its filter signature
                 // until a contributing paint, its bindings, its LOD or a view switch changes.
                 let cached = this.geometryPlans.get(mapgetLayer);
-                if (!cached || cached.vertices !== vertices || cached.direction !== direction ||
-                    cached.groups.length !== selectorGroups.length || cached.groups.some((group, i) => group !== selectorGroups[i])) {
-                    const plan = geometryDisplayPlan(selectorGroups.flat(), vertices, direction);
-                    cached = {vertices, direction, groups: selectorGroups, plan, signature: this.filterPlanSignature(plan)};
+                if (!cached || cached.groups.length !== selectorGroups.length || cached.groups.some((group, i) => group !== selectorGroups[i])) {
+                    const plan = geometryDisplayPlan(selectorGroups.flat());
+                    cached = {groups: selectorGroups, plan, signature: this.filterPlanSignature(plan)};
                     this.geometryPlans.set(mapgetLayer, cached);
                 }
                 addDisplay(mapgetLayer, cached.plan, cached.signature, partitions, "/view");
-                if (vertices && preview && previewAddress && previewAddress[0] === mapgetLayer.mapId &&
+                if (preview && previewAddress && previewAddress[0] === mapgetLayer.mapId &&
                     previewAddress[1] === mapgetLayer.layerId && this.geometryDisplayStyle) {
                     const owner = this.styledLayers.get(this.regularKey(mapgetLayer, this.geometryDisplayStyle, cached.signature) + "/view");
                     const key = owner?.visualizationKeyByPartition.get(partitionKey(previewAddress[2]));
@@ -1804,6 +1800,7 @@ export class ViewLayerController {
                 continue;
             }
             visualization.setLineSimplificationTolerance(this.lineSimplificationToleranceMeters());
+            visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
             visualization.setPointCloudScale(this.viewState.viewStateFor(this.viewIndex)?.metersPerPixel ?? null);
             if (state.status === "ready" && state.subsetBlob &&
                 !visualization.isCurrentPresentationInstalled()) {
@@ -1855,6 +1852,7 @@ export class ViewLayerController {
             return;
         }
         visualization.setLineSimplificationTolerance(this.lineSimplificationToleranceMeters());
+        visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
         this.queueVisualizationRender(visualization);
     }
 
@@ -1989,6 +1987,7 @@ export class ViewLayerController {
                 this.viewIndex,
                 item => this.queueVisualizationRender(item)
             );
+            visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
             owned.visualizations.set(visualizationKey, visualization);
             owned.visualizationKeyByPartition.set(key, visualizationKey);
             this.startVisualizationRender(visualization);

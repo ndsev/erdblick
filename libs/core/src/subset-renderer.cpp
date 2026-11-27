@@ -597,6 +597,11 @@ void TileSubsetLayerRenderer::setCoordinateOrigin(
         coordinateUnitsPerMeter_);
 }
 
+void TileSubsetLayerRenderer::setDigitizationDirection(bool enabled)
+{
+    defaultLineArrow_ = enabled ? FeatureStyleRule::ForwardArrow : FeatureStyleRule::NoArrow;
+}
+
 void TileSubsetLayerRenderer::setLineSimplificationTolerance(
     double toleranceMeters)
 {
@@ -1313,7 +1318,7 @@ bool TileSubsetLayerRenderer::renderFeatureRulePair(
 
 bool TileSubsetLayerRenderer::canFuseFeatureRulePair(
     FeatureStyleRule const& outerRule,
-    FeatureStyleRule const& innerRule)
+    FeatureStyleRule const& innerRule) const
 {
     constexpr auto kLineMask = uint32_t{1U} <<
         static_cast<std::underlying_type_t<mapget::GeomType>>(
@@ -1344,8 +1349,8 @@ bool TileSubsetLayerRenderer::canFuseFeatureRulePair(
         !zeroOffset(outerRule.offsetIncrement()) ||
         !zeroOffset(innerRule.offsetIncrement()) ||
         (outerRule.selectable() && !innerRule.selectable()) ||
-        outerRule.constantArrow() != FeatureStyleRule::NoArrow ||
-        innerRule.constantArrow() != FeatureStyleRule::NoArrow)
+        outerRule.constantArrow(defaultLineArrow_) != FeatureStyleRule::NoArrow ||
+        innerRule.constantArrow(defaultLineArrow_) != FeatureStyleRule::NoArrow)
     {
         return false;
     }
@@ -1926,7 +1931,7 @@ bool TileSubsetLayerRenderer::renderGeometry(
     auto const pathArrow = type == mapget::GeomType::Line
         ? resolvedStyle
             ? resolvedStyle->pathArrow
-            : rule.arrow(evalFun)
+            : rule.arrow(evalFun, defaultLineArrow_)
         : FeatureStyleRule::NoArrow;
     if (type == mapget::GeomType::Line && pathWidth <= 0.0F &&
         !rule.hasLabel())
@@ -2173,7 +2178,7 @@ bool TileSubsetLayerRenderer::renderTransitionLine(
     if (!color || width <= 0.0f) {
         return false;
     }
-    auto const arrow = rule.arrow(evalFun);
+    auto const arrow = rule.arrow(evalFun, defaultLineArrow_);
     auto const zIndex = resolvedZIndex(rule, evalFun);
 
     std::vector<mapget::Point> incomingWgs(
@@ -2703,7 +2708,7 @@ bool TileSubsetLayerRenderer::renderSegmentStackedLine(
     if (!color || width <= 0.0f) {
         return false;
     }
-    auto const arrow = rule.arrow(evalFun);
+    auto const arrow = rule.arrow(evalFun, defaultLineArrow_);
     auto const zIndex = resolvedZIndex(rule, evalFun);
 
     auto pointKey = [](mapget::Point const& point) {
@@ -3032,7 +3037,7 @@ void TileSubsetLayerRenderer::renderRelationLine(
     };
     auto color = rule.color(evalFun);
     auto const width = rule.width(evalFun);
-    auto const arrow = rule.arrow(evalFun);
+    auto const arrow = rule.arrow(evalFun, defaultLineArrow_);
     if (color && width > 0.0f && rule.supports(mapget::GeomType::Line))
     {
         auto const zIndex = resolvedZIndex(rule, evalFun);
@@ -3105,7 +3110,7 @@ void TileSubsetLayerRenderer::renderRelationLine(
             auto const& markerRule = drawingRule(authored, evalFun);
             auto markerColor = markerRule.color(evalFun);
             auto const markerWidth = markerRule.width(evalFun);
-            auto const markerArrow = markerRule.arrow(evalFun);
+            auto const markerArrow = markerRule.arrow(evalFun, defaultLineArrow_);
             if (!markerColor ||
                 markerWidth <= 0.0F ||
                 !markerRule.supports(mapget::GeomType::Line))

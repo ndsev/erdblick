@@ -1606,7 +1606,7 @@ int FeatureStyleRule::dashPattern() const
     return dashPattern_;
 }
 
-FeatureStyleRule::Arrow FeatureStyleRule::arrow(BoundEvalFun const& evalFun) const
+FeatureStyleRule::Arrow FeatureStyleRule::arrow(BoundEvalFun const& evalFun, Arrow viewDefault) const
 {
     if (!arrowExpression_.empty()) {
         auto arrowVal = evalFun.evaluate(arrowExpression_);
@@ -1626,13 +1626,13 @@ FeatureStyleRule::Arrow FeatureStyleRule::arrow(BoundEvalFun const& evalFun) con
         std::cout << "Invalid result for arrow expression: " << arrowExpression_
                   << ": " << arrowVal.toString() << std::endl;
     }
-    return arrow_;
+    return arrow_.value_or(viewDefault);
 }
 
-std::optional<FeatureStyleRule::Arrow> FeatureStyleRule::constantArrow() const
+std::optional<FeatureStyleRule::Arrow> FeatureStyleRule::constantArrow(Arrow viewDefault) const
 {
     return arrowExpression_.empty()
-        ? std::optional<Arrow>{arrow_}
+        ? std::optional<Arrow>{arrow_.value_or(viewDefault)}
         : std::nullopt;
 }
 

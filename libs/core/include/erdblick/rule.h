@@ -358,10 +358,10 @@ public:
     [[nodiscard]] int dashPattern() const;
 
     /** Resolve arrow direction, including optional expression-backed overrides. */
-    [[nodiscard]] Arrow arrow(BoundEvalFun const& evalFun) const;
+    [[nodiscard]] Arrow arrow(BoundEvalFun const& evalFun, Arrow viewDefault = NoArrow) const;
 
     /** Return a compile-time arrow mode, or no value when it depends on entry data. */
-    [[nodiscard]] std::optional<Arrow> constantArrow() const;
+    [[nodiscard]] std::optional<Arrow> constantArrow(Arrow viewDefault = NoArrow) const;
 
     /** Returns the parsed legacy outline color; label outlines use their separate label fields. */
     [[nodiscard]] glm::fvec4 const& outlineColor() const;
@@ -638,7 +638,7 @@ private:
     LengthUnit dashUnit_ = LengthUnit::Pixel;
     glm::fvec4 gapColor_{.0, .0, .0, 0.};
     int dashPattern_ = 255;
-    Arrow arrow_ = NoArrow;
+    std::optional<Arrow> arrow_;
     std::string arrowExpression_;
     glm::fvec4 outlineColor_{.0, .0, .0, .0};
     float outlineWidth_ = .0;

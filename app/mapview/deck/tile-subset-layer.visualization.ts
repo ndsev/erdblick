@@ -121,6 +121,8 @@ export class TileSubsetLayerVisualization {
     private sceneRevision = 0;
     private lod: number;
     private lineSimplificationToleranceMeters: number;
+    private digitizationDirection = false;
+    private readonly canDrawLineArrows: boolean;
     private readonly reportedRuntimeIssueIds = new Set<string>();
     private readonly pendingIconUris = new Set<string>();
     private readonly failedIconUris = new Set<string>();
@@ -152,6 +154,9 @@ export class TileSubsetLayerVisualization {
             owner,
             state
         );
+        // Original-vertex markers and tangents use their own paints. This view
+        // switch can affect feature, validity and relation lines on the same tile.
+        this.canDrawLineArrows = owner.filterPlan.channels.some(channel => channel.scope !== "shapepoint");
         this.lod = lod;
         this.lineSimplificationToleranceMeters =
             lineSimplificationToleranceMeters;
@@ -206,6 +211,15 @@ export class TileSubsetLayerVisualization {
         this.renderService.cancel(this.visualizationId);
         this.renderedSignature = "";
         this.requestedSignature = "";
+    }
+
+    /** Keep the installed tile visible while its local arrow paint is rebuilt. */
+    setDigitizationDirection(enabled: boolean): void {
+        if (this.canDrawLineArrows && this.digitizationDirection !== enabled) {
+            this.digitizationDirection = enabled;
+            this.renderedSignature = "";
+            this.requestedSignature = "";
+        }
     }
 
     /** Rerender changed line detail without tearing down the installed GLTF asset. */
@@ -284,6 +298,7 @@ export class TileSubsetLayerVisualization {
             `${this.state.mapTileKey}:${this.state.valueVersion}`,
             this.owner.plannedLod,
             this.lineSimplificationToleranceMeters,
+            this.digitizationDirection,
             JSON.stringify(this.pointCloud),
             this.owner.style.id,
             this.owner.renderStyleKey,
@@ -369,6 +384,7 @@ export class TileSubsetLayerVisualization {
                 lod: this.owner.plannedLod,
                 lineSimplificationToleranceMeters:
                     this.lineSimplificationToleranceMeters,
+                digitizationDirection: this.digitizationDirection,
                 pointCloud: this.pointCloud
             }, packet => {
                 if (!this.isRenderCurrent(

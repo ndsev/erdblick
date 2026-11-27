@@ -29,15 +29,12 @@ interface GeometryBucket {
 }
 
 /** Split wildcard and named geometries into disjoint sets. Two paints on the same
- * centerline then request one set of vertices and one terminal arrow. Grouping host
+ * centerline then request one set of vertices. Grouping host
  * types with identical eligibility also keeps the filter request small. */
 export function geometryDisplayPlan(
-    selectors: readonly GeometryDisplaySelector[],
-    vertices: boolean,
-    direction: boolean
+    selectors: readonly GeometryDisplaySelector[]
 ): StyleFilterPlan {
     const channels: FilterChannelDefinition[] = [];
-    if (!vertices && !direction) return {valid: true, channels, issues: []};
     const byType = new Map<string, GeometryDisplaySelector[]>();
     for (const selector of selectors) {
         const rules = byType.get(selector.type) ?? [];
@@ -46,7 +43,7 @@ export function geometryDisplayPlan(
     }
     const buckets = new Map<string, GeometryBucket>();
     for (const [type, selectorsForType] of byType) {
-        for (const mask of vertices ? VERTEX_GEOMETRIES : [LINE]) {
+        for (const mask of VERTEX_GEOMETRIES) {
             const matching = selectorsForType.filter(rule => rule.mask & mask);
             const names = [...new Set(matching.map(rule => rule.name).filter(Boolean))].sort();
             for (const name of ["", ...names]) {
@@ -64,24 +61,18 @@ export function geometryDisplayPlan(
     for (const bucket of buckets.values()) {
         const conditions = bucket.excluded.map(name =>
             `not any($geometry.geometryName == ${JSON.stringify(name)})`);
-        // The suffix selects its paint in createGeometryDisplayStyle. Squares
-        // only need position and identity. Only the terminal arrow needs a bearing.
-        const append = (rule: 0 | 1, predicates: string[]) => {
-            channels.push({
-                channelId: `view-geometry-${channels.length}:${rule}`,
-                scope: "shapepoint",
-                rewrite: false,
-                featureTypes: bucket.types,
-                geometryTypes: bucket.mask,
-                featureFields: [],
-                entryFields: rule === 1 ? ["$heading"] : [],
-                ...(bucket.name && {geometryName: bucket.name}),
-                ...(bucket.filter && {featureFilter: bucket.filter}),
-                ...(predicates.length && {entryFilter: predicates.join(" and ")})
-            });
-        };
-        if (vertices) append(0, conditions);
-        if (direction && bucket.mask === LINE) append(1, [...conditions, "$pointIndex == $pointCount - 1"]);
+        channels.push({
+            channelId: `view-geometry-${channels.length}:0`,
+            scope: "shapepoint",
+            rewrite: false,
+            featureTypes: bucket.types,
+            geometryTypes: bucket.mask,
+            featureFields: [],
+            entryFields: [],
+            ...(bucket.name && {geometryName: bucket.name}),
+            ...(bucket.filter && {featureFilter: bucket.filter}),
+            ...(conditions.length && {entryFilter: conditions.join(" and ")})
+        });
     }
     return {valid: true, channels, issues: []};
 }

@@ -78,6 +78,7 @@ export interface TileSubsetLayerRenderRequest {
     highlightModeValue: number;
     lod: number;
     lineSimplificationToleranceMeters: number;
+    digitizationDirection?: boolean;
     pointCloud?: PointCloudRenderPolicy;
 }
 

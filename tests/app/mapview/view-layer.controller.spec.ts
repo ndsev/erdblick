@@ -157,6 +157,7 @@ describe("ViewLayerController", () => {
             state,
             setLod: vi.fn(),
             setLineSimplificationTolerance: vi.fn(),
+            setDigitizationDirection: vi.fn(),
             setPointCloudScale: vi.fn(),
             isCurrentPresentationInstalled: vi.fn(() => false)
         };
@@ -169,7 +170,7 @@ describe("ViewLayerController", () => {
         controller.presentationStillDemanded = vi.fn(() => true);
         controller.presentationLod = vi.fn(() => 3);
         controller.lineSimplificationToleranceMeters = vi.fn(() => 2);
-        controller.viewState = {viewStateFor: () => ({metersPerPixel: 1})};
+        controller.viewState = {viewStateFor: () => ({metersPerPixel: 1}), state: {digitizationDirectionState: {getValue: () => true}}};
         controller.shouldVisualize = vi.fn(() => true);
         controller.replaceVisualization = vi.fn();
         controller.queueVisualizationRender = vi.fn();
@@ -178,6 +179,7 @@ describe("ViewLayerController", () => {
         controller.reconcileOwnedVisualizations(owned);
 
         expect(visualization.setLineSimplificationTolerance).toHaveBeenCalledWith(2);
+        expect(visualization.setDigitizationDirection).toHaveBeenCalledWith(true);
         expect(controller.queueVisualizationRender).toHaveBeenCalledWith(visualization);
         expect(controller.replaceVisualization).not.toHaveBeenCalled();
         expect(owned.visualizations.get("visual")).toBe(visualization);

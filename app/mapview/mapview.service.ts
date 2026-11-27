@@ -905,7 +905,7 @@ export class MapViewService implements AppActionContributor {
         actions.registerControl(
             {
                 name: "view.geometryDisplay",
-                description: "Show original vertices and forward digitization arrows on the visible geometries in this view.",
+                description: "Show original vertices and use forward arrows for lines with no arrow setting in this view.",
                 selectorSchema: z.strictObject({viewId: viewIdSchema}),
                 valueSchema: z.strictObject({vertices: z.boolean(), digitizationDirection: z.boolean()}),
                 readable: true,

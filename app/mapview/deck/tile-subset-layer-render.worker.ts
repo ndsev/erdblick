@@ -244,6 +244,7 @@ function render(task: TileSubsetLayerRenderTask): TileSubsetLayerRenderResult {
                 task.coordinateOrigin[2]
             );
         }
+        renderer.setDigitizationDirection(task.digitizationDirection ?? false);
         renderer.setLineSimplificationTolerance(
             task.lineSimplificationToleranceMeters
         );
