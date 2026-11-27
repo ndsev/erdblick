@@ -11,8 +11,10 @@ export function createGeometryDisplayStyle(): ErdblickStyle {
         "interaction-effects": {hover: {tint: "#e5eef5", "tint-mix": 1, "edge-width": 3}},
         rules: [{
             scope: "shapepoint", geometry: ["point", "line", "polygon", "mesh"],
+            // The caps of a thick vertical line can cover its far vertex in a pitched view.
+            // Draw these inspection handles above the feature they identify.
             "point-shape": "square-outline", width: 7, color: "#e5eef5",
-            billboard: true, "z-index": 1000000
+            billboard: true, "depth-test": false, "z-index": 1000000
         }]
     });
     const featureLayerStyle = uint8ArrayToWasm(

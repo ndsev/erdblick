@@ -9,10 +9,11 @@ import {
 } from "@deck.gl/core";
 import type {
   BufferLayout,
+  Device,
   RenderPipelineParameters,
   Texture,
 } from "@luma.gl/core";
-import { Geometry, Model } from "@luma.gl/engine";
+import { Geometry, Model, type ModelProps } from "@luma.gl/engine";
 
 import { GpuMaterialFlag, GpuPrimitiveKind } from "./gpu-render-packet.model";
 import { GpuScene, type GpuSceneMaterialStore } from "./gpu-scene.visualization";
@@ -397,6 +398,31 @@ function materialParameters(
     : mask
       ? MASK_NO_DEPTH_PARAMETERS
       : NO_DEPTH_PARAMETERS;
+}
+
+/**
+ * Deck applies its pass parameters to every model before calling Layer.draw.
+ * One vector layer contains both depth-tested geometry and always-visible
+ * inspection handles. Keep each model's depth policy through that update,
+ * while accepting the pass's blending, picking and attachment settings.
+ */
+class VectorMaterialModel extends Model {
+  private readonly depthPolicy: RenderPipelineParameters | undefined;
+
+  constructor(device: Device, props: ModelProps) {
+    super(device, props);
+    this.depthPolicy = props.parameters;
+  }
+
+  override setParameters(parameters: RenderPipelineParameters): void {
+    const depth = this.depthPolicy;
+    if (depth?.depthCompare !== undefined && depth.depthWriteEnabled !== undefined &&
+        (parameters.depthCompare !== depth.depthCompare || parameters.depthWriteEnabled !== depth.depthWriteEnabled)) {
+      super.setParameters({...parameters, depthCompare: depth.depthCompare, depthWriteEnabled: depth.depthWriteEnabled});
+    } else {
+      super.setParameters(parameters);
+    }
+  }
 }
 
 /** Return the shader-side semantic role encoded by one immutable material. */
@@ -939,7 +965,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
     } else if (mode === ErdblickVectorRenderMode.SemanticOverlay) {
       modules.push(gpuSceneSemanticOverlayShaderModule as never);
     }
-    return new Model(this.context.device, {
+    return new VectorMaterialModel(this.context.device, {
       ...this.getShaders({
         vs: program.vertexShader,
         fs: program.fragmentShader,
@@ -950,7 +976,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
       geometry: primitiveGeometry(source),
       isInstanced: true,
       parameters:
-        mode === ErdblickVectorRenderMode.Visible
+        mode === ErdblickVectorRenderMode.Visible && this.props.minimumStyleOrder !== INTERACTION_STYLE_ORDER_BASE
           ? materialParameters(source.flags)
           : this.props.parameters,
       colorAttachmentFormats: ["rgba8unorm"],
@@ -1190,7 +1216,7 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
   private createModel(source: GpuSceneMaterialStore): Model {
     const program = primitiveProgram(source);
     const parameters = materialParameters(source.flags, true);
-    return new Model(this.context.device, {
+    return new VectorMaterialModel(this.context.device, {
       ...this.getShaders({
         vs: gpuSceneMaskVertexShader(program.vertexShader),
         fs: gpuSceneMaskFragmentShader(program.fragmentShader),
