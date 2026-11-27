@@ -13,6 +13,8 @@ export const INTERACTION_STYLE_ORDER_BASE = 2_000;
 export interface TileSubsetInteractionOverlay {
     id: string;
     targets: readonly TileFeatureId[];
+    /** A view-owned fallback may fill just its vertex squares when no authored highlight is active. */
+    geometryDisplayOnly?: boolean;
     effect: DeckInteractionEffect;
     order: number;
 }

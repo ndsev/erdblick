@@ -1,3 +1,5 @@
+import {geometryDisplayPlan, geometryPreviewPlan, type GeometryDisplaySelector} from "./geometry-display.model";
+import {createGeometryDisplayStyle} from "./geometry-display.presentation";
 import {GPU_BUFFER_EXHAUSTED_NOTICE} from "./gpu-buffer-notice.model";
 import { NgZone } from "@angular/core";
 import { Subject, Subscription } from "rxjs";
@@ -22,7 +24,7 @@ import { StyledMapgetLayer } from "../mapdata/styled-mapget-layer.presentation";
 import { type StyleFilterPlan, type StyledMapgetLayerEvent } from "../mapdata/styled-mapget-layer.model";
 import type { SearchService } from "../search/search.service";
 import { MAX_STYLE_LOD } from "../mapstyle/style-lod.model";
-import { tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
+import { formatFeatureInspectionTarget, parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
 import { sipHash64Hex } from "../utils/hash.util";
 import type {
     StyleValidationReportService
@@ -97,6 +99,17 @@ interface RetiringRegularLayer {
 export class ViewLayerController {
     readonly occupancyChanged = new Subject<void>();
     private readonly subscriptions: Subscription[] = [];
+    private geometryDisplayStyle?: ErdblickStyle;
+    private readonly geometrySelectors = new WeakMap<ErdblickStyle, WeakMap<MapgetLayer, {
+        key: string; selectors: GeometryDisplaySelector[];
+    }>>();
+    private readonly geometryPlans = new WeakMap<MapgetLayer, {
+        vertices: boolean;
+        direction: boolean;
+        groups: GeometryDisplaySelector[][];
+        plan: StyleFilterPlan;
+        signature: string;
+    }>();
     private readonly styledLayers = new Map<string, OwnedStyledLayer>();
     private readonly retiringRegularLayers =
         new Map<string, RetiringRegularLayer>();
@@ -184,6 +197,9 @@ export class ViewLayerController {
             this.inspection.hoverIdsTopic.subscribe(() =>
                 this.scheduleInteractionReconcile()
             ),
+            this.viewState.state.verticesState.subscribe(viewIndex, () => this.scheduleReconcile()),
+            this.viewState.state.digitizationDirectionState.subscribe(viewIndex, () => this.scheduleReconcile()),
+            this.inspection.geometryPreview.subscribe(() => this.scheduleReconcile()),
             this.renderService.pointCloudPolicyChanged.subscribe(() => this.scheduleReconcile()),
             this.renderService.capacityChanged.subscribe(() =>
                 this.schedulePendingTiles()
@@ -379,6 +395,7 @@ export class ViewLayerController {
             this.destroyOwnedLayer(owned);
         }
         this.retiringRegularLayers.clear();
+        this.geometryDisplayStyle?.featureLayerStyle.delete();
         this.pendingVisualizationRenders.clear();
         this.localInteractionOverlaysByLayer.clear();
 
@@ -558,6 +575,22 @@ export class ViewLayerController {
         }> = [];
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
+        const vertices = this.viewState.state.verticesState.getValue(this.viewIndex);
+        const direction = this.viewState.state.digitizationDirectionState.getValue(this.viewIndex);
+        const preview = this.inspection.geometryPreview.value;
+        const previewAddress = preview ? parseMapPartitionKey(coreLib, preview.mapTileKey) : null;
+        const addDisplay = (mapgetLayer: MapgetLayer, plan: StyleFilterPlan, signature: string,
+                            coverage: readonly PartitionId[], purpose: "/preview" | "/view") => {
+            if (!plan.channels.length) return;
+            const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
+            const key = this.regularKey(mapgetLayer, style, signature) + purpose;
+            desired.set(key, {
+                mapgetLayer, style, styleOrder: orderedStyles.length + 1, partitions: coverage, priorityPartitions: coverage,
+                options: {}, plannedLod: MAX_STYLE_LOD, plan, planSignature: signature,
+                replacementSlot: this.regularReplacementSlot(mapgetLayer, style) + purpose
+            });
+        };
+        let previewCovered = false;
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {
             if (!this.mapInfo.maps.getMapLayerVisibility(
                 this.viewIndex,
@@ -575,6 +608,7 @@ export class ViewLayerController {
             const partitions = mapgetLayer.partitionKind === "object"
                 ? this.objectPartitionsForViewport(mapgetLayer)
                 : this.tilePartitionsForCoverage(visibleTileIds);
+            const selectorGroups: GeometryDisplaySelector[][] = [];
             for (let styleOrder = 0; styleOrder < orderedStyles.length; ++styleOrder) {
                 const style = orderedStyles[styleOrder];
                 if (!style.featureLayerStyle.hasLayerAffinity(mapgetLayer.layerId)) {
@@ -615,6 +649,21 @@ export class ViewLayerController {
                     mapgetLayer.layerId,
                     style.id
                 ) ?? {};
+                if (vertices || direction) {
+                    const byLayer = this.geometrySelectors.get(style) ?? new WeakMap();
+                    this.geometrySelectors.set(style, byLayer);
+                    const stamp = JSON.stringify([plannedLod, planSignature, options]);
+                    let cached = byLayer.get(mapgetLayer);
+                    if (cached?.key !== stamp) {
+                        const types = [...new Set(plan.channels.flatMap(channel => channel.featureTypes))];
+                        const bindings = Object.fromEntries(style.options.map(option => [option.id, option.defaultValue]));
+                        Object.assign(bindings, options);
+                        cached = {key: stamp, selectors: JSON.parse(style.featureLayerStyle.geometryDisplaySelectors(
+                            JSON.stringify(types), JSON.stringify(bindings), plannedLod)) as GeometryDisplaySelector[]};
+                        byLayer.set(mapgetLayer, cached);
+                    }
+                    selectorGroups.push(cached.selectors);
+                }
                 desired.set(key, {
                     mapgetLayer,
                     style,
@@ -631,11 +680,42 @@ export class ViewLayerController {
                     )
                 });
             }
+            if (vertices || direction) {
+                // Most pans change only coverage. Reuse the union and its filter signature
+                // until a contributing paint, its bindings, its LOD or a view switch changes.
+                let cached = this.geometryPlans.get(mapgetLayer);
+                if (!cached || cached.vertices !== vertices || cached.direction !== direction ||
+                    cached.groups.length !== selectorGroups.length || cached.groups.some((group, i) => group !== selectorGroups[i])) {
+                    const plan = geometryDisplayPlan(selectorGroups.flat(), vertices, direction);
+                    cached = {vertices, direction, groups: selectorGroups, plan, signature: this.filterPlanSignature(plan)};
+                    this.geometryPlans.set(mapgetLayer, cached);
+                }
+                addDisplay(mapgetLayer, cached.plan, cached.signature, partitions, "/view");
+                if (vertices && preview && previewAddress && previewAddress[0] === mapgetLayer.mapId &&
+                    previewAddress[1] === mapgetLayer.layerId && this.geometryDisplayStyle) {
+                    const owner = this.styledLayers.get(this.regularKey(mapgetLayer, this.geometryDisplayStyle, cached.signature) + "/view");
+                    const key = owner?.visualizationKeyByPartition.get(partitionKey(previewAddress[2]));
+                    // All original vertices of an eligible geometry arrive together. Finding
+                    // its first square means the tree can reuse the resident geometry as-is.
+                    if (owner && key) previewCovered = owner.visualizations.get(key)?.hasLocalInteractionTarget({
+                        mapTileKey: preview.mapTileKey, featureId: formatFeatureInspectionTarget({
+                            ...preview, scope: "shapepoint", pointIndex: 0
+                        })
+                    }) ?? false;
+                }
+            }
             hoverDetailCoverage.push({
                 mapgetLayer,
                 partitions,
                 priorityPartitions: partitions
             });
+        }
+        if (preview && previewAddress && !previewCovered) {
+            const layer = this.mapInfo.mapgetLayer(previewAddress[0], previewAddress[1]);
+            if (layer?.sourceId === preview.sourceId) {
+                const plan = geometryPreviewPlan(preview);
+                addDisplay(layer, plan, this.filterPlanSignature(plan), [previewAddress[2]], "/preview");
+            }
         }
         this.hoverDetails.reconcileView(this.viewIndex, hoverDetailCoverage);
 
@@ -680,7 +760,7 @@ export class ViewLayerController {
                 (channel, index) => channel.pointCloudMaxPoints !==
                     replacement[1].plan.channels[index]?.pointCloudMaxPoints
             );
-            if (replacementSlot && replacement &&
+            if (owned.layer.style !== this.geometryDisplayStyle && replacementSlot && replacement &&
                 replacement[0] !== key && !samplingChanged) {
                 this.retainAsRegularFallback(
                     replacementSlot,
@@ -741,11 +821,7 @@ export class ViewLayerController {
             owned.replacementPartitionKeys =
                 new Set(next.priorityPartitions.map(partitionKey));
             owned.layer.setOptions(next.options);
-            this.setRegularCoverage(
-                owned.layer,
-                next.partitions,
-                next.priorityPartitions
-            );
+            this.setRegularCoverage(owned.layer, next.partitions, next.priorityPartitions);
             this.reconcileOwnedVisualizations(owned);
             this.releaseRegularFallbackWhenReady(owned);
         }
@@ -1084,6 +1160,7 @@ export class ViewLayerController {
             }
 
             for (const { mapgetLayer, features } of byLayer.values()) {
+                let hasAuthoredEffect = false;
                 for (let styleIndex = 0;
                     styleIndex < orderedStyles.length;
                     ++styleIndex) {
@@ -1161,6 +1238,7 @@ export class ViewLayerController {
                         }
                     }
                     if (effect) {
+                        hasAuthoredEffect = true;
                         const overlayId = [
                             group.kind,
                             group.id,
@@ -1254,6 +1332,18 @@ export class ViewLayerController {
                                     : INTERACTION_STYLE_ORDER_BASE),
                             plannedLod
                         });
+                    }
+                }
+                if (group.kind === "hover" && !hasAuthoredEffect && this.geometryDisplayStyle) {
+                    const vertices = features.filter(feature => parseFeatureInspectionTarget(feature.featureId).scope === "shapepoint");
+                    if (vertices.length) {
+                        const effect = this.interactionEffect(this.geometryDisplayStyle, group.mode, {}, "");
+                        if (effect) {
+                            const overlays = localOverlaysByLayer.get(mapgetLayer.key) ?? new Map();
+                            overlays.set("view-vertex-hover", {id: "view-vertex-hover", targets: vertices,
+                                geometryDisplayOnly: true, effect, order: INTERACTION_STYLE_ORDER_BASE});
+                            localOverlaysByLayer.set(mapgetLayer.key, overlays);
+                        }
                     }
                 }
             }
@@ -1454,6 +1544,7 @@ export class ViewLayerController {
             visualization.owner.mapgetLayer.key
         ) ?? [];
         const applicable = overlays.flatMap(overlay => {
+            if (overlay.geometryDisplayOnly && visualization.owner.style !== this.geometryDisplayStyle) return [];
             const targets = overlay.targets.filter(target =>
                 visualization.hasLocalInteractionTarget(target));
             return targets.length ? [{ ...overlay, targets }] : [];
@@ -1588,6 +1679,12 @@ export class ViewLayerController {
                 (changedPartitionKey === undefined ||
                     partitionKey(parsed.partition) === changedPartitionKey);
         };
+        if (this.geometryDisplayStyle && layer.style === this.geometryDisplayStyle &&
+            layer.filterPlan.channels.some(channel => channel.channelId.startsWith("view-geometry-"))) {
+            const preview = this.inspection.geometryPreview.value;
+            if (preview && matchesChangedPresentation({mapTileKey: preview.mapTileKey, featureId: preview.baseFeatureId}))
+                this.scheduleReconcile();
+        }
         const relevantTargetExists =
             this.inspection.selectionIdsTopic.getValue().some(panel =>
                 panel.features.some(matchesChangedPresentation)) ||

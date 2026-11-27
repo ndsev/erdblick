@@ -53,8 +53,8 @@ interface InspectionModelData {
     referenceHoverId?: string;
     geometryOrdinal?: number;
     pointIndex?: number;
-    pointGeometryOrdinal?: number;
     originalPointCount?: number;
+    previewGeometryOrdinal?: number;
     reopenFeature?: boolean;
     sourceNodeId?: string;
     geoJsonPath?: string;
@@ -616,10 +616,16 @@ export class FeaturePanelComponent implements OnDestroy {
                 }
                 if (data.sourceNodeId) node.data["sourceNodeId"] = context.nodeIdPrefix + data.sourceNodeId;
                 const feature = context.feature;
-                if (feature && data.pointGeometryOrdinal !== undefined && data.originalPointCount) {
+                if (feature && data.previewGeometryOrdinal !== undefined) {
+                    node.data["geometryPreview"] = {
+                        mapTileKey: node.data["mapTileKey"], baseFeatureId: stripFeatureInspectionTarget(feature.featureId),
+                        sourceId: feature.featureTile.sourceId, geometryOrdinal: data.previewGeometryOrdinal
+                    };
+                }
+                if (feature && data.previewGeometryOrdinal !== undefined && data.originalPointCount) {
                     node.data["inspectedFeatureId"] = feature.featureId;
                     node.data["pointRange"] = {
-                        count: data.originalPointCount, geometryOrdinal: data.pointGeometryOrdinal,
+                        count: data.originalPointCount, geometryOrdinal: data.previewGeometryOrdinal,
                         baseFeatureId: stripFeatureInspectionTarget(feature.featureId),
                         sourceId: feature.featureTile.sourceId
                     };

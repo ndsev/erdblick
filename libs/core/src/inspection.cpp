@@ -1704,10 +1704,13 @@ void InspectionConverter::convertGeometry(
     auto const previewCount = g->geomType() == GeomType::Points
         ? std::min(g->numPoints(), remainingPointPreview_)
         : g->numPoints();
+    if (geometryOrdinal && g->numPoints() > 0) {
+        geomScope->geometryPreview_ = InspectionNode::GeometryPreview{
+            *geometryOrdinal, previewCount < g->numPoints() ? uint32_t(g->numPoints()) : 0U};
+    }
     if (g->geomType() == GeomType::Points) {
         remainingPointPreview_ -= previewCount;
         if (previewCount < g->numPoints()) {
-            if (geometryOrdinal) geomScope->pointRange_ = std::pair{*geometryOrdinal, uint32_t(g->numPoints())};
             auto count = push("pointCount", RawPath{""}, ValueType::Number);
             count->value_ = JsValue(double(g->numPoints()));
             count->geoJsonPath_.clear();
@@ -2501,9 +2504,10 @@ JsValue InspectionConverter::InspectionNode::toJsValue(std::string_view const& m
         newDict.set("geometryOrdinal", JsValue(shapePoint_->first));
         newDict.set("pointIndex", JsValue(shapePoint_->second));
     }
-    if (pointRange_) {
-        newDict.set("pointGeometryOrdinal", JsValue(pointRange_->first));
-        newDict.set("originalPointCount", JsValue(pointRange_->second));
+    if (geometryPreview_) {
+        newDict.set("previewGeometryOrdinal", JsValue(geometryPreview_->ordinal));
+        if (geometryPreview_->truncatedPointCount)
+            newDict.set("originalPointCount", JsValue(geometryPreview_->truncatedPointCount));
     }
     if (!sourceNodeId_.empty())
         newDict.set("sourceNodeId", JsValue(sourceNodeId_));

@@ -1,3 +1,4 @@
+import type {GeometryVertexPreview} from "../mapview/geometry-display.model";
 import {
     AfterViewInit,
     ChangeDetectionStrategy,
@@ -602,6 +603,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
 
     /** Releases resize listeners, pending frames, and reactive subscriptions. */
     ngOnDestroy() {
+        this.previewGeometry();
         this.savePanelExpansionState();
         this.unfreeze();
         this.destroyed = true;
@@ -1474,7 +1476,18 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     }
 
     /** Activates row-based soft or strong hover highlighting while the pointer is over a row. */
+    private previewedGeometry?: GeometryVertexPreview;
+
+    private previewGeometry(target?: GeometryVertexPreview): void {
+        if (target === this.previewedGeometry) return;
+        if (target || this.mapService.geometryPreview.value === this.previewedGeometry) {
+            this.mapService.geometryPreview.next(target ?? null);
+        }
+        this.previewedGeometry = target;
+    }
+
     onRowHover(rowData: any) {
+        this.previewGeometry(rowData.geometryPreview);
         this.claimMapHover(this.rowHoverOwner(rowData));
         const referenceIds: string[] | undefined = rowData?.referenceHoverIds;
         this.activeSoftHoverGroupId = !referenceIds && typeof rowData?.["softHoverGroupId"] === "string"
@@ -1488,6 +1501,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
 
     /** Clears any hover highlight emitted from row-level annotations. */
     onRowHoverExit(rowData: any) {
+        if (rowData.geometryPreview === this.previewedGeometry) this.previewGeometry();
         const owner = this.rowHoverOwner(rowData);
         this.deferMapHoverTransition(owner, () => {
             this.activeMapHoverOwner = undefined;

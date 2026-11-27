@@ -75,8 +75,13 @@ public:
         /** Only these direct vertex children contribute a coordinate or a decoded reading to its summary. */
         enum class PointField : uint8_t { None, Coordinate, Measurement };
         PointField pointField_ = PointField::None;
-        /** Visible point clouds show a bounded preview; an index input reaches every original vertex. */
-        std::optional<std::pair<uint32_t, uint32_t>> pointRange_;
+        /** A geometry row previews its original vertices on the map. A truncated point cloud
+         * also exposes the full index range so the user can reach vertices outside the tree. */
+        struct GeometryPreview {
+            uint32_t ordinal;
+            uint32_t truncatedPointCount;
+        };
+        std::optional<GeometryPreview> geometryPreview_;
         std::string sourceNodeId_;
 
         /** Source owner for incoming relation rows, independent of the selected target. */

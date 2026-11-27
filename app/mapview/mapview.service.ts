@@ -904,6 +904,34 @@ export class MapViewService implements AppActionContributor {
         );
         actions.registerControl(
             {
+                name: "view.geometryDisplay",
+                description: "Show original vertices and forward digitization arrows on the visible geometries in this view.",
+                selectorSchema: z.strictObject({viewId: viewIdSchema}),
+                valueSchema: z.strictObject({vertices: z.boolean(), digitizationDirection: z.boolean()}),
+                readable: true,
+                writable: true,
+                synchronization: "none",
+                persistence: "url-and-local-storage"
+            },
+            {
+                read: ({viewId}) => {
+                    const index = this.requireViewIndex(viewId);
+                    return {
+                        vertices: this.state.verticesState.getValue(index),
+                        digitizationDirection: this.state.digitizationDirectionState.getValue(index)
+                    };
+                },
+                write: ({viewId}, value) => {
+                    const index = this.requireViewIndex(viewId);
+                    this.stateService.transaction(() => {
+                        this.state.verticesState.next(index, value.vertices);
+                        this.state.digitizationDirectionState.next(index, value.digitizationDirection);
+                    });
+                }
+            }
+        );
+        actions.registerControl(
+            {
                 name: "view.background",
                 description: "Configured background identity and opacity percentage; no URLs or credentials.",
                 selectorSchema: z.strictObject({ viewId: viewIdSchema }),

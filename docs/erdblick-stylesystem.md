@@ -287,8 +287,10 @@ presets:
     name: Lane Topology
     values:
       - {optionId: showCenterLines, value: true}
-      - {optionId: showDigitizationDir, value: true}
+      - {optionId: showLaneTopology, value: true}
 ```
+
+The **Digitization direction** switch in the view header marks the ends of visible lines across styles. Its public control is `view.geometryDisplay`.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the

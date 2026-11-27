@@ -161,6 +161,8 @@ export class MapViewState {
             this.cameraViewDataState,
             this.mode2dState,
             this.backgroundState,
+            this.verticesState,
+            this.digitizationDirectionState,
             this.viewTileBordersState,
             this.viewTileGridModeState,
             this.viewTileGridLevelState,
@@ -313,6 +315,14 @@ export class MapViewState {
             urlParamName: "bg"
         },
         () => this.viewIds
+    );
+
+    readonly verticesState = this.persistence.registerPerViewState<boolean>(
+        {name: "vertices", defaultValue: false, schema: Boolish, urlParamName: "vx"}, () => this.viewIds
+    );
+
+    readonly digitizationDirectionState = this.persistence.registerPerViewState<boolean>(
+        {name: "digitizationDirection", defaultValue: false, schema: Boolish, urlParamName: "dd"}, () => this.viewIds
     );
 
     readonly viewTileBordersState = this.persistence.registerPerViewState<boolean>(

@@ -1,3 +1,4 @@
+import type {GeometryVertexPreview} from "../mapview/geometry-display.model";
 import { Injectable, NgZone } from "@angular/core";
 import { BehaviorSubject } from "rxjs";
 import { z } from "zod";
@@ -55,6 +56,8 @@ interface InspectionExpiryOwner extends RetainedTileExpiryOwner {
 @Injectable({ providedIn: "root" })
 export class InspectionSelectionService implements AppActionContributor {
     readonly selectionTopic = new BehaviorSubject<InspectionPanelModel<FeatureWrapper>[]>([]);
+    /** Only a hovered geometry row owns a preview. Ordinary mouse moves leave this stream alone. */
+    readonly geometryPreview = new BehaviorSubject<GeometryVertexPreview | null>(null);
     readonly hoverIdsTopic = new BehaviorSubject<TileFeatureId[]>([]);
     readonly selectionIdsTopic =
         new BehaviorSubject<InspectionPanelModel<TileFeatureId>[]>([]);

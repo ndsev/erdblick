@@ -682,6 +682,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::register_vector<FeatureStyleOption>("FeatureStyleOptions");
     em::register_vector<FeatureStylePreset>("FeatureStylePresets");
     em::class_<FeatureLayerStyle>("FeatureLayerStyle").constructor<SharedUint8Array&>()
+        .function("geometryDisplaySelectors", &FeatureLayerStyle::geometryDisplaySelectors)
         .function("options", &FeatureLayerStyle::options, em::allow_raw_pointers())
         .function("presets", &FeatureLayerStyle::presets, em::allow_raw_pointers())
         .function("isValid", &FeatureLayerStyle::isValid)

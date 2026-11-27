@@ -46,15 +46,16 @@ describe("ViewLayerController", () => {
         const reconcile = vi.spyOn(ViewLayerController.prototype as any, "scheduleReconcile").mockImplementation(() => {});
         const dispatch = vi.spyOn(ViewLayerController.prototype as any, "schedulePendingTiles").mockImplementation(() => {});
         try {
+            const perView = {subscribe: (_index: number, fn: () => void) => idle.subscribe(fn)};
             const controller = new ViewLayerController(0,
                 {maps$: idle, dataSourceInfoChanged: idle, layerStateChanged: idle, styleOptionsChanged: idle} as any,
-                {viewStateChanged: idle} as any,
+                {viewStateChanged: idle, state: {verticesState: perView, digitizationDirectionState: perView}} as any,
                 {} as any,
                 {styleAddedForId: idle, styleRemovedForId: idle, styleGroups: idle} as any,
                 {pointCloudPolicy: DEFAULT_POINT_CLOUD_POLICY, pointCloudPolicyChanged: idle,
                     capacityChanged: capacity} as any,
                 {searchPresentationsChanged: idle} as any,
-                {selectionIdsTopic: idle, hoverIdsTopic: idle} as any,
+                {selectionIdsTopic: idle, hoverIdsTopic: idle, geometryPreview: idle} as any,
                 {} as any, {register: () => () => {}} as any, {} as any, {} as any, {} as any);
             reconcile.mockClear();
             for (let i = 0; i < 100; ++i) capacity.next();
@@ -269,7 +270,10 @@ describe("ViewLayerController", () => {
                 issues: []
             }))
         };
+        controller.inspection = {geometryPreview: {value: null}};
+        const hidden = {getValue: () => false};
         controller.viewState = {
+            state: {verticesState: hidden, digitizationDirectionState: hidden},
             getEffectiveMapLayerLevel: () => 13,
             visibleTileIdsForLevel: () => [7],
             styleLod: () => 2

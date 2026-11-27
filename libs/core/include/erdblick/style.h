@@ -147,6 +147,9 @@ public:
     /** Return the structured validation report from the last parse. */
     [[nodiscard]] NativeJsValue validationReport() const;
 
+    /** Source-geometry visibility contributed by feature rules for this view's LOD and options. */
+    std::string geometryDisplaySelectors(std::string const& featureTypesJson, std::string const& optionsJson, uint8_t lod) const;
+
     /** Return the rules in source order. */
     [[nodiscard]] const std::vector<FeatureStyleRule>& rules() const;
 
