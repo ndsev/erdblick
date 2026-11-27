@@ -976,6 +976,12 @@ does not slide the pattern across the selected geometry. Effects alter only
 material already emitted for a feature, validity, relation, or group. They do
 not select geometry, evaluate SIMFIL, or traverse relations.
 
+Original vertices have a built-in hover marker. Pointing at a vertex on the map
+or in the inspection tree draws one solid yellow square at its source coordinate.
+Hovering the geometry row draws neutral filled squares for its vertices. Both use
+the final overlay pass, so a style's hover tint, halo and stripes apply only to
+other hovered objects. A selected vertex still uses the panel's selection style.
+
 Existing `mode: hover|selection` rules remain the semantic materializer for
 data absent from active subsets—for example an attribute-panel validity or a
 recursive topology request. That exact-root `/filter` result is already an

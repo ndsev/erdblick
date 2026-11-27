@@ -29,6 +29,12 @@ export interface TileFeatureId {
     mapTileKey: string;
 }
 
+/** The picked row or inspection snapshot can supply the original vertex without a backend request.
+ * Only mapTileKey and featureId belong to a persisted selection. */
+export interface HoveredFeature extends TileFeatureId {
+    vertexPosition?: [number, number, number];
+}
+
 /** One ordered SIMFIL field shown in the map feature-hover popover. */
 export interface HoverLabelFieldConfig {
     expression: string;

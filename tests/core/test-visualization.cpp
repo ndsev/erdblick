@@ -1024,6 +1024,8 @@ TEST_CASE("Shape-point inspection and focus use the current provider's feature a
     const auto feature = current->find("Way.1");
     REQUIRE(oldFeature);
     REQUIRE(feature);
+    CHECK(*InspectionConverter::geometryVertexPositions(feature, 0) == nlohmann::json::array({42, 11, 0, 42, 11, 35}));
+    CHECK((*InspectionConverter::geometryVertexPositions(feature, 1)).empty());
     CHECK((*InspectionConverter::shapePointPosition(oldFeature, 0, 1, "survey")).at("z") == 10);
     CHECK((*InspectionConverter::shapePointPosition(feature, 0, 1, "survey")).at("z") == 35);
     auto selected = InspectionConverter().convertAtShapePoint(feature, 0, 1, "survey");

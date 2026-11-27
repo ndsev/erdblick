@@ -1782,31 +1782,23 @@ describe("GpuScene contribution lifecycle", () => {
     expect(scene.interactionPicks(identities, [target])).toEqual([]);
   });
 
-  it("collects a hovered geometry once and keeps coincident sibling geometry picks separate", () => {
+  it("returns the original vertex position on a pick and retires it with the contribution", () => {
     const {scene} = createScene();
     const mapTileKey = "Features:Map:Layer:1:0";
-    const geometry = {mapTileKey, baseFeatureId: "Lane.2", sourceId: "survey", geometryOrdinal: 1};
-    const identities = new Set(["tile"]);
-    const reservation = scene.prepareRender("origin", [11, 48, 0], [{identity: "tile", mapTileKey, styleOrder: 0, lod: 7}]);
-    const packet = pointPacket(reservation, {featureId: geometry.baseFeatureId, label: "detail", separateLabelPick: true});
-    const contribution = reservation.contributions[0];
-    const rows = contribution.findPickReferences;
-    const find = vi.fn((id: string, preview?: typeof geometry) => preview?.geometryOrdinal === 1 ? rows(id) : []);
-    const resolve = vi.fn(contribution.resolvePick);
-    contribution.findPickReferences = find;
-    contribution.resolvePick = resolve;
+    const vertexId = "Lane.2:shapepoint#1.2@survey";
+    const position: [number, number, number] = [11, 48, 75];
+    const reservation = scene.prepareRender("origin", [11, 48, 0], [
+      {identity: "tile", mapTileKey, styleOrder: 0, lod: 7}
+    ]);
+    const packet = pointPacket(reservation, {featureId: vertexId});
+    reservation.contributions[0].resolvePick = () => ({vertexId, position});
     scene.applyPacket(packet, reservation);
     scene.finishRender(reservation);
     scene.publishPresentation();
-
-    for (let i = 0; i < 2; i++) {
-      expect(scene.interactionPicks(identities, [], geometry).map(p => p.globalPickIndex)).toEqual([0, 1]);
-    }
-    expect(find).toHaveBeenCalledTimes(1);
-    expect(resolve).not.toHaveBeenCalled();
-    expect(scene.interactionPicks(identities, [], {...geometry, geometryOrdinal: 0})).toEqual([]);
-    expect(scene.interactionPicks(identities, [], {...geometry, mapTileKey: "another partition"})).toEqual([]);
-    expect(find).toHaveBeenCalledTimes(2);
+    expect(scene.resolvePick(0)).toEqual([{mapTileKey, featureId: vertexId, vertexPosition: position}]);
+    scene.removeContribution("tile");
+    scene.publishPresentation();
+    expect(scene.resolvePick(0)).toEqual([]);
   });
 
   it("excludes a retiring same-identity pick from interaction presence", () => {

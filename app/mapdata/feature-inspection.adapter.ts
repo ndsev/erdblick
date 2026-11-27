@@ -8,7 +8,7 @@ import type {
     TileFeatureLayer,
     TileLayerParser
 } from "../../build/libs/core/erdblick-core";
-import type { TileFeatureId } from "../inspection/inspection.model";
+import type { HoveredFeature, TileFeatureId } from "../inspection/inspection.model";
 import { coreLib, uint8ArrayToWasm } from "../integrations/wasm.adapter";
 import { stripFeatureInspectionTarget, type FeatureInspectionTarget } from "../inspection/feature-identity.model";
 import {
@@ -268,6 +268,17 @@ export class FeatureWrapper implements TileFeatureId {
             featureId: this.featureId
         };
     }
+}
+
+/** A primary original vertex owns the hover square. Reordering any other hits
+ * leaves the displayed material alone, including ordinary overlapping features. */
+export function hoverTargetsEqual(previous: HoveredFeature[], next: HoveredFeature[]): boolean {
+    if (!featureSetsEqual(previous, next)) return false;
+    const a = previous[0], b = next[0];
+    const from = a?.vertexPosition, to = b?.vertexPosition;
+    if (!from || !to) return from === to;
+    return a.mapTileKey === b.mapTileKey && a.featureId === b.featureId &&
+        from.every((value, axis) => value === to[axis]);
 }
 
 /** Compare unique feature-key lists without regard to order; callers supply set-like lists. */

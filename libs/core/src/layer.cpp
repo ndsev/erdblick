@@ -1193,6 +1193,8 @@ NativeJsValue TileSubsetLayer::resolvePick(
             result.set("scope", JsValue("shapepoint"));
             result.set("geometryOrdinal", JsValue(entry->geometryOrdinal()));
             result.set("pointIndex", JsValue(entry->pointIndex()));
+            auto const position = entry->position();
+            result.set("vertexPosition", JsValue::List({JsValue(position.x), JsValue(position.y), JsValue(position.z)}));
             result.set("sourceId", JsValue(source->sourceId_));
         }
         break;
@@ -1420,19 +1422,6 @@ NativeJsValue TileSubsetLayer::findShapePointPickReferences(
     uint32_t pointIndex,
     std::string const& sourceId) const
 {
-    return findVertexRows(featureId, geometryOrdinal, pointIndex, sourceId);
-}
-
-NativeJsValue TileSubsetLayer::findGeometryVertexPickReferences(
-    std::string const& featureId, uint32_t geometryOrdinal, std::string const& sourceId) const
-{
-    return findVertexRows(featureId, geometryOrdinal, std::nullopt, sourceId);
-}
-
-NativeJsValue TileSubsetLayer::findVertexRows(
-    std::string const& featureId, uint32_t geometryOrdinal,
-    std::optional<uint32_t> pointIndex, std::string const& sourceId) const
-{
     auto result = JsValue::List();
     auto const* source = model_->localSourceDependency();
     if (!source || source->sourceId_ != sourceId) {
@@ -1447,7 +1436,7 @@ NativeJsValue TileSubsetLayer::findVertexRows(
         uint32_t row = 0U;
         channel->forEachShapePointEntry([&](auto const& entry) {
             auto const currentRow = row++;
-            if (entry->geometryOrdinal() != geometryOrdinal || (pointIndex && entry->pointIndex() != *pointIndex)) {
+            if (entry->geometryOrdinal() != geometryOrdinal || entry->pointIndex() != pointIndex) {
                 return true;
             }
             auto const id = entry->featureId();

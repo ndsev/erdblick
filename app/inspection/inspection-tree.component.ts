@@ -1,4 +1,3 @@
-import type {GeometryVertexPreview} from "../mapview/geometry-display.model";
 import {
     AfterViewInit,
     ChangeDetectionStrategy,
@@ -1475,17 +1474,24 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         this.onValueClick(event, rowData);
     }
 
-    /** Activates row-based soft or strong hover highlighting while the pointer is over a row. */
-    private previewedGeometry?: GeometryVertexPreview;
+    private previewedGeometry?: () => Float64Array;
+    private previewPositions?: Float64Array;
 
-    private previewGeometry(target?: GeometryVertexPreview): void {
-        if (target === this.previewedGeometry) return;
-        if (target || this.mapService.geometryPreview.value === this.previewedGeometry) {
-            this.mapService.geometryPreview.next(target ?? null);
+    /** Publish the hovered row's snapshot once for all views. An older panel's leave
+     * event may clear only the buffer that panel supplied. */
+    private previewGeometry(readPositions?: () => Float64Array): void {
+        if (readPositions === this.previewedGeometry) return;
+        if (readPositions) {
+            this.previewPositions = readPositions();
+            this.mapService.geometryPreview.next(this.previewPositions);
+        } else if (this.mapService.geometryPreview.value === this.previewPositions) {
+            this.mapService.geometryPreview.next(null);
         }
-        this.previewedGeometry = target;
+        this.previewedGeometry = readPositions;
+        if (!readPositions) this.previewPositions = undefined;
     }
 
+    /** Activate the row's reference, exact vertex, or whole-geometry preview. */
     onRowHover(rowData: any) {
         this.previewGeometry(rowData.geometryPreview);
         this.claimMapHover(this.rowHoverOwner(rowData));
@@ -1551,7 +1557,10 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
             this.mapService.setHoveredFeatures([]);
             return;
         }
-        this.mapService.setHoveredFeatures(ids.map(featureId => ({mapTileKey, featureId})), true);
+        this.mapService.setHoveredFeatures(ids.map(featureId => ({
+            mapTileKey, featureId,
+            ...(!rowData.referenceHoverIds && rowData.vertexPosition && {vertexPosition: rowData.vertexPosition})
+        })), true);
     }
 
     /** Highlights a referenced feature locally when present and permits the authored remote fallback otherwise. */

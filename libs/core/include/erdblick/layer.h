@@ -272,10 +272,6 @@ struct TileSubsetLayer
         uint32_t pointIndex,
         std::string const& sourceId) const;
 
-    /** All original vertex rows of one geometry, qualified by the source provider. */
-    NativeJsValue findGeometryVertexPickReferences(
-        std::string const& featureId, uint32_t geometryOrdinal, std::string const& sourceId) const;
-
     /** Return a compact JSON representation for diagnostics and tests. */
     std::string toJson() const;
 
@@ -291,10 +287,6 @@ struct TileSubsetLayer
 
     /** Shared pointer retained for render jobs and picking lifetime. */
     mapget::TileSubsetLayer::Ptr model_;
-
-private:
-    NativeJsValue findVertexRows(std::string const& featureId, uint32_t geometryOrdinal,
-                                std::optional<uint32_t> pointIndex, std::string const& sourceId) const;
 };
 
 } // namespace erdblick

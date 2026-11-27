@@ -1198,6 +1198,22 @@ BubblePropagation buildPropagatedValueBubbles(InspectionNode& node, std::string_
 
 }
 
+JsValue InspectionConverter::geometryVertexPositions(model_ptr<Feature> const& feature, uint32_t ordinal)
+{
+    std::vector<double> positions;
+    if (feature) {
+        auto const points = feature->shapePoints(ordinal);
+        if (auto geometry = points.geometry(); geometry && points.size()) {
+            positions.reserve(size_t{points.size()} * 3);
+            geometry->forEachPoint([&](auto const& point) {
+                positions.insert(positions.end(), {point.x, point.y, point.z});
+                return true;
+            });
+        }
+    }
+    return JsValue::Float64Array(positions);
+}
+
 JsValue InspectionConverter::shapePointPosition(model_ptr<Feature> const& feature, uint32_t geometry,
                                                uint32_t index, std::string const& sourceId)
 {

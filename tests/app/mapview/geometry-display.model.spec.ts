@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {geometryDisplayPlan, geometryPreviewPlan} from "../../../app/mapview/geometry-display.model";
+import {geometryDisplayPlan} from "../../../app/mapview/geometry-display.model";
 
 describe("original geometry display", () => {
     const casing = {type: "Road", mask: 2, name: "centerline", filter: "open"};
@@ -14,12 +14,5 @@ describe("original geometry display", () => {
         expect(named.entryFilter).toBeUndefined();
         expect(squares.find(channel => channel.geometryTypes === 2 && !channel.geometryName)!.entryFilter)
             .toContain('not any($geometry.geometryName == "centerline")');
-    });
-
-    it("limits a geometry preview to the requested host and geometry", () => {
-        const target = {mapTileKey: "tile", baseFeatureId: 'Road.a"b', sourceId: "survey", geometryOrdinal: 0};
-        expect(geometryPreviewPlan(target).channels[0]).toMatchObject({
-            entryFilter: "$geometryOrdinal == 0", featureFilter: 'id == "Road.a\\"b"', entryFields: []
-        });
     });
 });

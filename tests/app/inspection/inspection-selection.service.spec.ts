@@ -323,6 +323,20 @@ describe("InspectionSelectionService multi-inspection", () => {
         expect(service.remoteHoverHighlightAllowed).toBe(false);
     });
 
+    it("updates the square when a vertex becomes the first hit or its source position changes", () => {
+        const road = feature("Road.7", "Map/Layer/42");
+        const vertex = {...feature("Road.7:shapepoint#0.2@source", road.mapTileKey),
+            vertexPosition: [11, 48, 15] as [number, number, number]};
+        const {service} = createHarness(2);
+        const publish = vi.spyOn(service.hoverIdsTopic, "next");
+        service.setHoveredFeatures([road, vertex]);
+        service.setHoveredFeatures([vertex, road]);
+        service.setHoveredFeatures([{...vertex, vertexPosition: [11, 48, 15]}, road]);
+        service.setHoveredFeatures([{...vertex, vertexPosition: [11, 48, 17]}, road]);
+        expect(publish).toHaveBeenCalledTimes(3);
+        expect(service.hoverIdsTopic.value[0].vertexPosition).toEqual([11, 48, 17]);
+    });
+
     it("does not republish an unchanged hover set", () => {
         const first = feature("Road.7", "Map/Layer/42");
         const second = feature("Road.8", "Map/Layer/42");

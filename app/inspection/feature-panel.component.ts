@@ -515,6 +515,7 @@ export class FeaturePanelComponent implements OnDestroy {
             feature?: FeatureWrapper;
             softHoverGroupId?: string;
             strongHoverGroupId?: string;
+            vertexPosition?: [number, number, number];
             nodePath: string;
             nodeIdPrefix: string;
         }
@@ -617,10 +618,11 @@ export class FeaturePanelComponent implements OnDestroy {
                 if (data.sourceNodeId) node.data["sourceNodeId"] = context.nodeIdPrefix + data.sourceNodeId;
                 const feature = context.feature;
                 if (feature && data.previewGeometryOrdinal !== undefined) {
-                    node.data["geometryPreview"] = {
-                        mapTileKey: node.data["mapTileKey"], baseFeatureId: stripFeatureInspectionTarget(feature.featureId),
-                        sourceId: feature.featureTile.sourceId, geometryOrdinal: data.previewGeometryOrdinal
-                    };
+                    const ordinal = data.previewGeometryOrdinal;
+                    // Read every original coordinate on demand, including those omitted from
+                    // a large point collection's tree. The buffer outlives the borrowed feature.
+                    node.data["geometryPreview"] = () =>
+                        feature.peek(native => native.geometryVertexPositions(ordinal)) ?? new Float64Array();
                 }
                 if (feature && data.previewGeometryOrdinal !== undefined && data.originalPointCount) {
                     node.data["inspectedFeatureId"] = feature.featureId;
@@ -674,6 +676,11 @@ export class FeaturePanelComponent implements OnDestroy {
                         nextStrongHoverGroupId = undefined;
                     }
                 }
+                // Coordinate and measurement children inherit the exact vertex they describe.
+                // A nested attribute or source reference starts its own hover group.
+                const vertexPosition = node.data["pointTarget"] ? data.value
+                    : hoverId ? undefined : context.vertexPosition;
+                if (vertexPosition) node.data["vertexPosition"] = vertexPosition;
                 if (nextSoftHoverGroupId) {
                     node.data["softHoverGroupId"] = nextSoftHoverGroupId;
                 }
@@ -686,6 +693,7 @@ export class FeaturePanelComponent implements OnDestroy {
                     {
                         mapTileKey: node.data["mapTileKey"],
                         feature: context.feature,
+                        vertexPosition,
                         mapId: typeof node.data["mapId"] === "string" ? node.data["mapId"] : context.mapId,
                         softHoverGroupId: nextSoftHoverGroupId,
                         strongHoverGroupId: nextStrongHoverGroupId,

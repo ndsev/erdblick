@@ -55,7 +55,7 @@ describe("ViewLayerController", () => {
                 {pointCloudPolicy: DEFAULT_POINT_CLOUD_POLICY, pointCloudPolicyChanged: idle,
                     capacityChanged: capacity} as any,
                 {searchPresentationsChanged: idle} as any,
-                {selectionIdsTopic: idle, hoverIdsTopic: idle, geometryPreview: idle} as any,
+                {selectionIdsTopic: idle, hoverIdsTopic: idle} as any,
                 {} as any, {register: () => () => {}} as any, {} as any, {} as any, {} as any);
             reconcile.mockClear();
             for (let i = 0; i < 100; ++i) capacity.next();
@@ -79,7 +79,6 @@ describe("ViewLayerController", () => {
         const style = {id: "DrivePaths", source: "style", sourceRef: {}};
         controller.viewIndex = 0;
         controller.inspection = {
-            geometryPreview: {value: null},
             selectionIdsTopic: {getValue: () => [{id: 1, features}]},
             hoverIdsTopic: {getValue: () => []}
         };
@@ -273,7 +272,6 @@ describe("ViewLayerController", () => {
                 issues: []
             }))
         };
-        controller.inspection = {geometryPreview: {value: null}};
         const hidden = {getValue: () => false};
         controller.viewState = {
             state: {verticesState: hidden, digitizationDirectionState: hidden},
@@ -619,7 +617,6 @@ describe("ViewLayerController", () => {
             mapgetLayer: {mapId: "Map", layerId: "Road"}
         };
         controller.inspection = {
-            geometryPreview: {value: null},
             selectionIdsTopic: {getValue: () => [{features: [{
                 mapTileKey: "tile-7",
                 featureId: "Road.1:relation#2"

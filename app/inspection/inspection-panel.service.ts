@@ -104,7 +104,11 @@ export class InspectionPanelService implements AppActionContributor {
             ? (newSelection as SelectedSourceData)
             : undefined;
         const isSourceDataSelection = sourceDataSelection !== undefined;
-        let featureSelection = Array.isArray(newSelection) ? (newSelection as TileFeatureId[]) : [];
+        // Picks can carry transient vertex coordinates. Persist only the identity so a
+        // restored selection can resolve the position in the current source revision.
+        let featureSelection = Array.isArray(newSelection)
+            ? (newSelection as TileFeatureId[]).map(({mapTileKey, featureId}) => ({mapTileKey, featureId}))
+            : [];
         const duplicateFeaturePanelId =
             !isSourceDataSelection && featureSelection.length
                 ? this.findPanelIdContainingFeatureSelection(allPanels, featureSelection)

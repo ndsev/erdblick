@@ -1,4 +1,4 @@
-import {geometryDisplayPlan, geometryPreviewPlan, type GeometryDisplaySelector} from "./geometry-display.model";
+import {geometryDisplayPlan, type GeometryDisplaySelector} from "./geometry-display.model";
 import {createGeometryDisplayStyle} from "./geometry-display.presentation";
 import {GPU_BUFFER_EXHAUSTED_NOTICE} from "./gpu-buffer-notice.model";
 import { NgZone } from "@angular/core";
@@ -24,7 +24,7 @@ import { StyledMapgetLayer } from "../mapdata/styled-mapget-layer.presentation";
 import { type StyleFilterPlan, type StyledMapgetLayerEvent } from "../mapdata/styled-mapget-layer.model";
 import type { SearchService } from "../search/search.service";
 import { MAX_STYLE_LOD } from "../mapstyle/style-lod.model";
-import { formatFeatureInspectionTarget, parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
+import { parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
 import { sipHash64Hex } from "../utils/hash.util";
 import type {
     StyleValidationReportService
@@ -197,7 +197,6 @@ export class ViewLayerController {
             ),
             this.viewState.state.verticesState.subscribe(viewIndex, () => this.scheduleReconcile()),
             this.viewState.state.digitizationDirectionState.subscribe(viewIndex, () => this.scheduleReconcile()),
-            this.inspection.geometryPreview.subscribe(() => this.scheduleReconcile()),
             this.renderService.pointCloudPolicyChanged.subscribe(() => this.scheduleReconcile()),
             this.renderService.capacityChanged.subscribe(() =>
                 this.schedulePendingTiles()
@@ -574,20 +573,6 @@ export class ViewLayerController {
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
         const vertices = this.viewState.state.verticesState.getValue(this.viewIndex);
-        const preview = this.inspection.geometryPreview.value;
-        const previewAddress = preview ? parseMapPartitionKey(coreLib, preview.mapTileKey) : null;
-        const addDisplay = (mapgetLayer: MapgetLayer, plan: StyleFilterPlan, signature: string,
-                            coverage: readonly PartitionId[], purpose: "/preview" | "/view") => {
-            if (!plan.channels.length) return;
-            const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
-            const key = this.regularKey(mapgetLayer, style, signature) + purpose;
-            desired.set(key, {
-                mapgetLayer, style, styleOrder: orderedStyles.length + 1, partitions: coverage, priorityPartitions: coverage,
-                options: {}, plannedLod: MAX_STYLE_LOD, plan, planSignature: signature,
-                replacementSlot: this.regularReplacementSlot(mapgetLayer, style) + purpose
-            });
-        };
-        let previewCovered = false;
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {
             if (!this.mapInfo.maps.getMapLayerVisibility(
                 this.viewIndex,
@@ -686,18 +671,14 @@ export class ViewLayerController {
                     cached = {groups: selectorGroups, plan, signature: this.filterPlanSignature(plan)};
                     this.geometryPlans.set(mapgetLayer, cached);
                 }
-                addDisplay(mapgetLayer, cached.plan, cached.signature, partitions, "/view");
-                if (preview && previewAddress && previewAddress[0] === mapgetLayer.mapId &&
-                    previewAddress[1] === mapgetLayer.layerId && this.geometryDisplayStyle) {
-                    const owner = this.styledLayers.get(this.regularKey(mapgetLayer, this.geometryDisplayStyle, cached.signature) + "/view");
-                    const key = owner?.visualizationKeyByPartition.get(partitionKey(previewAddress[2]));
-                    // All original vertices of an eligible geometry arrive together. Finding
-                    // its first square means the tree can reuse the resident geometry as-is.
-                    if (owner && key) previewCovered = owner.visualizations.get(key)?.hasLocalInteractionTarget({
-                        mapTileKey: preview.mapTileKey, featureId: formatFeatureInspectionTarget({
-                            ...preview, scope: "shapepoint", pointIndex: 0
-                        })
-                    }) ?? false;
+                if (cached.plan.channels.length) {
+                    const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
+                    desired.set(this.regularKey(mapgetLayer, style, cached.signature) + "/view", {
+                        mapgetLayer, style, styleOrder: orderedStyles.length + 1,
+                        partitions, priorityPartitions: partitions, options: {},
+                        plannedLod: MAX_STYLE_LOD, plan: cached.plan, planSignature: cached.signature,
+                        replacementSlot: this.regularReplacementSlot(mapgetLayer, style) + "/view"
+                    });
                 }
             }
             hoverDetailCoverage.push({
@@ -705,13 +686,6 @@ export class ViewLayerController {
                 partitions,
                 priorityPartitions: partitions
             });
-        }
-        if (preview && previewAddress && !previewCovered) {
-            const layer = this.mapInfo.mapgetLayer(previewAddress[0], previewAddress[1]);
-            if (layer?.sourceId === preview.sourceId) {
-                const plan = geometryPreviewPlan(preview);
-                addDisplay(layer, plan, this.filterPlanSignature(plan), [previewAddress[2]], "/preview");
-            }
         }
         this.hoverDetails.reconcileView(this.viewIndex, hoverDetailCoverage);
 
@@ -1080,6 +1054,7 @@ export class ViewLayerController {
      * Whole-feature relation rules remain additive.
      */
     private reconcileHighlightLayers(orderedStyles: readonly ErdblickStyle[]): void {
+        const hovered = this.inspection.hoverIdsTopic.getValue();
         const selectedTargets = this.inspection.selectionIdsTopic.getValue()
             .flatMap(panel => panel.features);
         const groups: Array<{
@@ -1101,10 +1076,9 @@ export class ViewLayerController {
                 {
                     kind: "hover",
                     id: "current",
-                    // Selection dominates hover only for the exact same semantic
-                    // target. Nested attribute/validity rows remain hoverable so
-                    // their authored inspection visualizations can still run.
-                    features: this.inspection.hoverIdsTopic.getValue().filter(
+                    // The primary original vertex already has a crisp square. A tint on the
+                    // same glyph or a feature behind it would add a second hover indication.
+                    features: hovered[0]?.vertexPosition ? [] : hovered.filter(
                         hovered => !selectedTargets.some(selected =>
                             tileFeatureInteractionTargetsEqual(
                                 hovered,
@@ -1156,7 +1130,6 @@ export class ViewLayerController {
             }
 
             for (const { mapgetLayer, features } of byLayer.values()) {
-                let hasAuthoredEffect = false;
                 for (let styleIndex = 0;
                     styleIndex < orderedStyles.length;
                     ++styleIndex) {
@@ -1234,7 +1207,6 @@ export class ViewLayerController {
                         }
                     }
                     if (effect) {
-                        hasAuthoredEffect = true;
                         const overlayId = [
                             group.kind,
                             group.id,
@@ -1330,33 +1302,6 @@ export class ViewLayerController {
                         });
                     }
                 }
-                if (group.kind === "hover" && !hasAuthoredEffect && this.geometryDisplayStyle) {
-                    const vertices = features.filter(feature => parseFeatureInspectionTarget(feature.featureId).scope === "shapepoint");
-                    if (vertices.length) {
-                        const effect = this.interactionEffect(this.geometryDisplayStyle, group.mode, {}, "");
-                        if (effect) {
-                            const overlays = localOverlaysByLayer.get(mapgetLayer.key) ?? new Map();
-                            overlays.set("view-vertex-hover", {id: "view-vertex-hover", targets: vertices,
-                                geometryDisplayOnly: true, effect, order: INTERACTION_STYLE_ORDER_BASE});
-                            localOverlaysByLayer.set(mapgetLayer.key, overlays);
-                        }
-                    }
-                }
-            }
-        }
-
-        const preview = this.inspection.geometryPreview.value;
-        if (preview && this.geometryDisplayStyle) {
-            const target = {mapTileKey: preview.mapTileKey, featureId: preview.baseFeatureId};
-            const layer = this.resolveInteractionTargetLayer(target)?.mapgetLayer;
-            const effect = this.interactionEffect(this.geometryDisplayStyle, coreLib.HighlightMode.HOVER_HIGHLIGHT, {}, "");
-            if (layer && effect) {
-                const overlays = localOverlaysByLayer.get(layer.key) ?? new Map();
-                overlays.set("geometry-vertex-hover", {
-                    id: "geometry-vertex-hover", targets: [target], vertexGeometry: preview,
-                    geometryDisplayOnly: true, effect, order: INTERACTION_STYLE_ORDER_BASE
-                });
-                localOverlaysByLayer.set(layer.key, overlays);
             }
         }
 
@@ -1555,10 +1500,6 @@ export class ViewLayerController {
             visualization.owner.mapgetLayer.key
         ) ?? [];
         const applicable = overlays.flatMap(overlay => {
-            if (overlay.geometryDisplayOnly && visualization.owner.style !== this.geometryDisplayStyle) return [];
-            if (overlay.vertexGeometry) {
-                return overlay.vertexGeometry.mapTileKey === visualization.state.mapTileKey ? [overlay] : [];
-            }
             const targets = overlay.targets.filter(target => visualization.hasLocalInteractionTarget(target));
             return targets.length ? [{ ...overlay, targets }] : [];
         });
@@ -1692,12 +1633,6 @@ export class ViewLayerController {
                 (changedPartitionKey === undefined ||
                     partitionKey(parsed.partition) === changedPartitionKey);
         };
-        if (this.geometryDisplayStyle && layer.style === this.geometryDisplayStyle &&
-            layer.filterPlan.channels.some(channel => channel.channelId.startsWith("view-geometry-"))) {
-            const preview = this.inspection.geometryPreview.value;
-            if (preview && matchesChangedPresentation({mapTileKey: preview.mapTileKey, featureId: preview.baseFeatureId}))
-                this.scheduleReconcile();
-        }
         const relevantTargetExists =
             this.inspection.selectionIdsTopic.getValue().some(panel =>
                 panel.features.some(matchesChangedPresentation)) ||

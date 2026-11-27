@@ -129,10 +129,11 @@ export interface TileSubsetGltfPickProxyBuffers {
     featureAddresses: Uint32Array;
 }
 
-/** Pick identity retained only for the temporary GLTF bridge. */
+/** Semantic result of decoding a native subset row, including a shape point’s original position. */
 export interface TileSubsetPickResult {
     scope?: string;
     featureId?: string;
+    vertexPosition?: [number, number, number];
     geometryOrdinal?: number;
     pointIndex?: number;
     sourceId?: string;
@@ -148,7 +149,8 @@ export interface TileSubsetPickResult {
     memberFeatureReferences?: NamedFeatureReference[];
 }
 
-/** Entry-sized point-cloud interaction identity; no point coordinates are copied. */
+/** One identity per emitted source row. A point cloud keeps its entry identity,
+ * while an ordinary shape-point row in a mixed tile also carries its original XYZ. */
 export interface PointCloudPickResult extends TileSubsetPickResult {
     channelOrdinal: number;
     entryOrdinal: number;

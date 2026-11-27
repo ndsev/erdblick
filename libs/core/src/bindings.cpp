@@ -748,6 +748,10 @@ EMSCRIPTEN_BINDINGS(erdblick)
                     auto geometry = self->shapePoints(ordinal).geometry();
                     return geometry ? std::string(geometry->name().value_or("")) : std::string{};
                 }))
+        .function("geometryVertexPositions", std::function<em::val(FeaturePtr&, uint32_t)>(
+            [](FeaturePtr& self, uint32_t ordinal) {
+                return *InspectionConverter::geometryVertexPositions(self, ordinal);
+            }))
         .function(
             "shapePointPosition",
             std::function<em::val(FeaturePtr&, uint32_t, uint32_t, std::string const&)>(
@@ -817,7 +821,6 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("valueSummaries", &TileSubsetLayer::valueSummaries)
         .function("resolvePick", &TileSubsetLayer::resolvePick)
         .function("findPickReferences", &TileSubsetLayer::findPickReferences)
-        .function("findGeometryVertexPickReferences", &TileSubsetLayer::findGeometryVertexPickReferences)
         .function("findShapePointPickReferences", &TileSubsetLayer::findShapePointPickReferences)
         .function("toJson", &TileSubsetLayer::toJson)
         .function("copyDiagnostics", &TileSubsetLayer::copyDiagnostics);

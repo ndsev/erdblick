@@ -1,4 +1,3 @@
-import type {GeometryVertexPreview} from "../mapview/geometry-display.model";
 import { Injectable, NgZone } from "@angular/core";
 import { BehaviorSubject } from "rxjs";
 import { z } from "zod";
@@ -14,7 +13,7 @@ import {
 import { AppActionContributor, AppActionRegistration } from "../action/action-contributor.model";
 import { Cartesian3 } from "../integrations/geo.adapter";
 import { coreLib } from "../integrations/wasm.adapter";
-import { featureSetsEqual, FeatureWrapper } from "../mapdata/feature-inspection.adapter";
+import { featureSetsEqual, FeatureWrapper, hoverTargetsEqual } from "../mapdata/feature-inspection.adapter";
 import { MapTileStreamService, RetainedTileExpiryOwner } from "../mapdata/map-tile-stream.service";
 import { parsePartition, partitionKeySuffix } from "../mapdata/partition.model";
 import { TileDeliveryError } from "../mapdata/tile-diagnostics.model";
@@ -29,7 +28,7 @@ import { deepEquals } from "../appstate/appstate.model";
 import { AppStateService } from "../appstate/appstate.service";
 import { featureIdentitySchema } from "./feature-identity.model";
 import { InspectionPanelService } from "./inspection-panel.service";
-import { InspectionPanelModel, SelectedSourceData, TileFeatureId } from "./inspection.model";
+import { InspectionPanelModel, SelectedSourceData, TileFeatureId, type HoveredFeature } from "./inspection.model";
 
 interface Wgs84Point {
     x: number;
@@ -58,8 +57,8 @@ interface InspectionExpiryOwner extends RetainedTileExpiryOwner {
 export class InspectionSelectionService implements AppActionContributor {
     readonly selectionTopic = new BehaviorSubject<InspectionPanelModel<FeatureWrapper>[]>([]);
     /** Only a hovered geometry row owns a preview. Ordinary mouse moves leave this stream alone. */
-    readonly geometryPreview = new BehaviorSubject<GeometryVertexPreview | null>(null);
-    readonly hoverIdsTopic = new BehaviorSubject<TileFeatureId[]>([]);
+    readonly geometryPreview = new BehaviorSubject<Float64Array | null>(null);
+    readonly hoverIdsTopic = new BehaviorSubject<HoveredFeature[]>([]);
     readonly selectionIdsTopic =
         new BehaviorSubject<InspectionPanelModel<TileFeatureId>[]>([]);
 
@@ -399,8 +398,8 @@ export class InspectionSelectionService implements AppActionContributor {
     }
 
     /** Publishes hover ids without loading feature data; inspection hovers may opt into remote styles. */
-    setHoveredFeatures(tileFeatureIds: (TileFeatureId | null)[], allowRemoteHighlight = false): void {
-        const requestedTargets = tileFeatureIds.filter((id): id is TileFeatureId => !!id);
+    setHoveredFeatures(tileFeatureIds: (HoveredFeature | null)[], allowRemoteHighlight = false): void {
+        const requestedTargets = tileFeatureIds.filter((id): id is HoveredFeature => !!id);
         const selectedTargets = this.inspectionState.state.selectionState
             .getValue()
             .flatMap((panel) => panel.features);
@@ -409,7 +408,7 @@ export class InspectionSelectionService implements AppActionContributor {
         );
         const remoteHighlightAllowed = hoverTargets.length > 0 && allowRemoteHighlight;
         if (
-            featureSetsEqual(this.hoverIdsTopic.getValue(), hoverTargets) &&
+            hoverTargetsEqual(this.hoverIdsTopic.getValue(), hoverTargets) &&
             this.remoteHoverHighlightAllowed === remoteHighlightAllowed
         ) {
             return;

@@ -1,6 +1,10 @@
 import type {FilterChannelDefinition} from "../mapdata/filter-subscription.model";
 import type {StyleFilterPlan} from "../mapdata/styled-mapget-layer.model";
 
+/** The resting outline and the filled hover marker occupy the same CSS pixels. */
+export const VERTEX_HANDLE_WIDTH = 7;
+export const VERTEX_HANDLE_COLOR: [number, number, number] = [229, 238, 245];
+
 /** Bit positions follow mapget's GeomType. AABB and GLB references have no source vertex sequence. */
 const POINT = 1, LINE = 2, POLYGON = 4, MESH = 8;
 const VERTEX_GEOMETRIES = [POINT, LINE, POLYGON, MESH];
@@ -11,13 +15,6 @@ export interface GeometryDisplaySelector {
     mask: number;
     name: string;
     filter: string;
-}
-
-export interface GeometryVertexPreview {
-    mapTileKey: string;
-    baseFeatureId: string;
-    sourceId: string;
-    geometryOrdinal: number;
 }
 
 interface GeometryBucket {
@@ -75,20 +72,4 @@ export function geometryDisplayPlan(
         });
     }
     return {valid: true, channels, issues: []};
-}
-
-/** Within the inspected source partition, the host filter reads the raw feature.
- * The entry filter then selects its original geometry before any points are sent. */
-export function geometryPreviewPlan(target: GeometryVertexPreview): StyleFilterPlan {
-    return {valid: true, issues: [], channels: [{
-        channelId: "geometry-preview:0",
-        scope: "shapepoint",
-        rewrite: false,
-        featureTypes: [],
-        geometryTypes: POINT | LINE | POLYGON | MESH,
-        featureFields: [],
-        entryFields: [],
-        featureFilter: `id == ${JSON.stringify(target.baseFeatureId)}`,
-        entryFilter: `$geometryOrdinal == ${target.geometryOrdinal}`
-    }]};
 }

@@ -316,8 +316,7 @@ export class GpuSceneMaskController {
                 }
                 for (const pick of this.scene.interactionPicks(
                     owner.contributions,
-                    overlay.targets,
-                    overlay.vertexGeometry
+                    overlay.targets
                 )) {
                     group.targetEntries.set(
                         pick.globalPickIndex,

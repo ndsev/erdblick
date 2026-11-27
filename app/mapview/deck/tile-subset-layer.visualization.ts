@@ -1,4 +1,3 @@
-import type { GeometryVertexPreview } from "../geometry-display.model";
 import type { Device } from "@luma.gl/core";
 import { Matrix4 } from "@math.gl/core";
 import type { TileFeatureId } from "../../inspection/inspection.model";
@@ -30,7 +29,7 @@ import {
 import {
     GpuScene,
     type GpuSceneApplyResult,
-    type GpuScenePickReference,
+    type GpuScenePickReference, type GpuScenePickResolver,
     type GpuSceneRenderReservation
 } from "./gpu-scene.visualization";
 import type { GpuSceneMaskController } from "./gpu-scene-mask.controller";
@@ -72,7 +71,6 @@ interface GpuPickSubset {
         entryIndex: bigint,
         validityIndex: bigint
     ): GpuScenePickReference[];
-    findGeometryVertexPickReferences(featureId: string, geometryOrdinal: number, sourceId: string): GpuScenePickReference[];
     findShapePointPickReferences(
         featureId: string,
         geometryOrdinal: number,
@@ -343,8 +341,8 @@ export class TileSubsetLayerVisualization {
                 lod: this.lod,
                 resolvePick: reference =>
                     picksAvailable() ? this.resolveGpuPick(reference, pickSource) : undefined,
-                findPickReferences: (targetFeatureId, geometry) =>
-                    picksAvailable() ? this.findGpuPickReferences(targetFeatureId, pickSource, geometry) : []
+                findPickReferences: targetFeatureId =>
+                    picksAvailable() ? this.findGpuPickReferences(targetFeatureId, pickSource) : []
             }]
         );
         const contribution = reservation.contributions[0];
@@ -807,15 +805,21 @@ export class TileSubsetLayerVisualization {
     private resolveGpuPick(
         reference: GpuScenePickReference,
         source: GpuPickSource
-    ): FeaturePickIdentity | readonly FeaturePickIdentity[] | undefined {
+    ): ReturnType<GpuScenePickResolver> {
+        const resolve = (row?: TileSubsetPickResult) => {
+            const identity = this.featureIdsForPickResult(row);
+            return typeof identity === "string" && row?.vertexPosition
+                ? {vertexId: identity, position: row.vertexPosition}
+                : identity;
+        };
         if (!("blob" in source)) {
-            return this.featureIdsForPickResult(source.find(pick =>
+            return resolve(source.find(pick =>
                 pick.channelOrdinal === reference.channelOrdinal &&
                 pick.entryOrdinal === reference.entryOrdinal &&
                 pick.endpointRole === reference.endpointRole));
         }
         return this.withGpuPickSubset(source, subset => {
-            const identity = this.featureIdsForPickResult(subset.resolvePick(
+            const identity = resolve(subset.resolvePick(
                 reference.channelOrdinal, reference.entryOrdinal, reference.endpointRole));
             if (typeof identity === "string" && reference.endpointRole === 0 && source.singleLocalFeatureChannel !== false) {
                 // /filter visits each local host once per feature channel. If this channel owns
@@ -834,17 +838,8 @@ export class TileSubsetLayerVisualization {
     /** Find all source rows for a mask; a restored target may need a full semantic lookup. */
     private findGpuPickReferences(
         targetFeatureId: string,
-        source: GpuPickSource,
-        geometry?: GeometryVertexPreview
+        source: GpuPickSource
     ): readonly GpuScenePickReference[] {
-        if (geometry) {
-            if ("blob" in source) {
-                return this.withGpuPickSubset(source, subset => subset.findGeometryVertexPickReferences(
-                    targetFeatureId, geometry.geometryOrdinal, geometry.sourceId)) ?? [];
-            }
-            return source.filter(pick => pick.scope === "shapepoint" && pick.featureId === targetFeatureId &&
-                pick.geometryOrdinal === geometry.geometryOrdinal && (pick.sourceId ?? "") === geometry.sourceId);
-        }
         if (!("blob" in source)) {
             const target = parseFeatureInspectionTarget(targetFeatureId);
             return source.filter(pick => {

@@ -193,6 +193,9 @@ public:
                                 uint32_t geometryOrdinal, uint32_t pointIndex,
                                 std::string const& sourceId);
 
+    /** Copy the original XYZ positions of an inspected geometry into one detached buffer for its hover preview. */
+    static JsValue geometryVertexPositions(mapget::model_ptr<mapget::Feature> const& feature, uint32_t ordinal);
+
     /** Return the current coordinate without evaluating attributes, or null on a provider or bounds mismatch. */
     static JsValue shapePointPosition(mapget::model_ptr<mapget::Feature> const& feature,
                                       uint32_t geometryOrdinal, uint32_t pointIndex,

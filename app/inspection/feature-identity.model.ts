@@ -3,6 +3,7 @@
  * These value operations keep feature, vertex, attribute and validity targets consistent
  * across inspection, selection, hover and search without loading a feature.
  */
+import type {HoveredFeature} from "./inspection.model";
 import { z } from "zod";
 import { encodeUrlToken } from "../appstate/url-state-codec.util";
 import { identifierSchema, indexSchema } from "../action/action.model";
@@ -44,7 +45,7 @@ export type FeaturePickIdentity = string | NamedFeaturePick;
 
 /** The subset key identifies the rendering owner; a foreign target's partition is not known yet. */
 export type FeaturePickTarget =
-    | (TileFeatureIdLike & {featureReference?: never})
+    | (HoveredFeature & {featureReference?: never})
     | (NamedFeaturePick & {mapTileKey: string; featureId?: never});
 
 /**

@@ -11,9 +11,9 @@ import {
     type WebMercatorViewport
 } from "@deck.gl/core";
 import { BehaviorSubject } from "rxjs";
-import { TileFeatureId } from "../../inspection/inspection.model";
+import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.model";
 import type { FeaturePickTarget } from "../../inspection/feature-identity.model";
-import { featureSetsEqual } from "../../mapdata/feature-inspection.adapter";
+import { hoverTargetsEqual } from "../../mapdata/feature-inspection.adapter";
 import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-view.model";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
 import { GpuScene } from "./gpu-scene.visualization";
@@ -62,7 +62,7 @@ export interface DeckClickResult {
 
 /** Owns one canvas's pick decoding, bounded hover queue, and stale-readback cancellation. */
 export class DeckPicking {
-    readonly hoveredFeatureIds = new BehaviorSubject<TileFeatureId[]>([]);
+    readonly hoveredFeatureIds = new BehaviorSubject<HoveredFeature[]>([]);
     private isCameraInteracting = false;
     private destroyed = false;
 
@@ -612,6 +612,8 @@ export class DeckPicking {
             // drill stack while the cursor still covers one of its objects.
             const settledFeatureIds = this.hoveredFeatureIds.getValue();
             const remainsInSettledStack = topFeatureIds.length > 0 &&
+                topFeatureIds[0].featureId === settledFeatureIds[0]?.featureId &&
+                topFeatureIds[0].mapTileKey === settledFeatureIds[0]?.mapTileKey &&
                 topFeatureIds.every(topFeature =>
                     settledFeatureIds.some(settledFeature =>
                         settledFeature.mapTileKey === topFeature.mapTileKey &&
@@ -711,6 +713,7 @@ export class DeckPicking {
             const topFeatureIds = generation === this.topHoverFeatureGeneration
                 ? this.topHoverFeatureIds
                 : [];
+            this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
             if (this.allowPitchAndBearing && featureIds.length) {
                 for (const item of picked) {
                     const target = navigationTargetFromPickingInfo(
@@ -723,7 +726,6 @@ export class DeckPicking {
                     }
                 }
             }
-            this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover detail picking failed.", error);
@@ -756,9 +758,9 @@ export class DeckPicking {
     }
 
     /** Updates hover consumers only when the logical feature stack actually changed. */
-    private publishHoveredFeatures(featureIds: TileFeatureId[]): void {
+    private publishHoveredFeatures(featureIds: HoveredFeature[]): void {
         const current = this.hoveredFeatureIds.getValue();
-        const unchanged = featureSetsEqual(current, featureIds);
+        const unchanged = hoverTargetsEqual(current, featureIds);
         this.setFeatureHoverState(featureIds.length > 0);
         if (unchanged) {
             return;
