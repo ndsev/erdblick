@@ -54,7 +54,7 @@ async function saveDialog(page: Page, name: string): Promise<void> {
 }
 async function saveAndCloseToolbar(page: Page, name: string): Promise<void> {
     await page.getByTestId('drawing-toolbar-close').click();
-    await page.getByRole('dialog', {name: 'Unsaved drawing', exact: true}).getByRole('button', {name: 'Save…', exact: true}).click();
+    await page.getByRole('dialog', {name: 'Unsaved drawing', exact: true}).getByRole('button', {name: 'Save', exact: true}).click();
     await saveDialog(page, name);
     await expect(page.getByTestId('drawing-toolbar')).toBeHidden();
 }

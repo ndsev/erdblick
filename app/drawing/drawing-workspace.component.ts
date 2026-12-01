@@ -32,7 +32,7 @@ import {MapViewState} from '../mapview/mapview.state';
             </form>
         } @else {
             <p>Save your changes, discard them, or continue drawing.</p>
-            <div class="drawing-dialog-actions"><p-button label="Save…" [disabled]="!!documents.workspaceBusy" (onClick)="documents.requestSave()"/>
+            <div class="drawing-dialog-actions"><p-button label="Save" [disabled]="!!documents.workspaceBusy" (onClick)="saveAndClose()"/>
                 <p-button label="Discard" severity="danger" [loading]="documents.workspaceBusy === 'discarding'" [disabled]="!!documents.workspaceBusy" (onClick)="discard()"/>
                 <p-button label="Keep drawing" severity="secondary" [disabled]="!!documents.workspaceBusy" (onClick)="documents.cancelSave()"/></div>
         }
@@ -43,6 +43,7 @@ import {MapViewState} from '../mapview/mapview.state';
             <p-button label="Cancel" severity="secondary" [disabled]="deleting" (onClick)="cancelDelete()"/></div>
     </app-dialog>
     <drawing-toolbar/>
+    <drawing-annotation/>
 `, styles: [`.drawing-save-form{display:flex;flex-direction:column;gap:.75rem;max-width:32rem}.drawing-save-form fieldset{display:flex;flex-direction:column;gap:.75rem;border:1px solid var(--p-content-border-color);border-radius:6px}.drawing-save-form fieldset label{display:flex;align-items:center;gap:.5rem}.drawing-dialog-actions{display:flex;gap:.5rem;flex-wrap:wrap}.drawing-error{position:fixed;bottom:2rem;left:50%;transform:translateX(-50%);z-index:10000;background:var(--p-content-background,#fff);padding:1rem;box-shadow:0 2px 12px #0006}
 .drawing-storage-status{position:fixed;bottom:.5rem;left:.5rem;max-width:min(36rem,90vw);max-height:30vh;overflow:auto;z-index:10000;background:var(--p-content-background,#fff);padding:0 .75rem;box-shadow:0 2px 12px #0006}`]})
 /** Full-UI file import, drag/drop, and floating measurement surfaces. */
@@ -57,6 +58,13 @@ export class DrawingWorkspaceComponent implements OnDestroy {
     deleting = false;
     /** Save the captured form target; close only after a successful durable commit. */
     async save(event?: Event): Promise<void> { event?.preventDefault(); try {const close=this.documents.closeAfterSave; if(await this.documents.confirmSave()) {this.documents.closeAfterSave=false;if(close)await this.tools.close();}}catch(error){this.documents.notify('save',String(error));} }
+    /** Existing documents save in place; only unnamed work needs the naming form. */
+    async saveAndClose(): Promise<void> {
+        this.documents.closeAfterSave = true;
+        try {
+            if (await this.documents.saveWorkspace()) { this.documents.closeAfterSave = false; await this.tools.close(); }
+        } catch (error) { this.documents.notify('save', String(error)); }
+    }
     /** A failed discard leaves the modal and remaining work available for recovery. */
     async discard(): Promise<void> { try {if(await this.documents.discardWorkingSet())await this.tools.close();}catch(error){this.documents.notify('discard',String(error));} }
     /** Dismiss only this document's managed delete confirmation. */
@@ -90,14 +98,18 @@ export class DrawingWorkspaceComponent implements OnDestroy {
         const target = event.target as HTMLElement | null;
         if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
             target?.closest('input,textarea,select,[contenteditable="true"],.cm-editor,[aria-modal="true"]')) return;
+        if(event.key==='Escape'&&this.tools.annotationPrompt){event.preventDefault();this.tools.cancelGesture();this.tools.focusView();return;}
+        if (!this.tools.active || !this.tools.compatibleView || this.views.viewIdAt(this.views.focusedView) !== this.tools.viewId) return;
+        if(event.key==='Enter'&&this.tools.canContinueLine&&!target?.closest('button,[role="tree"],[role="grid"]')){
+            event.preventDefault();event.stopPropagation();void this.tools.continueLine().catch(error=>this.documents.notify('curve',String(error)));return;
+        }
         if (event.key === 'Shift') this.tools.setShift(true);
-        if ((!this.tools.active && !this.tools.editing) || this.views.viewIdAt(this.views.focusedView) !== this.tools.viewId) return;
         if(event.key==='Delete'&&this.tools.canDeleteFocusedVertex&&!target?.closest('button,[role="tree"],[role="grid"],[role="dialog"]')){
             event.preventDefault();event.stopPropagation();void this.tools.deleteSelectedVertex();return;
         }
         if (event.key === 'Escape' || event.key === 'Backspace') {
             event.preventDefault(); event.stopPropagation();
-            if (event.key === 'Escape') this.tools.cancelGesture(); else this.tools.backspace();
+            if (event.key === 'Escape') this.tools.escape(); else this.tools.backspace();
         }
     }
     @HostListener('window:keyup', ['$event']) keyUp(event: KeyboardEvent): void { if (event.key === 'Shift') this.tools.setShift(false); }

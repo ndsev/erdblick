@@ -1,12 +1,12 @@
 import {DrawingDocumentsService} from './drawing-documents.service';
-import {ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, ViewChild} from '@angular/core';
+import {ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, ViewChild} from '@angular/core';
 import {Popover} from 'primeng/popover';
 import {ColorPicker, ColorPickerChangeEvent} from 'primeng/colorpicker';
 import {Subscription} from 'rxjs';
 import {DrawingTool, DrawingToolsService} from './drawing-tools.service';
 
 /** Compact nonmodal map tools; contextual settings and the independent tray share one dock anchor. */
-@Component({selector:'drawing-toolbar',standalone:false,template:`
+@Component({selector:'drawing-toolbar',standalone:false,changeDetection:ChangeDetectionStrategy.OnPush,template:`
     @if (tools.visible) {
         <div class="drawing-dock" [style.left.px]="position?.left" [style.top.px]="position?.top" [style.max-width.px]="availableWidth" [style.--tray-max-height]="trayHeight + 'px'" [style.--drawing-control-size]="availableWidth < 360 ? '24px' : availableWidth < 420 ? '28px' : '32px'" [class.compact]="availableWidth < 360" [class.docking]="docking">
             <section #bar class="drawing-toolbar" data-testid="drawing-toolbar" aria-label="Draw and measure">
@@ -30,7 +30,7 @@ import {DrawingTool, DrawingToolsService} from './drawing-tools.service';
                 </div>
                 @if (tools.active || tools.points.length || tools.editing) {
                     <div class="measure-readout" data-testid="measurement-widget">
-                        <span data-testid="drawing-status">{{tools.definingPlane ? tools.planePrompt : tools.mode === 'select' ? 'Edit vertices' : tools.active ? 'Placing ' + selectedLabel : 'Ready'}} · {{tools.space.toUpperCase()}}</span>
+                        <span data-testid="drawing-status">{{tools.definingPlane ? tools.planePrompt : tools.editing ? tools.active ? 'Edit vertices' : 'Editing paused' : tools.mode === 'select' ? tools.active ? 'Select an object' : 'Inspection' : tools.active ? 'Placing ' + selectedLabel : 'Ready'}} · {{tools.space.toUpperCase()}}</span>
                         @if (tools.measurements.distances && !tools.editing) {
                             <span>Last <strong data-testid="measurement-segment">{{tools.format(tools.tailMeters)}}</strong></span>
                             <span>Total <strong data-testid="measurement-total">{{tools.format(tools.totalMeters + tools.tailMeters)}}</strong></span>
@@ -49,16 +49,24 @@ import {DrawingTool, DrawingToolsService} from './drawing-tools.service';
                         @if (tools.snapTarget) { <span>{{tools.snapTarget}}</span> }
                         @if (tools.placingVertex) { <span>Click the vertex destination · Escape cancels</span> }
                         <span class="spacer"></span>
-                        @if (tools.active) { <button type="button" aria-label="Finish drawing" pTooltip="Finish (Escape)" (click)="tools.finish()"><i class="pi pi-check"></i></button> }
-                        @else if (tools.canResume) { <button type="button" aria-label="Resume drawing" (click)="tools.start()"><i class="pi pi-play"></i></button> }
+                        @if (tools.editing) {
+                            @if (tools.active) { <button type="button" aria-label="Pause editing" pTooltip="Pause editing for inspection" (click)="tools.pause()"><i class="pi pi-pause"></i></button> }
+                            <button type="button" aria-label="Done editing" pTooltip="Done editing (Escape) · keeps your changes" data-testid="drawing-done-editing" (click)="tools.doneEditing()"><i class="pi pi-check"></i></button>
+                        } @else if (tools.active) { <button type="button" aria-label="Finish drawing" pTooltip="Finish (Escape)" (click)="tools.finish()"><i class="pi pi-check"></i></button> }
+                        @if (!tools.active && tools.canResume) { <button type="button" aria-label="Resume drawing" (click)="tools.start()"><i class="pi pi-play"></i></button> }
                     </div>
                 }
-                @if (tools.annotationPrompt) {
-                    <form class="annotation-input" (submit)="completeText($event,text.value)"><label for="drawing-text">Text</label>
-                        <input #text pInputText id="drawing-text" [value]="tools.annotation" maxlength="4096" placeholder="Enter annotation" (input)="tools.previewAnnotation(text.value)" (keydown.escape)="cancelText($event)"/>
-                        <button pButton type="submit" [text]="true" aria-label="Place annotation" icon="pi pi-check"></button>
-                        <button pButton type="button" [text]="true" aria-label="Cancel annotation" icon="pi pi-times" (click)="tools.cancelGesture()"></button></form>
+                @if (tools.editing?.object?.feature?.['erdblick:drawing']?.kind === 'polyline') {
+                    <div class="measure-readout curve-controls" data-testid="drawing-curve-controls">
+                        @if (tools.selectedSegment !== undefined) {
+                            <span>Segment {{tools.selectedSegment! + 1}}</span>
+                            <button pButton type="button" [text]="true" [disabled]="!!documents.workspaceBusy || tools.preparing || !!documents.documents.get(documents.activeId)?.busy" (click)="tools.curveSegment(!tools.selectedSegmentCurved)">{{tools.selectedSegmentCurved ? 'Straighten segment' : 'Add curve handles'}}</button>
+                            @if (tools.selectedSegmentCurved) { <span>Drag either curve handle to bend the line.</span> }
+                        } @else { <span>Click a line segment to add curve handles.</span> }
+                        @if(tools.canContinueLine){<button pButton type="button" [text]="true" [disabled]="tools.preparing" (click)="tools.continueLine()">Continue line (Enter)</button>}
+                    </div>
                 }
+                @if(tools.active&&!tools.editing&&tools.handles.length){<div class="measure-readout">Click a segment diamond to bend the line.</div>}
                 @if (!tools.compatibleView) { <div class="context-notice">Paused · choose a matching {{tools.space.toUpperCase()}} view. <button pButton type="button" [text]="true" (click)="tools.rebind()">Rebind</button></div> }
             </section>
             @if (documents.trayVisible) { <drawing-tray [collapsed]="tools.state.trayCollapsed.value"/> }
@@ -120,14 +128,15 @@ export class DrawingToolbarComponent implements OnDestroy {
     private readonly subscription:Subscription;
     @ViewChild('options') options?:Popover;
     @ViewChild('colorPicker') colorPicker?:ColorPicker;
-    /** Dynamic annotation input receives keyboard focus as soon as placement creates it. */
-    @ViewChild('text') set annotationInput(value:ElementRef<HTMLInputElement>|undefined){if(value)queueMicrotask(()=>value.nativeElement.focus());}
     /** Observe the toolbar size, including wrapping and browser zoom. */
     @ViewChild('bar') set bar(value:ElementRef<HTMLElement>|undefined){this.observer?.disconnect();this.element=value?.nativeElement;if(this.element){this.observer=new ResizeObserver(()=>this.scheduleLayout());this.observer.observe(this.element);if(this.element.parentElement)this.observer.observe(this.element.parentElement);this.scheduleLayout();}}
     /** Keep control and document state owned by their services. */
     constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef){
         this.position=tools.state.toolbarPosition.value;
         this.subscription=tools.changed.subscribe(()=>{this.cdr.markForCheck();this.scheduleLayout();});
+        // Metric text changes need a view check. ResizeObserver schedules layout only if
+        // the rendered text actually changes the toolbar's dimensions.
+        this.subscription.add(tools.readoutChanged.subscribe(()=>this.cdr.markForCheck()));
         this.subscription.add(documents.changed.subscribe(()=>{if(documents.trayVisible)tools.visible=true;this.cdr.markForCheck();this.scheduleLayout();}));
     }
     get selectedMode():DrawingTool{return ['distance','angle'].includes(this.tools.mode)?'polyline':this.tools.mode==='area'?'polygon':this.tools.mode;}
@@ -146,10 +155,6 @@ export class DrawingToolbarComponent implements OnDestroy {
     tolerance(event:Event):void{const value=+(event.target as HTMLInputElement).value;if(Number.isFinite(value)&&value>=2&&value<=30)this.tools.snapTolerance=value;else this.documents.notify('snap','Tolerance must be between 2 and 30 pixels.');this.tools.changed.next();}
     /** Ellipsoidal height is explicit for 3D placement. */
     elevation(event:Event):void{const value=+(event.target as HTMLInputElement).value;if(Number.isFinite(value))this.tools.elevation=value;this.tools.changed.next();}
-    /** Place first, then enter the label in the contextual text control. */
-    completeText(event:Event,text:string):void{event.preventDefault();this.tools.completeAnnotation(text);}
-    /** Escape cancels the pending label without closing the entire workspace. */
-    cancelText(event:Event):void{event.preventDefault();event.stopPropagation();this.tools.cancelGesture();}
     /** Return focus from the options popover to its invoking control. */
     focusOptions():void{this.element?.querySelector<HTMLButtonElement>('[data-testid="drawing-options-toggle"]')?.focus();}
     /** Keep the flipped PrimeNG popover inside the usable viewport, including its padding. */

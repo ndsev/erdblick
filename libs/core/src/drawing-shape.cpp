@@ -282,6 +282,59 @@ bool validArea(std::vector<std::vector<Vec>> const& rings, Plane const* frame, b
 }
 }  // namespace
 
+/** Only the current shape's segment slots survive; removed points release their samples. */
+struct DrawingShapeCache
+{
+    struct Segment {
+        Vec a{}, b{};
+        Json control;
+        Path path;
+        bool valid = false;
+    };
+    Json identity;
+    std::vector<Segment> segments;
+    size_t used = 0, evaluated = 0, reused = 0;
+};
+
+DrawingShapeSession::DrawingShapeSession() : cache_(std::make_unique<DrawingShapeCache>()) {}
+DrawingShapeSession::~DrawingShapeSession() = default;
+void DrawingShapeSession::clear() { *cache_ = DrawingShapeCache{}; }
+
+double drawingPointDistance(double lon1, double lat1, double height1, double lon2, double lat2, double height2)
+{
+    return glm::length(cart({lon1, lat1, height1}) - cart({lon2, lat2, height2}));
+}
+
+/** Simplify only presentation in physical space. The hard budget is reported, never applied to metrics. */
+static std::vector<size_t> previewSamples(std::vector<Sample> const& samples, double tolerance, bool& limited)
+{
+    if (samples.size() < 3) { std::vector<size_t> result; for (size_t i=0;i<samples.size();++i) result.push_back(i); return result; }
+    constexpr size_t budget = 4096;
+    std::vector<Vec> positions; positions.reserve(samples.size());
+    for (auto const& value : samples) positions.push_back(cart(value.p));
+    std::vector<bool> keep(samples.size()); keep.front() = keep.back() = true;
+    std::vector<std::pair<size_t,size_t>> pending{{0,samples.size()-1}};
+    size_t count = 2, comparisons = 0;
+    while (!pending.empty() && count < budget && comparisons < 4000000) {
+        auto [first,last] = pending.back(); pending.pop_back();
+        auto a=positions[first], direction=positions[last]-a;
+        auto denominator=glm::dot(direction,direction);
+        double farthest=tolerance*tolerance; size_t selected=first;
+        for (size_t i=first+1;i<last;++i) {
+            if (comparisons == 4000000) { limited = true; break; }
+            auto t=denominator>0?std::clamp(glm::dot(positions[i]-a,direction)/denominator,0.0,1.0):0.0;
+            auto delta=positions[i]-a-direction*t; auto distance=glm::dot(delta,delta);
+            if(distance>farthest){farthest=distance;selected=i;}
+            ++comparisons;
+        }
+        if(selected!=first){keep[selected]=true;++count;pending.emplace_back(first,selected);pending.emplace_back(selected,last);}
+    }
+    limited |= !pending.empty();
+    std::vector<size_t> result; result.reserve(count);
+    for(size_t i=0;i<keep.size();++i) if(keep[i]) result.push_back(i);
+    return result;
+}
+
 std::string drawingPlane(std::string const& text)
 {
     auto request = Json::parse(text);
@@ -319,7 +372,8 @@ std::string drawingPlane(std::string const& text)
 }
 
 /** One evaluator for authored shapes, metrics, ticks and transient labels. */
-nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary)
+static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const& ordinary,
+                                    DrawingShapeCache* cache, double tolerance, bool tailOnly, bool visible)
 {
     require(
         author.is_object() && author.value("version", 0) == 1,
@@ -364,10 +418,17 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
     if (spatial && author.contains("plane"))
         frame = plane(author["plane"]);
     bool authored = kind != "ordinary", closed = kind == "polygon" || kind == "ellipse";
+    bool presentationLimited = false;
+    std::optional<double> radiusMeters;
+    if (cache) {
+        auto identity = Json::array({spatial, authored, author.value("plane", Json(nullptr))});
+        if (cache->identity != identity) { cache->segments.clear(); cache->identity = std::move(identity); }
+        cache->used = cache->evaluated = cache->reused = 0;
+    }
     if (authored) {
         auto points = author.at("points");
         require(
-            points.is_array() && !points.empty() && points.size() <= 10000,
+            points.is_array() && !points.empty() && points.size() <= (cache ? 10001 : 10000),
             "An object needs 1–10,000 positions.");
         for (auto const& p : points) {
             read(p);
@@ -407,6 +468,7 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
                         0};
                 auto origin = frame ? frame->local(center) : Vec{};
                 corner -= origin;
+                radiusMeters = frame ? glm::length(corner) : radius;
                 auto rx = std::abs(corner.x), ry = std::abs(corner.y);
                 require(rx > 0.001 && ry > 0.001, "Both ellipse radii must be positive.");
                 points = Json::array();
@@ -532,10 +594,26 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
                 return mix(a, b, t);
             };
             auto previous = path.length;
-            sample(at, spatial, 0, a, 1, b, path);
+            if (cache) {
+                const auto index = cache->used++;
+                if (index == cache->segments.size()) cache->segments.emplace_back();
+                auto& segment = cache->segments[index];
+                if (!segment.valid || segment.a != a || segment.b != b || segment.control != control) {
+                    Path sampled; sampled.samples.push_back({0, a, 0});
+                    sample(at, spatial, 0, a, 1, b, sampled);
+                    segment = {a, b, control, std::move(sampled), true};
+                    ++cache->evaluated;
+                } else ++cache->reused;
+                require(path.samples.size() + segment.path.samples.size() - 1 <= MaxVertices,
+                        "Drawing exceeds the deterministic sampling budget.");
+                for (size_t j=1;j<segment.path.samples.size();++j) {
+                    auto value=segment.path.samples[j]; value.chainage+=previous; path.samples.push_back(value);
+                }
+                path.length += segment.path.length;
+            } else sample(at, spatial, 0, a, 1, b, path);
             auto length = path.length - previous;
             path.segments.push_back(length);
-            if (display.value("distances", false))
+            if (display.value("distances", false) && (!tailOnly || i + 1 == points.size()))
                 decorate(at(0.5), label(length, unit));
         }
         for (size_t i = 1; i + 1 < points.size(); ++i) {
@@ -547,6 +625,10 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
             if (!after.is_null())
                 c = read(after[0]);
             Json angle = nullptr;
+            Vec u{}, v{};
+            const auto lon = glm::radians(b.x), lat = glm::radians(b.y);
+            const Vec east{-std::sin(lon), std::cos(lon), 0};
+            const Vec north{-std::sin(lat) * std::cos(lon), -std::sin(lat) * std::sin(lon), std::cos(lat)};
             if (spatial || !authored) {
                 auto tangent = [&](Vec target)
                 {
@@ -572,23 +654,48 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
                         cart(interpolate(b, target, std::min(1.0, 0.01 / extent))) - cart(b) :
                         Vec{};
                 };
-                auto u = tangent(a), v = tangent(c);
+                u = tangent(a); v = tangent(c);
                 auto n = glm::length(u) * glm::length(v);
                 if (n > 1e-12)
                     angle = glm::degrees(std::acos(std::clamp(glm::dot(u, v) / n, -1.0, 1.0)));
             }
             else {
                 double az, az2;
-                if (geodesic(b, a, &az) > 1e-6 && geodesic(b, c, &az2) > 1e-6 && std::abs(b.y) < 90)
+                if (geodesic(b, a, &az) > 1e-6 && geodesic(b, c, &az2) > 1e-6 && std::abs(b.y) < 90) {
                     angle = std::abs(std::remainder(az2 - az, 360.0));
+                    u = east * std::sin(glm::radians(az)) + north * std::cos(glm::radians(az));
+                    v = east * std::sin(glm::radians(az2)) + north * std::cos(glm::radians(az2));
+                }
             }
             metrics["anglesDegrees"].push_back(angle);
-            if (!angle.is_null() && display.value("angles", false))
+            if (!angle.is_null() && display.value("angles", false) && (!tailOnly || i + 2 == points.size())) {
+                // Place the label inside the measured wedge using the same endpoint
+                // tangents as the metric (including curves). Keep 3D anchors in the
+                // physical plane, and 2D anchors on the ellipsoid across the dateline.
+                auto bisector = glm::normalize(u) + glm::normalize(v);
+                if (glm::length(bisector) < 1e-8) {
+                    // A straight angle has two equivalent sides. Pick a stable one
+                    // without normalizing a zero vector, including vertical 3D lines.
+                    auto normal = frame ? frame->normal : glm::cross(east, north);
+                    bisector = glm::cross(normal, u);
+                    if (glm::length(bisector) < 1e-8) bisector = glm::cross(east, u);
+                }
+                bisector = glm::normalize(bisector);
+                // Use complete arm lengths, not the distance to a Bezier handle:
+                // tightening a handle must not pull the label back onto the vertex.
+                const auto distance = .5 * std::min(path.segments[i - 1], path.segments[i]);
+                auto anchor = b;
+                if (spatial) anchor = wgs(cart(b) + bisector * distance);
+                else {
+                    const auto azimuth = glm::degrees(std::atan2(glm::dot(bisector, east), glm::dot(bisector, north)));
+                    geod_direct(&earth(), b.y, b.x, azimuth, distance, &anchor.y, &anchor.x, nullptr);
+                }
                 decorate(
-                    b,
+                    anchor,
                     label(angle.get<double>(), "meters")
                             .substr(0, label(angle.get<double>(), "meters").size() - 2) +
-                        "°");
+                        "°", "angle-label");
+            }
         }
         if (display.value("ticks", false)) {
             Json cached = Json::array();
@@ -634,20 +741,36 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
             area += (part.at("hole").get<bool>() ? -1 : 1) * std::abs(signedArea);
         }
         total += path.length;
-        Json sampled=Json::array();
-        for(auto const& point:path.samples)sampled.push_back(array(point.p,true));
-        sampledParts.push_back(std::move(sampled));
-        if (authored) {
-            Json coords = Json::array();
-            for (auto s : path.samples)
-                coords.push_back(array(s.p, spatial));
-            if (ring) {
-                coords.back() = coords.front();
-                geometry = drawingPolygonGeometry(coords);
-            }
-            else
-                geometry = pathGeometry(coords, spatial);
+        if (cache && !path.segments.empty()) {
+            metrics["lastSegmentMeters"] = radiusMeters.value_or(
+                path.segments[path.segments.size() - (ring && path.segments.size()>1 ? 2 : 1)]);
         }
+        // Physical samples remain authoritative for metrics above. Only geometry entering
+        // the transient model is simplified, so camera changes cannot change measurements.
+        if (!visible || (cache && tailOnly)) {
+            if (!visible) path.samples.clear();
+            else if (!cache->segments.empty()) path.samples = cache->segments[cache->used-1].path.samples;
+        }
+        Json coords = Json::array();
+        if (cache) {
+            for (auto index : previewSamples(path.samples, tolerance, presentationLimited))
+                coords.push_back(array(path.samples[index].p, authored ? spatial : true));
+        } else for (auto const& point : path.samples) coords.push_back(array(point.p, authored ? spatial : true));
+        // A subpixel ring still needs three vertices; do not turn it into an invalid polygon.
+        if (ring && visible && !tailOnly && coords.size() < 4 && path.samples.size() >= 4) {
+            coords = {array(path.samples.front().p, spatial),
+                      array(path.samples[path.samples.size()/3].p, spatial),
+                      array(path.samples[path.samples.size()*2/3].p, spatial),
+                      array(path.samples.back().p, spatial)};
+        }
+        if (!authored) sampledParts.push_back(std::move(coords));
+        else if (!coords.empty()) {
+            if (ring && !tailOnly) {
+                coords.back() = coords.front();
+                geometry = drawingPolygonGeometry(std::move(coords));
+            } else geometry = pathGeometry(coords, spatial);
+        }
+
     }
     if (!areaRings.empty() &&
         !validArea(areaRings, frame ? &*frame : nullptr, areaValidationLimited, !authored))
@@ -691,7 +814,7 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
         if (!summary.empty())
             decorate(p, summary);
     }
-    Json presentation=geometry;
+    Json presentation = cache && authored ? Json(nullptr) : geometry;
     if(!authored){
         size_t partIndex=0;
         std::function<void(Json&)> replace=[&](Json& g){
@@ -709,6 +832,13 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
         for (auto& decoration : markers["decorations"]) decorations.push_back(std::move(decoration));
         metrics["markerLimit"] = markers["limited"];
     }
+    if (cache) {
+        cache->segments.resize(cache->used);
+        return {{"geometry", authored ? std::move(geometry) : std::move(presentation)},
+                {"metrics", std::move(metrics)}, {"decorations", std::move(decorations)},
+                {"stats", {{"evaluatedSegments",cache->evaluated},{"reusedSegments",cache->reused},
+                           {"presentationLimited",presentationLimited}}}};
+    }
     return {
         {"presentationGeometry", presentation},
         {"markerPaths", markerPaths},
@@ -716,6 +846,19 @@ nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const&
         {"geometry", geometry},
         {"metrics", metrics},
         {"decorations", decorations}};
+}
+
+nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary)
+{
+    return evaluateShape(std::move(author), ordinary, nullptr, 0.02, false, true);
+}
+
+nlohmann::json DrawingShapeSession::evaluate(nlohmann::json author, nlohmann::json const& ordinary,
+                                            double toleranceMeters, bool tailOnly, bool visible)
+{
+    require(std::isfinite(toleranceMeters) && toleranceMeters >= 0.02 && toleranceMeters <= 50000,
+            "Preview tolerance must be between 0.02 and 50,000 meters.");
+    return evaluateShape(std::move(author), ordinary, cache_.get(), toleranceMeters, tailOnly, visible);
 }
 
 /** Cull chainage intervals on cached paths and draw bounded, tangent-oriented marker strokes. */
@@ -858,9 +1001,90 @@ nlohmann::json editDrawingControls(Json author, Json const& operation)
     return author;
 }
 
+/** Keep endpoints and deliberate corners; split the error budget between smoothing and reduction.
+ * Work is bounded even for adversarial zigzags: an unfinished interval retains its controls. */
+nlohmann::json filterDrawingStroke(Json author, double tolerance)
+{
+    require(std::isfinite(tolerance) && tolerance > 0 && tolerance <= 50000, "Stroke tolerance must be in (0, 50000] meters.");
+    require(author.value("kind", "") == "polyline" && author.value("curves", Json::object()).empty(), "Stroke filtering requires an uncurved polyline.");
+    require(author.value("space", "") == "2d" || author.value("space", "") == "3d", "Stroke filtering requires an explicit 2D or 3D space.");
+    const auto& input = author.at("points");
+    require(input.is_array() && input.size() <= 10000, "Stroke filtering supports at most 10,000 positions.");
+    const bool spatial = author.at("space") == "3d";
+    std::vector<Vec> original, physical;
+    for (auto const& value : input) {
+        require(!spatial || value.size() == 3, "3D strokes need explicit heights.");
+        auto p = read(value); if (!spatial) p.z = 0;
+        original.push_back(p); physical.push_back(cart(p));
+    }
+    if (input.size() < 3) return author;
+    auto smoothed = original;
+    std::vector<bool> keep(input.size(), false);
+    keep.front() = keep.back() = true;
+    for (size_t i = 1; i + 1 < input.size(); ++i) {
+        const auto before = physical[i] - physical[i-1], after = physical[i+1] - physical[i];
+        const double a = glm::length(before), b = glm::length(after);
+        keep[i] = std::min(a,b) > tolerance * 2 && glm::dot(before,after) < a*b*std::sqrt(.5);
+        if (keep[i]) continue;
+        auto delta = (physical[i-1] + physical[i+1] - physical[i]*2.0) * .25;
+        const double length = glm::length(delta);
+        if (length > tolerance*.25) delta *= tolerance*.25/length;
+        auto p = wgs(physical[i] + delta); if (!spatial) p.z = 0;
+        if (glm::length(cart(p)-physical[i]) <= tolerance*.26) smoothed[i] = p;
+    }
+    std::vector<std::pair<size_t,size_t>> pending;
+    size_t first = 0;
+    for (size_t i = 1; i < keep.size(); ++i) if (keep[i]) { pending.emplace_back(first,i); first=i; }
+    size_t comparisons = 0;
+    while (!pending.empty()) {
+        auto [a,b] = pending.back(); pending.pop_back();
+        if (b-a < 2) continue;
+        if (comparisons + b-a > 250000) { for(size_t i=a+1;i<b;++i)keep[i]=true; continue; }
+        if (geodesic(smoothed[a],smoothed[b]) >= 19990000) {
+            const auto middle=(a+b)/2;keep[middle]=true;pending.emplace_back(a,middle);pending.emplace_back(middle,b);continue;
+        }
+        const auto origin = cart(smoothed[a]), chord = cart(smoothed[b])-origin;
+        const double squared = glm::dot(chord,chord);
+        double worst = tolerance*.5; size_t selected = a;
+        for (size_t i=a+1;i<b;++i) {
+            ++comparisons;
+            const auto p = cart(smoothed[i]);
+            const double t = squared > 0 ? std::clamp(glm::dot(p-origin,chord)/squared,0.0,1.0) : 0;
+            // Validate against the same geodesic/height interpolation used by authored lines.
+            const double error = glm::length(p-cart(interpolate(smoothed[a],smoothed[b],t)));
+            if (error > worst) { worst=error; selected=i; }
+        }
+        if (selected != a) { keep[selected]=true; pending.emplace_back(a,selected); pending.emplace_back(selected,b); }
+    }
+    Json result = Json::array();
+    for (size_t i=0;i<keep.size();++i) if (keep[i]) result.push_back(i==0 || i+1==keep.size() ? input[i] : array(smoothed[i],spatial));
+    author["points"] = std::move(result);
+    return author;
+}
+
 std::string drawingEvaluate(std::string const& text)
 {
     auto request = Json::parse(text);
+    if (request.value("action", "") == "stroke")
+        return filterDrawingStroke(request.at("authoring"), request.at("toleranceMeters")).dump();
+    if (request.value("action", "") == "segment-handles") {
+        const auto& author = request.at("authoring");
+        const auto& points = author.at("points");
+        require(author.value("kind", "") == "polyline" && points.is_array() && points.size() <= 10000, "Choose a bounded polyline.");
+        std::optional<Plane> frame;
+        if (author.contains("plane")) frame = plane(author["plane"]);
+        auto mix = [&](Vec a,Vec b) { return frame ? frame->global((frame->local(a)+frame->local(b))*.5) : interpolate(a,b,.5); };
+        Json result = Json::array();
+        const auto curves = author.value("curves", Json::object());
+        for(size_t i=0;i+1<points.size();++i) {
+            auto a=read(points[i]), b=read(points[i+1]);
+            const auto controls=curves.value(std::to_string(i),Json(nullptr));
+            auto midpoint=mix(a,b);
+            if(!controls.is_null()) { auto c=read(controls.at(0)),d=read(controls.at(1));midpoint=mix(mix(mix(a,c),mix(c,d)),mix(mix(c,d),mix(d,b))); }
+            result.push_back(array(midpoint,author.at("space")=="3d"));
+        }
+        return result.dump();
+    }
     if (request.value("action", "") == "capabilities")
         return Json{{"spaces", {"2d", "3d"}}, {"planeToleranceMeters", PlaneToleranceMeters},
             {"maxAuthoringPoints", 10000}, {"maxSamples", MaxVertices}, {"maxAreaVertices", 8192},

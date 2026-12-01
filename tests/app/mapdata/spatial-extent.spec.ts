@@ -59,6 +59,33 @@ describe("spatial extent ownership and native boundary", () => {
         registry.ngOnDestroy();
     });
 
+    it("uses data-level domains for real WASM admission, capacity, overlay and hit context", () => {
+        const parser = new coreLib.TileLayerParser();
+        const tile = (lon: number, lat: number, level: number) => Number(coreLib.getTileIdFromPosition(lon, lat, level));
+        const coarse = tile(10, 10, 9), inside = tile(10, 10, 13), outside = tile(10.05, 10, 13);
+        try {
+            uint8ArrayToWasmOrThrow(data => parser.setDataSourceInfo(data), new TextEncoder().encode(JSON.stringify([{
+                mapId: "Scoped", stringPoolId: "Scoped", layers: {Road: {type: "Features", featureTypes: [],
+                    coverage: [coarse], coverageComplete: false, coverageByLevel: {
+                        9: {coverage: [coarse], complete: true}, 13: {coverage: [inside], complete: true},
+                        14: {coverage: [], complete: true}, 15: {coverage: [], complete: false}
+                    }}}
+            }])));
+            const vp = {west: 9, south: 9, width: 2, height: 2, camPosLon: 10.05, camPosLat: 10, orientation: 0};
+            expect(parser.permitsCoverageTile("Scoped", "Road", inside)).toBe(true);
+            expect(parser.permitsCoverageTile("Scoped", "Road", outside)).toBe(false);
+            expect(parser.selectCoverageTileIds("Scoped", "Road", vp, 13, 20, true)).toEqual([inside]);
+            expect(parser.coverageRegion("Scoped", "Road", outside)).toBe(-1);
+            const region = parser.coverageRegion("Scoped", "Road", inside);
+            expect(region).toBeGreaterThanOrEqual(0);
+            expect(parser.coverageDisplayBounds("Scoped", "Road", region, 13)).toHaveLength(1);
+            expect(parser.coverageDisplayBounds("Scoped", "Road", region, 9)).toEqual([]);
+            expect(parser.coverageRectangles("Scoped", "Road", vp, 13)).toHaveLength(1);
+            expect(parser.coverageRectangles("Scoped", "Road", vp, 14)).toEqual([]);
+            expect(parser.permitsCoverageTile("Scoped", "Road", tile(10, 10, 15))).toBe(true);
+        } finally { parser.delete(); }
+    });
+
     it("retains one-NDS-unit polygons in real WASM admission and visualization", () => {
         const parser = new coreLib.TileLayerParser(), step = 360 / 2 ** 32;
         try {

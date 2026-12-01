@@ -570,6 +570,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::class_<DrawingSource>("DrawingSource")
         .constructor<std::string>()
         .function("replace", &DrawingSource::replace)
+        .function("preview", &DrawingSource::preview)
         .function("rows", &DrawingSource::rows)
         .function("describe", &DrawingSource::describe)
         .function("source", &DrawingSource::source)
@@ -592,6 +593,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::function("drawingCoordinatesToGeoJson", &drawingCoordinatesToGeoJson);
     em::function("drawingCompose", &drawingCompose);
     em::function("drawingEvaluate", &drawingEvaluate);
+    em::function("drawingPointDistance", &drawingPointDistance);
     em::function("drawingPlane", &drawingPlane);
     em::function("drawingToolGeoJson", &drawingToolGeoJson);
     em::function("drawingMetrics", &drawingMetrics);

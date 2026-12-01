@@ -396,6 +396,56 @@ TEST_CASE("One authored object owns its derived labels, ticks and atomic edits",
     CHECK(Json::parse(source.object(id))["metrics"]["lengthMeters"] == object["metrics"]["lengthMeters"]);
 }
 
+TEST_CASE("Angle labels occupy the measured wedge using curve tangents and the physical plane", "[drawing][drawing-shape]") {
+    auto anchor = [](Json const& shape) {
+        Json result;
+        for (auto const& decoration : shape["decorations"])
+            if (decoration["role"] == "angle-label") { REQUIRE(result.is_null()); result = decoration["position"]; }
+        REQUIRE(result.is_array());
+        return result;
+    };
+    for (double x : {-1., 1.}) for (double y : {-1., 1.}) {
+        auto author = authored("polyline", {{0, y * .01}, {0, 0}, {x * .01, 0}});
+        author["measurements"] = {{"angles", true}};
+        auto result = evaluateDrawingShape(author);
+        CHECK(result["metrics"]["anglesDegrees"][0].get<double>() == Catch::Approx(90).margin(1e-8));
+        auto p = anchor(result);
+        CHECK(p[0].get<double>() * x > 0);
+        CHECK(p[1].get<double>() * y > 0);
+        CHECK(std::abs(p[0].get<double>()) < .005);
+        CHECK(std::abs(p[1].get<double>()) < .005);
+    }
+    auto curve = authored("polyline", {{-.01, 0}, {0, 0}, {.01, 0}});
+    curve["measurements"] = {{"angles", true}};
+    curve["curves"] = {{"0", {{-.008, 0}, {0, .005}}}};
+    auto curved = anchor(evaluateDrawingShape(curve));
+    CHECK(curved[0].get<double>() > 0); CHECK(curved[1].get<double>() > 0);
+    curve.erase("curves");
+    auto straight = anchor(evaluateDrawingShape(curve));
+    CHECK(std::isfinite(straight[0].get<double>()));
+    CHECK(std::abs(straight[1].get<double>()) > 0);
+    curve["points"] = {{0, 0}, {0, 0}, {.01, 0}};
+    CHECK(evaluateDrawingShape(curve)["decorations"].empty());
+
+    // The ordinary GeoJSON evaluator and geographic authoring use the same labels.
+    Json ordinary = {{"version",1},{"kind","ordinary"},{"space","2d"},{"measurements",{{"angles",true}}}};
+    auto p = anchor(evaluateDrawingShape(ordinary, {{"type","LineString"},{"coordinates",{{0,.01},{0,0},{.01,0}}}}));
+    CHECK(p[0].get<double>() > 0); CHECK(p[1].get<double>() > 0);
+    auto polar = authored("polyline", {{179.99,84.99},{179.99,85},{-179.99,85}});
+    polar["measurements"] = {{"angles",true}};
+    auto edge = anchor(evaluateDrawingShape(polar));
+    CHECK(edge[1].get<double>() < 85); CHECK(std::abs(edge[0].get<double>()) <= 180);
+
+    Json frame = {{"origin",{0,0,0}},{"u",{0,1,0}},{"v",{1,0,0}}};
+    auto global = [&](double x,double y) { return Json::parse(drawingPlane(Json{{"action","global"},{"plane",frame},{"position",{x,y}}}.dump())); };
+    auto spatial = authored("polyline", {global(0,100),global(0,0),global(100,0)}, "3d");
+    spatial["plane"] = frame; spatial["measurements"] = {{"angles",true}};
+    auto local = Json::parse(drawingPlane(Json{{"action","local"},{"plane",frame},{"position",anchor(evaluateDrawingShape(spatial))}}.dump()));
+    CHECK(local[0].get<double>() == Catch::Approx(50 / std::sqrt(2)).margin(.001));
+    CHECK(local[1].get<double>() == Catch::Approx(50 / std::sqrt(2)).margin(.001));
+    CHECK(local[2].get<double>() == Catch::Approx(0).margin(.001));
+}
+
 TEST_CASE("Lifted paths measure altitude and Earth curvature independently of rendering", "[drawing][drawing-shape]") {
     auto vertical = evaluateDrawingShape(authored("polyline", {{11,48,0},{11,48,100}}, "3d"));
     CHECK(vertical["metrics"]["lengthMeters"].get<double>() == Catch::Approx(100).margin(1e-7));
@@ -588,6 +638,20 @@ TEST_CASE("Authored annotations render native labels with object color, size and
     CHECK(source.model()->size()==1);
     auto labelPick=read.template operator()<uint32_t>(labelOffset+4);
     CHECK(labelPick<packet.pickCount);
+
+    // Angle anchors already sit inside the wedge. The bundled style must not
+    // apply the ordinary annotation's upward pixel offset on top of that anchor.
+    source.replace(R"({"type":"FeatureCollection","features":[]})");
+    author=authored("polyline",{{0,.01},{0,0},{.01,0}});
+    author["measurements"]={{"angles",true}};insertObject(source,author);
+    source.filter(Json{{"filterId","angle"},{"generation",1},{"channels",plan.toJsValue()["channels"]},{"bindings",{{"drawingColor","#20a6d2"}}}}.dump(),subset);
+    source.dictionary(dictionary);parser.addFieldDict(dictionary);
+    TileSubsetLayerRenderer angles(0,"angle",style,FeatureStyleRule::NoHighlight,7);
+    angles.addTileSubsetContribution(parser.readTileSubsetLayer(subset),1,0,1,0,1);angles.run();
+    bytes=angles.renderPacketBytes();packet=GpuRenderPacketCodec::validate(bytes);REQUIRE(packet.labelCount==1);
+    labelOffset=read.template operator()<uint32_t>(112);
+    CHECK(read.template operator()<float>(labelOffset+52)==0);
+    CHECK(read.template operator()<float>(labelOffset+56)==0);
 }
 
 TEST_CASE("Planar ellipse retains its center and raw conversion preserves exact foreign IDs", "[drawing][drawing-shape]") {
@@ -790,4 +854,66 @@ TEST_CASE("Native curve subdivision preserves shape and reindexes unaffected con
     auto row=Json::parse(source.rows(0,1))[0];
     source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({{{"type","setExact"},{"id",row["id"]},{"path","/properties/number"},{"text","9007199254740993"}}})}}.dump());
     CHECK(Json::parse(source.source())["features"][0]["properties"]["number"].get<uint64_t>()==uint64_t{9007199254740993});
+}
+
+TEST_CASE("Freehand filtering removes jitter with bounded deviation and exact endpoints", "[drawing]")
+{
+    Json points=Json::array();
+    for(int i=0;i<=400;++i)points.push_back({i*.000025, i==0||i==400?0.0:std::sin(i*1.7)*.000003});
+    Json author={{"version",1},{"kind","polyline"},{"space","2d"},{"points",points}};
+    auto filtered=filterDrawingStroke(author,1.5);
+    CHECK(filtered["points"].size()<points.size()/10);
+    CHECK(filtered["points"].front()==points.front());CHECK(filtered["points"].back()==points.back());
+    for(size_t i=0;i<points.size();i+=5){
+        auto nearest=Json::parse(drawingEvaluate(Json{{"action","segment"},{"authoring",filtered},{"position",points[i]}}.dump()));
+        CHECK(nearest["distanceMeters"].get<double>()<=1.5);
+    }
+    // Reduction is a source edit, not just a cheaper temporary rendering.
+    DrawingSource source("stroke");source.replace(R"({"type":"FeatureCollection","features":[]})");
+    source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({{
+        {"type","insert"},{"strokeToleranceMeters",1.5},{"feature",{{"type","Feature"},{"geometry",nullptr},{"properties",Json::object()},{"erdblick:drawing",author}}}}})}}.dump());
+    auto stored=Json::parse(source.source())["features"][0];
+    CHECK(stored["erdblick:drawing"]["points"]==filtered["points"]);
+    CHECK(!stored["erdblick:drawing"].contains("strokeToleranceMeters"));
+    CHECK_THROWS(filterDrawingStroke(author,0));
+    CHECK_THROWS(filterDrawingStroke(author,50001));
+}
+
+TEST_CASE("Freehand filtering preserves corners, loops, physical height and dateline coordinates", "[drawing]")
+{
+    Json corners={{0,0},{.001,0},{.001,.001},{0,.001},{0,0}};
+    Json author={{"version",1},{"kind","polyline"},{"space","2d"},{"points",corners}};
+    CHECK(filterDrawingStroke(author,1)["points"]==corners);
+    Json vertical=Json::array();
+    for(int i=0;i<=100;++i)vertical.push_back({10,20,i*2.0});
+    author["space"]="3d";author["points"]=vertical;
+    auto result=filterDrawingStroke(author,.25);
+    REQUIRE(result["points"].size()==2);
+    CHECK(result["points"][0]==vertical[0]);CHECK(result["points"][1]==vertical.back());
+    Json crossing=Json::array();
+    for(int i=0;i<=100;++i){auto lon=179.99+i*.0002;if(lon>180)lon-=360;crossing.push_back({lon,85.0});}
+    author["space"]="2d";author["points"]=crossing;
+    result=filterDrawingStroke(author,1);
+    CHECK(result["points"].size()<10);
+    CHECK(result["points"][0]==crossing[0]);CHECK(result["points"].back()==crossing.back());
+    author["points"]={{0,0},{0,0},{0,0}};
+    CHECK(filterDrawingStroke(author,1)["points"].size()==2);
+    author["points"]={{0,89},{90,90},{180,89}};
+    CHECK_NOTHROW(filterDrawingStroke(author,1));
+}
+
+TEST_CASE("Segment diamonds use native curve midpoints and physical planes", "[drawing]")
+{
+    Json author={{"version",1},{"kind","polyline"},{"space","2d"},{"points",{{179,0},{-179,0},{-178,0}}}};
+    auto handles=Json::parse(drawingEvaluate(Json{{"action","segment-handles"},{"authoring",author}}.dump()));
+    REQUIRE(handles.size()==2);CHECK(std::abs(handles[0][0].get<double>())==Catch::Approx(180));
+    auto plane=Json::parse(drawingPlane(R"({"action":"horizontal","origin":[10,20,100]})"));
+    auto global=[&](double x,double y){return Json::parse(drawingPlane(Json{{"action","global"},{"plane",plane},{"position",{x,y}}}.dump()));};
+    author["space"]="3d";author["plane"]=plane;author["points"]={global(0,0),global(100,0)};
+    author["curves"]={{"0",{global(0,100),global(100,100)}}};
+    handles=Json::parse(drawingEvaluate(Json{{"action","segment-handles"},{"authoring",author}}.dump()));
+    auto local=Json::parse(drawingPlane(Json{{"action","local"},{"plane",plane},{"position",handles[0]}}.dump()));
+    CHECK(local[0].get<double>()==Catch::Approx(50).margin(.001));
+    CHECK(local[1].get<double>()==Catch::Approx(75).margin(.001));
+    CHECK(local[2].get<double>()==Catch::Approx(0).margin(.001));
 }

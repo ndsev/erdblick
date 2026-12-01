@@ -16,7 +16,7 @@ std::vector<mapget::TileId> selectCoverageTiles(
         !std::isfinite(vp.height) || vp.width < 0 || vp.width > 360 ||
         vp.height < 0 || vp.height > 180)
         return {};
-    if (coverage && !coverage->complete()) coverage = nullptr;
+    if (coverage && !coverage->complete(level)) coverage = nullptr;
     auto camLon = std::fmod(std::fmod(vp.camPosLon + 180., 360.) + 360., 360.) - 180.;
     auto priority = Wgs84AABB::radialDistancePrioFn({camLon, vp.camPosLat}, vp.orientation);
     /** One lazy subdivision node; interior nodes use a conservative score bound. */
@@ -33,7 +33,7 @@ std::vector<mapget::TileId> selectCoverageTiles(
     auto enqueue = [&](mapget::CoverageTileRange const& range, bool inside) {
         auto box = range.bounds();
         if (!inside && coverage) {
-            auto relation = coverage->classify(box);
+            auto relation = coverage->classify(box, {}, level);
             if (relation == mapget::CoverageQuery::Relation::Outside) return;
             inside = relation == mapget::CoverageQuery::Relation::Inside;
         }

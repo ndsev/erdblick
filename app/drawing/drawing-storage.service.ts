@@ -15,6 +15,7 @@ const storedDrawingSchema = z.object({
     source: z.string(),
     draft: z.string().optional(),
     baseline: z.string().optional(),
+    implicit: z.boolean().optional(),
     pendingObject: z.object({mode: z.enum(['polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']), color: z.string(), identity: z.string(), authoring: z.object({version: z.literal(1), kind: z.string(), space: z.enum(['2d','3d']), points: z.array(z.array(z.number().finite()).min(2).max(3)).max(10000)}).passthrough()}).optional(),
     saved: z.boolean()
 }).strict();

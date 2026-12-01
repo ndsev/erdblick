@@ -150,7 +150,7 @@ describe("MapDataService incremental catalog startup", () => {
         try {
             await reload([source('Remote', 0)]);
             const local = runtime.execute({type: 'create', mapId: 'drawing-catalog', text: coreLib.drawingCoordinatesToGeoJson('0 0 local\n')});
-            service.registerVirtualSource({...local.summary!.metadata, displayName: 'local.txt'},
+            service.registerVirtualSource({...local.summary!.metadata, displayName: 'local.txt', transient: true},
                 {schemaId: local.summary!.metadata.schemaId!, bytes: local.schema!}, local.dictionary!);
             const localSummary = service.spatialExtentSummary('drawing-catalog', 'Drawing');
             expect(localSummary).toBeDefined();
@@ -163,6 +163,11 @@ describe("MapDataService incremental catalog startup", () => {
             expect(await service.reloadDataSources()).toBe(false);
             expect(service.maps.maps.has('drawing-catalog')).toBe(true);
             expect(JSON.stringify(state.exportSnapshot())).not.toContain('drawing-catalog');
+            expect(service.maps.maps.get('drawing-catalog')?.info.transient).toBe(true);
+            service.revealVirtualSource('drawing-catalog');
+            expect(service.maps.maps.get('drawing-catalog')?.info.transient).toBe(false);
+            expect(service.spatialExtentSummary('drawing-catalog', 'Drawing')).toBe(localSummary);
+            expect(owners.layerState.mapLayerConfig('drawing-catalog', 'Drawing')[0].visible).toBe(false);
             service.removeVirtualSource('drawing-catalog');
             expect(service.spatialExtentSummary('drawing-catalog', 'Drawing')).toBeUndefined();
             expect(service.maps.maps.has('Replacement')).toBe(true);

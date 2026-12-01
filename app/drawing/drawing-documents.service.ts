@@ -18,7 +18,7 @@ import type {InfoMessageRef} from '../diagnostics/info-message.model';
 
 /** Browser-backed source document; invalid drafts never replace the accepted native model. */
 export interface DrawingDocument {
-    mapId: string; name: string; sessionId: string; staged?: boolean;
+    mapId: string; name: string; sessionId: string; staged?: boolean; implicit?: boolean;
     draft: string; baseline: string; saved: boolean; busy: boolean; saving: boolean; structuredUpdating: boolean; error: string; notice: string;
     viewId: string;
     pendingObject?: StoredDrawingDocument['pendingObject'];
@@ -40,6 +40,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     workspaceRevision = 0;
     workspaceBusy: 'saving' | 'discarding' | undefined;
     trayVisible = false;
+    trayReveal?: {mapId: string; objectId: string};
     dialog: 'save' | 'close' | undefined;
     closeAfterSave = false;
     deleteTarget = '';
@@ -72,6 +73,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
 
     /** All surfaces observe one editing identity; hover and keyboard focus never write it. */
     private activate(mapId: string, objectId = '', path = ''): void {
+        if (this.trayReveal && (this.trayReveal.mapId !== mapId || this.trayReveal.objectId !== objectId)) this.trayReveal = undefined;
         if (this.editingId !== mapId || this.selectedObjectId !== objectId) this.selectedPath = '';
         this.editingId = mapId; this.selectedObjectId = objectId; this.selectedPath = path;
         this.changed.next();
@@ -177,14 +179,14 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Convert coordinate input once, then use the same GeoJSON document/session path. */
     async create(kind: DrawingFileKind, name = 'Untitled.geojson',
                  text = kind === 'geojson' ? EMPTY_DRAWING : '', saved = false,
-                 options: {openEditor?: boolean; stopInput?: () => Promise<void>; persist?: boolean; signal?: AbortSignal; staged?: boolean} = {}): Promise<DrawingDocument> {
+                 options: {openEditor?: boolean; stopInput?: () => Promise<void>; persist?: boolean; signal?: AbortSignal; staged?: boolean; implicit?: boolean} = {}): Promise<DrawingDocument> {
         options.signal?.throwIfAborted();
         if (kind === 'coordinates') {
             text = await this.sources.convertCoordinates(text);
             name = this.geoJsonName(name); saved = false;
         }
         const mapId = 'drawing-' + crypto.randomUUID();
-        const doc = await this.install({schemaVersion: 2, mapId, name, source: text, saved}, options.stopInput, options.signal, options.staged);
+        const doc = await this.install({schemaVersion: 2, mapId, name, source: text, saved, ...(options.implicit ? {implicit:true} : {})}, options.stopInput, options.signal, options.staged);
         if (options.persist !== false) this.persist(doc);
         if (options.openEditor !== false) await this.open(mapId);
         this.importKind = undefined; this.changed.next();
@@ -197,9 +199,9 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Share native/session construction between import and restoration; retain the draft and last local-save baseline separately. */
     private async install(record: StoredDrawingDocument, stopInput?: () => Promise<void>, signal?: AbortSignal, staged = false): Promise<DrawingDocument> {
         const {mapId, name, source, saved} = record;
-        await this.sources.create(mapId, source, name, false, signal, !staged);
+        await this.sources.create(mapId, source, name, false, signal, !staged, !!record.implicit && !saved);
         const doc: DrawingDocument = {mapId, name, sessionId: mapId, draft: record.draft ?? source, baseline: record.baseline ?? source,
-            saved, staged, stopInput, busy: false, saving: false, structuredUpdating: false, error: '', notice: '', viewId: this.viewState.viewIdAt(this.viewState.focusedView),
+            saved, staged, implicit:record.implicit, stopInput, busy: false, saving: false, structuredUpdating: false, error: '', notice: '', viewId: this.viewState.viewIdAt(this.viewState.focusedView),
             pendingObject: record.pendingObject, revision: 0, subscription: new Subscription(), pending: Promise.resolve(),
             storagePending: false, storageError: '', structuredPending: false};
         this.documents.set(mapId, doc);
@@ -312,6 +314,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             const baseline = doc.baseline, saved = doc.saved;
             doc.baseline = text; doc.saved = true;
             if (!this.persist(doc)) { doc.baseline = baseline; doc.saved = saved; return false; }
+            this.sources.reveal(doc.mapId);
             doc.notice = 'Saved locally.';
             return true;
         } catch (error) {
@@ -402,18 +405,25 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     /** Drain the captured input owner before explicitly changing the editing target. */
-    async selectDocument(mapId: string): Promise<void> {
+    async selectDocument(mapId: string, producer = false): Promise<void> {
         if (!this.documents.has(mapId)) throw new Error('Drawing not found.');
         if (this.workspaceBusy) throw new Error('Finish the current workspace operation before changing its target.');
-        if (this.activeId !== mapId) await this.documents.get(this.activeId)?.stopInput?.();
+        if (!producer && this.activeId !== mapId) await this.documents.get(this.activeId)?.stopInput?.();
         if (!this.documents.has(mapId)) throw new Error('Drawing no longer exists.');
         this.activate(mapId, this.activeId === mapId ? this.selectedObjectId : '');
     }
 
-    /** Select an object from the map, tray, Quick or MCP without maintaining component-local selections. */
-    async selectObject(mapId: string, objectId: string, path = ''): Promise<void> {
-        await this.selectDocument(mapId);
+    /** Select one shared target. The tool producer may have already drained input for an intentional handoff. */
+    async selectObject(mapId: string, objectId: string, path = '', producer = false): Promise<void> {
+        await this.selectDocument(mapId, producer);
         this.activate(mapId, objectId, path);
+    }
+
+    /** Explicit map selection reveals one row without scanning the document in the UI. */
+    revealInTray(mapId: string, objectId: string): void {
+        this.openTray([...this.workingIds, mapId]);
+        this.trayReveal = {mapId, objectId};
+        this.changed.next();
     }
 
     /** One bounded working set, independent of whether its documents have been saved. */
@@ -496,7 +506,19 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
 
     /** Save a named workspace directly; first Save and layout changes use the labeled form. */
     async saveWorkspace(): Promise<boolean> {
+        // A workspace containing named documents already has storage owners. Save
+        // back to those owners; only an explicit Save options action repacks them.
+        const members = this.workingDocuments;
         const collection = this.storage.collectionFor(this.workingIds[0] ?? '');
+        const wholeCollection = collection?.documents.length === members.length && collection.documents.every(member => this.workingIds.includes(member.mapId));
+        if (members.length && members.every(doc => doc.saved) && !(wholeCollection && collection?.layout === 'separate')) {
+            if (this.workspaceBusy) return false;
+            this.workspaceBusy = 'saving'; this.changed.next();
+            try {
+                for (const doc of members) if (!await this.save(doc)) return false;
+                this.finishSave(); return true;
+            } finally { this.workspaceBusy = undefined; this.changed.next(); }
+        }
         if (!collection || collection.documents.length !== this.workingIds.length ||
             collection.documents.some(member => !this.workingIds.includes(member.mapId))) {
             await this.requestSave(); return false;
@@ -612,7 +634,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         const source = this.sources.sources.get(doc.mapId)?.text;
         if (!this.documents.has(doc.mapId) || source === undefined) return false;
         try {
-            this.storage.save({schemaVersion: 2, mapId: doc.mapId, name: doc.name, source, ...(doc.pendingObject ? {pendingObject: doc.pendingObject} : {}),
+            this.storage.save({schemaVersion: 2, mapId: doc.mapId, name: doc.name, source, ...(doc.implicit ? {implicit:true} : {}), ...(doc.pendingObject ? {pendingObject: doc.pendingObject} : {}),
                 ...(doc.draft !== source ? {draft: doc.draft} : {}),
                 ...(doc.baseline !== source ? {baseline: doc.baseline} : {}), saved: doc.saved});
             doc.storageError = '';

@@ -667,6 +667,81 @@ std::string DrawingSource::commitStage()
 void DrawingSource::cancelStage() { prepared_.reset(); }
 
 std::string DrawingSource::replace(std::string const& text) { return install(text); }
+
+std::string DrawingSource::preview(std::string const& text)
+{
+    if (text.size() > MaxBytes) invalid("Preview", "maximum supported input is 32 MiB");
+    auto request = parseJson(text);
+    auto feature = request.value("feature", Json(nullptr));
+    if (feature.is_object() && request.contains("edit")) {
+        auto path = request["edit"].at("path").get<std::string>();
+        if (!path.starts_with("/geometry/") && !path.starts_with("/erdblick:drawing/"))
+            invalid("Preview", "edit must target a geometry control");
+        Json::json_pointer pointer(path);
+        auto& parent = feature.at(pointer.parent_pointer());
+        bool closed = parent.is_array() && parent.size() >= 4 && parent.front() == parent.back();
+        feature.at(pointer) = request["edit"].at("position");
+        if (closed && pointer.back() == "0") parent.back() = parent.front();
+    }
+    auto author = feature.is_object() ? feature.value("erdblick:drawing", Json(nullptr)) : request.at("authoring");
+    if (!author.is_object() || author.value("version", 0) != 1 ||
+        (author.value("space", "") != "2d" && author.value("space", "") != "3d"))
+        invalid("Preview", "expected version 1 authoring with explicit 2D or 3D space");
+    auto ordinary = feature.is_object() ? feature.value("geometry", Json(nullptr)) : Json(nullptr);
+    if (!feature.is_object() && request.contains("strokeToleranceMeters"))
+        author = filterDrawingStroke(std::move(author), request.at("strokeToleranceMeters"));
+    bool visible = request.value("visible", false), tail = false;
+    auto kind = author.value("kind", "ordinary");
+    auto points = author.value("points", Json::array());
+    if (!feature.is_object() && request.contains("cursor") && !request["cursor"].is_null() && !points.empty()) {
+        auto const& cursor = request["cursor"];
+        auto const& last = points.back();
+        bool same = cursor[0] == last[0] && cursor[1] == last[1] && (cursor.size() > 2 ? cursor[2].get<double>() : 0.0) == (last.size() > 2 ? last[2].get<double>() : 0.0);
+        if (!same && (kind != "ellipse" || points.size() < 2)) { points.push_back(cursor); tail = true; }
+    }
+    author["points"] = points;
+    if (!feature.is_object() && kind == "polygon" && points.size() < 3) author["kind"] = "polyline";
+    auto minimum = kind == "point" || kind == "annotation" ? 1u : 2u;
+    Json evaluated = {{"geometry",nullptr},{"decorations",Json::array()},
+        {"metrics",{{"lengthMeters",0},{"perimeterMeters",0},{"areaSquareMeters",nullptr},{"anglesDegrees",Json::array()}}},
+        {"stats",{{"evaluatedSegments",0},{"reusedSegments",0},{"presentationLimited",false}}}};
+    if (kind == "ordinary" || points.size() >= minimum)
+        evaluated = previewSession_.evaluate(author, ordinary, request.value("toleranceMeters", 0.02),
+            tail && author["kind"] == "polyline", visible);
+    else previewSession_.clear();
+    auto metrics = std::move(evaluated["metrics"]);
+    metrics["tailMeters"] = tail ? metrics.value("lastSegmentMeters", 0.0) : 0.0;
+    metrics.erase("lastSegmentMeters");
+    // Only the last vertex angle is needed by the live readout. Full object metrics remain
+    // available on the authoritative document, never copied through the pointer channel.
+    if (metrics["anglesDegrees"].size() > 1) metrics["anglesDegrees"] = Json::array({metrics["anglesDegrees"].back()});
+    std::vector<Row> rows;
+    if (visible && !evaluated["geometry"].is_null()) {
+        Row row;
+        row.id = 1;
+        Json parts = Json::array(); size_t vertices = 0;
+        geometryParts(evaluated["geometry"], parts, vertices, "/preview");
+        row.geometry = parts.empty() ? Json(nullptr) : parts.size() == 1 ? std::move(parts.front()) :
+            Json{{"type","GeometryCollection"},{"geometries",std::move(parts)}};
+        row.properties = feature.is_object() ? feature.value("properties", Json::object()) : Json::object();
+        if (!row.properties.is_object()) row.properties = Json::object();
+        row.properties["color"] = request.at("color"); row.properties["preview"] = true;
+        row.properties["role"] = "cursor-segment";
+        row.decorations = std::move(evaluated["decorations"]);
+        row.markerPaths = Json::array(); row.metrics = metrics;
+        row.feature = {{"type","Feature"},{"geometry",row.geometry},{"properties",row.properties}};
+        row.value = {{"description",""},{"role","cursor-segment"},{"geometryType",row.geometry.is_null() ? "" : row.geometry.value("type","")},
+                     {"position",nullptr},{"visible",true}};
+        eachPosition(row.geometry,[&](Json const& p){if(row.value["position"].is_null())row.value["position"]=p;});
+        row.value["vertexCount"] = vertices;
+        rows.push_back(std::move(row));
+    }
+    auto model = materialize(rows);
+    rows_ = std::move(rows); model_ = std::move(model); ++revision_;
+    return Json{{"summary",Json::parse(describe())},{"metrics",std::move(metrics)},
+                {"stats",std::move(evaluated["stats"])}}.dump();
+}
+
 std::string DrawingSource::source() const { return source_; }
 
 std::string DrawingSource::checkpoint() const
@@ -981,6 +1056,8 @@ std::string DrawingSource::editObjects(std::string const& text)
         auto type = operation.at("type").get<std::string>();
         if (type == "insert") {
             auto feature = operation.at("feature");
+            if (operation.contains("strokeToleranceMeters"))
+                feature["erdblick:drawing"] = filterDrawingStroke(feature.at("erdblick:drawing"), operation.at("strokeToleranceMeters"));
             if (recognizedAuthoring(feature)) {
                 auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature.value("geometry", Json(nullptr)));
                 feature["geometry"] = evaluated["geometry"]; feature["erdblick:drawing"] = evaluated["authoring"];
@@ -1007,6 +1084,12 @@ std::string DrawingSource::editObjects(std::string const& text)
                 feature["erdblick:drawing"] = {{"version", 1}, {"kind", "ordinary"}};
             }
             feature["erdblick:drawing"].merge_patch(operation.at("value"));
+            // A complete control sequence also replaces its segment-indexed curve map.
+            // Merge-patching an empty map would retain curves on removed endpoints.
+            if (operation.at("value").contains("points") && operation.at("value").contains("curves"))
+                feature["erdblick:drawing"]["curves"] = operation["value"]["curves"];
+            if (operation.contains("strokeToleranceMeters"))
+                feature["erdblick:drawing"] = filterDrawingStroke(feature["erdblick:drawing"], operation.at("strokeToleranceMeters"));
         } else if (type == "height") {
             double meters=operation.at("meters");
             if(!std::isfinite(meters))invalid("Height","expected finite ellipsoidal meters");

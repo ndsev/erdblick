@@ -66,3 +66,17 @@ TEST_CASE("A distant eligible island receives capacity at the finest level", "[c
     mapget::CoverageQuery unknown(layer);
     CHECK(selectCoverageTiles(vp, 15, 200, &unknown) == selectCoverageTiles(vp, 15, 200));
 }
+
+TEST_CASE("Coverage capacity uses only the requested data level even if another level is unknown", "[coverage-selection]")
+{
+    auto coarse = mapget::TileId::fromTileXY(10, 10, 9);
+    auto inside = mapget::TileId::fromTileXY(160, 160, 13);
+    mapget::LayerInfo layer;
+    layer.coverageByLevel_ = std::map<int, mapget::LevelCoverage>{
+        {9, {{{coarse, coarse, {}}}, true}}, {13, {{{inside, inside, {}}}, true}}, {15, {{}, false}}};
+    mapget::CoverageQuery query(layer);
+    Viewport viewport{-85, -180, 360, 170, 0, 0, 0};
+    CHECK_FALSE(query.complete());
+    CHECK(selectCoverageTiles(viewport, 13, 20, &query) == std::vector<mapget::TileId>{inside});
+    CHECK(selectCoverageTiles(viewport, 15, 2, &query) == selectCoverageTiles(viewport, 15, 2));
+}

@@ -18,10 +18,9 @@ drawing-tray { margin-top: 8px; }
 .measure-readout { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 3px 8px; border-top: 1px solid var(--p-content-border-color); color: var(--p-text-muted-color); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 16px; }
 .measure-readout strong { color: var(--p-text-color); font-weight: 600; }
 .measure-readout button { width: 28px; height: 28px; }
+.curve-controls button { width: auto; height: auto; min-height: 28px; max-width: 100%; padding: 3px 8px; font-size: 12px; white-space: normal; }
 .spacer { flex: 1; }
 .snap-indicator { color: var(--p-primary-color); }
-.annotation-input { display: flex; gap: .4rem; align-items: center; padding: .4rem; }
-.annotation-input input { min-width: 0; flex: 1; }
 .context-notice { padding: .4rem; font-size: .8rem; }
 .tool-options { width: min(320px,calc(100vw - 48px)); max-height: 75vh; overflow: auto; font-size: .85rem; }
 .tool-options p { color: var(--p-text-muted-color); line-height: 1.5; margin: .5rem 0; }

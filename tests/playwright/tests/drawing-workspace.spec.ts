@@ -36,12 +36,13 @@ test('draws before naming, saves a collection, restores it, drags an annotation 
     const a={x:bounds.x+bounds.width*.18,y:bounds.y+bounds.height*.4}, b={x:a.x+100,y:a.y+40};
     await page.mouse.click(a.x,a.y);await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
     await page.mouse.click(b.x,b.y);await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
-    await expect.poll(async()=>{const docs=await action(page,'list');return docs.documents.length ? (await action(page,'objects',{mapId:docs.documents[0].mapId})).total : 0;}).toBe(1);
+    await expect(async()=>{const docs=await action(page,'list');expect(docs.documents).toHaveLength(1);expect((await action(page,'objects',{mapId:docs.documents[0].mapId})).total).toBe(1);}).toPass();
     await expect.poll(()=>page.evaluate(()=>window.ebDebug.subsetRenderPresentation().labels)).toBeGreaterThanOrEqual(1);
     await toolbar.getByTestId('drawing-tool-annotation').click();
     const label={x:a.x,y:a.y+150};await page.mouse.click(label.x,label.y);
-    await toolbar.getByLabel('Text',{exact:true}).fill('Über <b>plain text</b>');await toolbar.getByRole('button',{name:'Place annotation',exact:true}).click();
-    await expect.poll(async()=>{const docs=await action(page,'list');return (await action(page,'objects',{mapId:docs.documents[0].mapId})).total;}).toBe(2);
+    const annotation=page.getByTestId('drawing-annotation-popover');
+    await annotation.getByRole('textbox',{name:'Annotation text',exact:true}).fill('Über <b>plain text</b>');await annotation.getByRole('button',{name:'Add annotation',exact:true}).click();
+    await expect(async()=>{const docs=await action(page,'list');expect((await action(page,'objects',{mapId:docs.documents[0].mapId})).total).toBe(2);}).toPass();
     await page.getByRole('button',{name:'Save workspace',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'Save workspace',exact:true});await dialog.getByLabel('Name',{exact:true}).fill('Survey');
     await dialog.getByLabel('Collection · one document per object').check();await dialog.getByTestId('drawing-save-confirm').click();await expect(dialog).toBeHidden();
@@ -61,7 +62,10 @@ test('draws before naming, saves a collection, restores it, drags an annotation 
     await page.mouse.move(label.x,label.y);await page.mouse.down();await page.mouse.move(label.x+45,label.y+30,{steps:8});await page.mouse.up();
     await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[1].mapId,objectId:id})).text).revision).toBeGreaterThan(JSON.parse(before.text).revision);}).toPass({timeout:10000});
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();
-    await expect.poll(async()=>JSON.parse((await action(page,'read',{mapId:docs[1].mapId,objectId:id})).text).feature).toEqual(JSON.parse(before.text).feature);
+    // Undo may replace the revision while the first read is in flight; retry that read too.
+    await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[1].mapId,objectId:id})).text).feature).toEqual(JSON.parse(before.text).feature);}).toPass({timeout:10000});
+    // History drains and pauses pointer input; Resume explicitly before selecting a vertex.
+    await toolbar.getByRole('button',{name:'Resume drawing',exact:true}).click();
     await page.mouse.click(label.x,label.y);
     await toolbar.getByTestId('drawing-options-toggle').click();
     await page.getByRole('button',{name:'Move selected vertex',exact:true}).click();
@@ -70,6 +74,14 @@ test('draws before naming, saves a collection, restores it, drags an annotation 
     await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[1].mapId,objectId:id})).text).feature.geometry).not.toEqual(JSON.parse(before.text).feature.geometry);}).toPass();
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();
     await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[1].mapId,objectId:id})).text).feature).toEqual(JSON.parse(before.text).feature);}).toPass();
+    // Selecting another collection member must transfer input rather than cancel
+    // the intentional handoff as though it were a stale edit completion.
+    await tray.getByRole('button',{name:'Edit object in map',exact:true}).first().click();
+    await expect.poll(async()=>(await action(page,'list')).activeId).toBe(docs[0].mapId);
+    await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toBeVisible();
+    await row.getByRole('button',{name:'Edit object in map',exact:true}).click();
+    await expect.poll(async()=>(await action(page,'list')).activeId).toBe(docs[1].mapId);
+    await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toBeVisible();
     await row.getByRole('button',{name:'Delete object',exact:true}).click();await expect(row.getByRole('button',{name:'Delete object',exact:true})).toHaveCount(0);
     await expect(tray.getByRole('grid',{name:'Workspace objects'})).toBeFocused();
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();await expect(row.getByRole('button',{name:'Delete object',exact:true})).toHaveCount(1);
@@ -142,6 +154,17 @@ test('uses drawing actions through real remote MCP and the document WebMCP adapt
     const captured=await client.call('viewer_drawing_list',{clientId});
     const result=await page.evaluate(async({mapId,revision})=>(window as any).drawingDocumentTools.viewer_drawing_edit.execute({mapId,revision,operations:[{type:'insert',feature:{type:'Feature',geometry:{type:'Point',coordinates:[0,0]},properties:{name:'Document adapter'}}}]},{signal:new AbortController().signal}),{mapId,revision:objects.structuredContent.revision});
     expect(result.isError).not.toBe(true);
+    const beforeStroke=await client.call('viewer_drawing_objects',{clientId,mapId});
+    const points=Array.from({length:100},(_,i)=>[i*.00001,Math.sin(i)*.000001]);
+    const stroke=await client.call('viewer_drawing_edit',{clientId,mapId,revision:beforeStroke.structuredContent.revision,operations:[{
+        type:'insert',strokeToleranceMeters:1,feature:{type:'Feature',geometry:null,properties:{name:'Filtered stroke'},
+            'erdblick:drawing':{version:1,kind:'polyline',space:'2d',points}}
+    }]});
+    expect(stroke.isError).not.toBe(true);
+    const strokeRows=await client.call('viewer_drawing_objects',{clientId,mapId});
+    const strokeId=strokeRows.structuredContent.rows.find((row:any)=>row.description==='Filtered stroke').id;
+    const strokeRead=await client.call('viewer_drawing_read',{clientId,mapId,objectId:strokeId});
+    expect(JSON.parse(strokeRead.structuredContent.text).feature['erdblick:drawing'].points.length).toBeLessThan(10);
     const read=await client.call('viewer_drawing_read',{clientId,mapId});expect(read.structuredContent.text).toContain('Document adapter');
     const stale=await client.call('viewer_drawing_workspace',{clientId,action:'save',workspace:captured.structuredContent.workspace,name:'Stale save',layout:'one'});
     expect(stale.isError).toBe(true);
@@ -273,7 +296,7 @@ test('guides 3D plane setup, pauses on a mode switch, and cancels an empty annot
     expect(objects.rows[0].space).toBe('3d');
     await toolbar.getByTestId('drawing-tool-annotation').click();
     await page.mouse.click(a.x,a.y+100);
-    const input=toolbar.getByRole('textbox',{name:'Text',exact:true});await expect(input).toBeFocused();
+    const input=page.getByTestId('drawing-annotation-popover').getByRole('textbox',{name:'Annotation text',exact:true});await expect(input).toBeFocused();
     await input.fill('Uncommitted label');await input.press('Escape');
     await expect(input).toHaveCount(0);
     await expect.poll(async()=>(await action(page,'objects',{mapId:docs.activeId})).total).toBe(1);

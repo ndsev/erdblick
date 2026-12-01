@@ -417,11 +417,11 @@ export class FilterSubscriptionRef {
         this.owner.releaseFilterSubscription(this);
     }
 
-    /** Internal canonical request object serialized into `/interactive`. */
-    requestJson(): Record<string, unknown> {
+    /** Canonical request for pending coverage, or all coverage when batching a local source revision. */
+    requestJson(includeAccepted = false): Record<string, unknown> {
         const partitions = this.coverageValue.partitions
             .filter(partition =>
-                this.pendingPartitionKeys.has(partitionKey(partition))
+                includeAccepted || this.pendingPartitionKeys.has(partitionKey(partition))
             );
         const pending = new Set(partitions.map(partitionKey));
         const priorityPartitions =

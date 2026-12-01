@@ -54,7 +54,12 @@ import {DrawingRow} from './drawing.model';
 `,styles:[`:host{display:block;max-width:100%}.objects-tray{display:flex;flex-direction:column;resize:both;overflow:hidden;min-width:min(280px,100%);min-height:min(160px,var(--tray-max-height,60vh));max-width:100%;max-height:var(--tray-max-height,60vh);border:1px solid var(--p-content-border-color);border-radius:6px;background:var(--p-content-background);box-shadow:0 2px 10px #0003}.objects-tray.collapsed{resize:none;min-height:0}.tray-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto}.objects-tray>header,.objects-tray>footer,.tray-target,.tray-add{flex-shrink:0}header{display:flex;align-items:center;gap:.25rem;padding:.2rem}header strong{flex:1}small{color:var(--p-text-muted-color);font-weight:400}header button{width:32px;height:32px;padding:.2rem}.tray-target{display:flex;align-items:center;padding:0 .6rem;font-size:.8rem;background:var(--p-highlight-background);gap:.5rem}.tray-target button{margin-left:auto}.tray-add{padding:.3rem}.tray-add p-select{width:100%;font-size:.8rem}.tray-viewport{flex:1;min-height:36px;overflow:auto;position:relative}.tray-spacer{position:relative}.tray-row{display:flex;align-items:center;position:absolute;height:36px;left:0;right:0;padding:0 .25rem;gap:.1rem;border-bottom:1px solid var(--p-content-border-color)}.tray-row button{background:transparent;color:inherit;border:0;border-radius:4px;min-width:30px;min-height:30px;padding:.3rem;cursor:pointer}.tray-row button:hover{background:var(--p-content-hover-background)}.tray-row .row-main{flex:1;display:flex;align-items:center;gap:.4rem;min-width:0;text-align:left}.row-main span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.document-row{font-weight:600;background:var(--p-content-hover-background)}.selected{background:var(--p-highlight-background);color:var(--p-highlight-color)}.focused{outline:2px solid var(--p-primary-color);outline-offset:-2px}footer{display:flex;justify-content:space-between;font-size:.75rem;color:var(--p-text-muted-color);padding:.25rem .5rem}footer button{background:transparent;border:0;color:inherit;min-width:32px;min-height:24px;cursor:nwse-resize}`]})
 export class DrawingTrayComponent implements OnDestroy {
     @Input() collapsed=false;
-    @ViewChild('viewport') viewport?:ElementRef<HTMLElement>;
+    viewport?:ElementRef<HTMLElement>;
+    /** A collapsed or previously hidden tray may attach after the map selection event. */
+    @ViewChild('viewport') set viewportElement(value:ElementRef<HTMLElement>|undefined) {
+        this.viewport = value;
+        if (value) queueMicrotask(() => { void this.revealSelection(); });
+    }
     readonly rowHeight=36;
     visible:TrayRow[]=[];
     focusedKey='';
@@ -66,11 +71,36 @@ export class DrawingTrayComponent implements OnDestroy {
     private filterTimer?:ReturnType<typeof setTimeout>;
     private serial=0;
     private signature='';
+    private revealed?:DrawingDocumentsService['trayReveal'];
+    private revealing?:DrawingDocumentsService['trayReveal'];
+    private destroyed=false;
     private readonly subscription:Subscription;
     /** Document changes invalidate only the visible window, not a full 100,000-object model. */
     constructor(public readonly documents:DrawingDocumentsService,public readonly tools:DrawingToolsService,private readonly cdr:ChangeDetectorRef){
-        this.subscription=documents.changed.subscribe(()=>{const key=documents.workingIds.map(id=>id+':'+documents.sources.sources.get(id)?.summary.revision+':'+documents.documents.get(id)?.name+':'+documents.dirty(documents.documents.get(id)!)).join('|');if(key!==this.signature){this.signature=key;void this.windowRows();}this.cdr.markForCheck();});
+        this.subscription=documents.changed.subscribe(()=>{const key=documents.workingIds.map(id=>id+':'+documents.sources.sources.get(id)?.summary.revision+':'+documents.documents.get(id)?.name+':'+documents.dirty(documents.documents.get(id)!)).join('|');if(key!==this.signature){this.signature=key;void this.windowRows();}void this.revealSelection();this.cdr.markForCheck();});
         queueMicrotask(()=>void this.windowRows());
+    }
+    /** Locate a picked object through its native ordinal, then load only its visible window. */
+    private async revealSelection():Promise<void> {
+        const request=this.documents.trayReveal,viewport=this.viewport?.nativeElement;
+        if(!request||request===this.revealed||request===this.revealing||!viewport||this.destroyed)return;
+        this.revealing=request;
+        try {
+            const branch=await this.documents.sources.branch(request.mapId,{id:request.objectId,count:1});
+            if(this.destroyed||this.documents.trayReveal!==request||this.viewport?.nativeElement!==viewport||!branch.row)return;
+            let index=branch.row.ordinal;
+            for(const id of this.documents.workingIds){if(id===request.mapId)break;index+=1+(this.documents.sources.sources.get(id)?.summary.rowCount??0);}
+            // A map pick is explicit: a stale filter must not conceal its selected row.
+            clearTimeout(this.filterTimer);this.query='';this.searchRevision='';this.searchStatus='';
+            this.focusedKey=`tray-${request.mapId}-${request.objectId}`;
+            this.cdr.detectChanges();
+            const top=index*this.rowHeight;
+            if(top<viewport.scrollTop)viewport.scrollTop=top;
+            else if(top+this.rowHeight>viewport.scrollTop+viewport.clientHeight)viewport.scrollTop=top+this.rowHeight-viewport.clientHeight;
+            await this.windowRows();
+            this.revealed=request;
+        } catch(error) { if(!this.destroyed&&this.documents.trayReveal===request)this.documents.notify('tray-selection',String(error)); }
+        finally { if(this.revealing===request)this.revealing=undefined; }
     }
     get available(){return [...this.documents.documents.values()].filter(doc=>!doc.staged&&!this.documents.workingIds.includes(doc.mapId));}
     get objectCount():number{return this.documents.workingIds.reduce((count,id)=>count+(this.documents.sources.sources.get(id)?.summary.rowCount??0),0);}
@@ -191,7 +221,7 @@ export class DrawingTrayComponent implements OnDestroy {
         await this.windowRows();const next=this.visible.find(row=>row.index===index);if(next){this.focusedKey=next.key;this.hover(next);this.cdr.markForCheck();}
     }
     /** Retire outstanding pages and only this surface's hover. */
-    ngOnDestroy():void{++this.serial;clearTimeout(this.filterTimer);this.tools.highlight('');this.subscription.unsubscribe();}
+    ngOnDestroy():void{this.destroyed=true;++this.serial;clearTimeout(this.filterTimer);this.tools.highlight('');this.subscription.unsubscribe();}
 }
 /** Fixed-height virtual row; headers and objects share a stable workspace-relative index. */
 interface TrayRow{key:string;index:number;mapId:string;name:string;dirty?:boolean;row?:DrawingRow;}

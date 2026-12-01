@@ -61,10 +61,13 @@ import {DrawingToolsService} from './drawing-tools.service';
                         @if ((metrics.angleCount || 0) > 100 && measurements.angles) { <p>Showing the first 100 vertex angles of {{metrics.angleCount}}.</p> }
                         @if (measurements.ticks) { <p>Markers follow the saved interval. At low zoom, a spaced subset is shown across the visible path.</p> }
                     }
-                    @if (author?.kind === 'polyline' && selectedSegment !== undefined) {
+                    @if (author?.kind === 'polyline') {
+                        @if (selectedSegment !== undefined && selectedSegment < (branch?.controlCount || 0) - 1) {
                         <div class="detail-actions"><span>Segment {{selectedSegment + 1}}</span>
                             <button pButton type="button" [text]="true" [disabled]="disabled" (click)="curve(true)">Add curve handles</button>
                             <button pButton type="button" [text]="true" [disabled]="disabled" (click)="curve(false)">Straighten</button></div>
+                        <p>Use Edit in map, then drag either curve handle to bend the line.</p>
+                        } @else { <p>To add a curve, select a segment under Control vertices, or use Edit in map and click the line.</p> }
                     }
                     <div role="tree" aria-label="GeoJSON structure" (keydown)="treeKey($event)" (focusin)="treeFocus($event)">
                         @if (author && author.kind !== 'ordinary') {

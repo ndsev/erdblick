@@ -35,6 +35,42 @@ function fixture(foreign = false) {
 afterEach(() => vi.useRealTimers());
 
 describe("DeckPicking lifetime", () => {
+    it('refreshes a stationary hover after accepted geometry arrives without polling active tools', async () => {
+        vi.useFakeTimers(); const h = fixture();
+        h.deck.pickObjectAsync.mockResolvedValueOnce(null);
+        h.picking.pointerEnter(); h.picking.pointerMove({x:30,y:40},0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.picking.cursor({isDragging:false})).toBe('grab');
+        h.resolvePick(h.hit); h.picking.sceneChanged();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.picking.cursor({isDragging:false})).toBe('pointer');
+        expect(h.deck.pickObjectAsync).toHaveBeenCalledTimes(2);
+        h.picking.setToolCursor('crosshair');
+        h.picking.sceneChanged(); await vi.advanceTimersByTimeAsync(200);
+        expect(h.deck.pickObjectAsync).toHaveBeenCalledTimes(2);
+        h.picking.destroy();
+    });
+
+    it('gives tools cursor and hover ownership, rejects late picks and resumes inspection at the stationary pointer', async () => {
+        vi.useFakeTimers(); const h = fixture();
+        h.picking.pointerEnter(); h.picking.pointerMove({x:30,y:40},0);
+        await vi.advanceTimersByTimeAsync(20);
+        h.picking.setToolCursor('crosshair');
+        expect(h.picking.cursor({isDragging:false})).toBe('crosshair');
+        h.onHover.mockClear(); h.resolvePick(h.hit);
+        h.picking.pointerMove({x:50,y:60},0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.onHover).not.toHaveBeenCalled(); expect(h.deck.pickObjectAsync).toHaveBeenCalledOnce();
+        expect(h.picking.hoveredFeatureIds.value).toEqual([]);
+        h.picking.setToolCursor('text'); expect(h.picking.cursor({isDragging:false})).toBe('text');
+        h.picking.setToolCursor(undefined);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.deck.pickObjectAsync).toHaveBeenLastCalledWith(expect.objectContaining({x:50,y:60}));
+        expect(h.picking.hoveredFeatureIds.value).toEqual([{mapTileKey:'tile',featureId:'feature'}]);
+        expect(h.picking.cursor({isDragging:false})).toBe('pointer');
+        h.picking.destroy();
+    });
+
     it("resolves foreign references through the application boundary before returning drill results", async () => {
         const h = fixture(true);
         h.deck.pickMultipleObjects.mockReturnValue([h.hit]);

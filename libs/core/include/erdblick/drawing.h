@@ -6,9 +6,27 @@
 #include <nlohmann/json.hpp>
 #include <map>
 #include <optional>
+#include <memory>
 
 namespace erdblick
 {
+
+struct DrawingShapeCache;
+
+/** Retained physical segment evaluations; presentation detail never changes physical metrics. */
+class DrawingShapeSession
+{
+public:
+    DrawingShapeSession();
+    ~DrawingShapeSession();
+    /** Evaluate changed segments and return bounded preview geometry without JSON serialization. */
+    nlohmann::json evaluate(nlohmann::json author, nlohmann::json const& ordinary,
+                            double toleranceMeters, bool tailOnly, bool visible = true);
+    /** Release samples when the current input has too few controls to form a path. */
+    void clear();
+private:
+    std::unique_ptr<DrawingShapeCache> cache_;
+};
 
 /** Browser-owned, transactional file document projected into one mapget object partition. */
 class DrawingSource
@@ -18,6 +36,8 @@ public:
     explicit DrawingSource(std::string mapId);
     /** Validate a candidate completely before replacing the accepted source/model. */
     std::string replace(std::string const& source);
+    /** Publish already evaluated transient geometry, bypassing the document import boundary. */
+    std::string preview(std::string const& request);
     /** Return paged file-order rows, avoiding a full document copy for a virtual list. */
     std::string rows(uint32_t offset, uint32_t count) const;
     /** Return accepted revision, bounds, row count, and source metadata. */
@@ -100,12 +120,15 @@ private:
     std::map<std::string, std::vector<uint64_t>> legacyIdentities_;
     std::optional<Prepared> prepared_;
     bool staging_ = false;
+    DrawingShapeSession previewSession_;
 };
 
 nlohmann::json drawingPolygonGeometry(nlohmann::json ring);
 /** Rebuild visible interval markers from cached evaluated samples, without parsing or resampling source. */
 nlohmann::json drawingMarkerDecorations(nlohmann::json const& paths, nlohmann::json const& author, nlohmann::json const& viewport = nullptr);
 nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary = nullptr);
+/** Smooth freehand jitter and simplify controls within a captured physical error budget. */
+nlohmann::json filterDrawingStroke(nlohmann::json author, double toleranceMeters);
 /** Edit control vertices/curves using the same physical/geodesic interpolation as evaluation. */
 nlohmann::json editDrawingControls(nlohmann::json author, nlohmann::json const& operation);
 std::string drawingCompose(std::string const& text, bool separate);
@@ -114,6 +137,9 @@ std::string drawingPlane(std::string const& text);
 
 /** Horizontal WGS84 ellipsoidal distance in meters; boundary arguments are longitude/latitude. */
 double drawingDistance(double lon1, double lat1, double lon2, double lat2);
+/** Physical chord used only for pointer spacing and duplicate suppression, not path measurement. */
+double drawingPointDistance(double lon1, double lat1, double height1,
+                            double lon2, double lat2, double height2);
 
 /** Import-only coordinate codec; the returned GeoJSON replaces the coordinate text. */
 std::string drawingCoordinatesToGeoJson(std::string const& text);

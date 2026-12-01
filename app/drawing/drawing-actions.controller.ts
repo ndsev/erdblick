@@ -9,12 +9,13 @@ import {ViewerActionFailure} from '../action/viewer-action-relay.contract';
 
 const id = z.string().min(1).max(128);
 const revision = z.number().int().nonnegative();
+const strokeToleranceMeters = z.number().finite().positive().max(50000).optional();
 const workspace = z.object({workspaceId:id,workspaceRevision:revision,members:z.array(z.object({mapId:id,revision,draftRevision:revision})).max(1000)});
 const edit = z.discriminatedUnion('type', [
-    z.object({type: z.literal('insert'), feature: z.object({type: z.literal('Feature'), geometry: z.unknown(), properties: z.record(z.string(), z.unknown()).nullable()}).catchall(z.unknown())}),
+    z.object({type: z.literal('insert'), strokeToleranceMeters, feature: z.object({type: z.literal('Feature'), geometry: z.unknown(), properties: z.record(z.string(), z.unknown()).nullable()}).catchall(z.unknown())}),
     z.object({type: z.literal('delete'), id}), z.object({type: z.literal('convert'), id}),
     z.object({type: z.literal('visibility'), id, visible: z.boolean()}),
-    z.object({type: z.literal('author'), id, value: z.record(z.string(), z.unknown())}),
+    z.object({type: z.literal('author'), id, value: z.record(z.string(), z.unknown()), strokeToleranceMeters}),
     z.object({type: z.literal('set'), id, path: z.string().max(4096), value: z.unknown(), preserveGeometry: z.boolean().optional()}),
     z.object({type:z.literal('setExact'),id,path:z.string().max(4096),text:z.string().max(8192)}),
     z.object({type:z.literal('height'),id,meters:z.number().finite()}),

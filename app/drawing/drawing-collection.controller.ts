@@ -58,6 +58,7 @@ export async function saveDrawingCollection(owner: DrawingDocumentsService, stor
         for (let index = 0; index < members.length; ++index) {
             const doc = members[index]; doc.name = records[index].name; doc.saved = true; doc.baseline = doc.draft;
             owner.sources.rename(doc.mapId, doc.name);
+            owner.sources.reveal(doc.mapId);
             owner.sources.publishSource(doc.mapId); doc.staged=false;
             clearTimeout(doc.storageTimer); doc.storagePending = false; doc.storageError = '';
         }

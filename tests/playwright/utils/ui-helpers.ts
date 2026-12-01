@@ -244,9 +244,11 @@ export async function closeLayerDialog(page: Page): Promise<void> {
         return;
     }
 
-    const toggle = page.getByTestId('maps-toggle');
-    if (await toggle.isVisible()) await toggle.click();
-    else await dialog.locator('.close-maps-button button').click();
+    // The mobile menubar covers the desktop toggle's host without hiding it.
+    // Prefer the panel's visible close control before falling back to that toggle.
+    const close = dialog.locator('.close-maps-button button');
+    if (await close.isVisible()) await close.click();
+    else await page.getByTestId('maps-toggle').click();
     await expect(dialog).toBeHidden();
 }
 

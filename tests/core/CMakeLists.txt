@@ -32,6 +32,7 @@ catch_discover_tests(test.erdblick)
 
 add_executable(test.erdblick-style-plan
   test-drawing.cpp
+  test-drawing-preview.cpp
   test-style-authoring.cpp
   test-style-filter-plan.cpp)
 

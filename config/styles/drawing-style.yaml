@@ -53,6 +53,10 @@ rules:
     label-size: 13
     label-font-weight: 600
     label-pixel-offset: [0, -14]
+    first-of:
+      - attribute-filter: "role == 'angle-label'"
+        label-pixel-offset: [0, 0]
+      - {}
     label-background: true
     label-background-color: '#17212e'
     label-background-padding: [5, 3]

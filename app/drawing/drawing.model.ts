@@ -48,10 +48,11 @@ export type DrawingOperation =
     | DrawingMutation
     | {type: "compose"; sources: string[]; separate: boolean; ordinary?: boolean; collection?: {version: 1; id: string; name: string; layout: 'one' | 'separate'; members: {id: string; name: string}[]}}
     | {type: "convert-coordinates"; text: string}
-    | {type: "create"; mapId: string; text: string; checkpoint?: string}
+    | {type: "create"; mapId: string; text: string; checkpoint?: string; transient?: boolean}
+    | {type: "preview"; mapId: string; text: string; filters?: Record<string, unknown>[]}
     | {type: "tool"; mapId: string; text: string; preview: boolean}
     | {type: "prepare"; mapId: string; operation: DrawingMutation}
-    | {type: "commit"; mapId: string}
+    | {type: "commit"; mapId: string; filters?: Record<string, unknown>[]}
     | {type: "cancel"; mapId: string}
     | {type: "object"; mapId: string; id: string}
     | {type: "branch"; mapId: string; request: {id: string; path?: string; offset?: number; count?: number; revision?: number; editing?: boolean}}
@@ -73,6 +74,9 @@ export interface DrawingReply {
     object?: DrawingObject;
     branch?: DrawingBranch;
     sources?: string[];
+    metrics?: DrawingMetrics & {tailMeters: number};
+    stats?: {evaluatedSegments: number; reusedSegments: number; presentationLimited: boolean};
+    filters?: Array<{bytes?: Uint8Array; error?: string}>;
 }
 
 export interface DrawingWorkerRequest {
@@ -87,6 +91,8 @@ export interface DrawingWorkerResponse {
 
 /** Authoring controls augment standard sampled GeoJSON; decorations never enter source. */
 export type DrawingPosition = [number, number, number?];
+/** Segment diamonds are actions; ordinary handles are draggable authored coordinates. */
+export interface DrawingHandle {path: string; position: DrawingPosition; kind?: 'segment';}
 export interface DrawingMeasurements {
     distances?: boolean; angles?: boolean; area?: boolean; perimeter?: boolean;
     ticks?: boolean; intervalMeters?: number; marker?: 'point' | 'tick';
@@ -96,6 +102,18 @@ export interface DrawingAuthoring {
     version: 1; kind: 'point' | 'polyline' | 'polygon' | 'ellipse' | 'annotation' | 'ordinary';
     space: '2d' | '3d'; points?: DrawingPosition[]; curves?: Record<string, [DrawingPosition, DrawingPosition]>;
     plane?: DrawingPlane; text?: string; fontSize?: number; unit?: 'meters' | 'miles'; measurements?: DrawingMeasurements;
+}
+
+/** Controls and scalar display policy cross the preview worker boundary; sampled geometry does not. */
+export interface DrawingPreviewRequest {
+    authoring: DrawingAuthoring;
+    cursor?: DrawingPosition;
+    feature?: DrawingFeature;
+    edit?: {path: string; position: DrawingPosition};
+    visible: boolean;
+    color: string;
+    toleranceMeters: number;
+    strokeToleranceMeters?: number;
 }
 export interface DrawingFeature {
     type: 'Feature'; geometry: unknown; properties: Record<string, unknown> | null;
@@ -132,10 +150,10 @@ export interface DrawingWorkspaceTarget {
     members: {mapId: string; revision: number; draftRevision: number}[];
 }
 export type DrawingObjectEdit =
-    | {type: 'insert'; feature: DrawingFeature}
+    | {type: 'insert'; feature: DrawingFeature; strokeToleranceMeters?: number}
     | {type: 'delete' | 'convert'; id: string}
     | {type: 'visibility'; id: string; visible: boolean}
-    | {type: 'author'; id: string; value: Partial<DrawingAuthoring>}
+    | {type: 'author'; id: string; value: Partial<DrawingAuthoring>; strokeToleranceMeters?: number}
     | {type: 'set'; id: string; path: string; value: unknown; preserveGeometry?: boolean}
     | {type: 'setExact'; id: string; path: string; text: string}
     | {type: 'height'; id: string; meters: number}

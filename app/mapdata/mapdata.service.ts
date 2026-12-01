@@ -291,6 +291,15 @@ export class MapDataService implements AppActionContributor {
         this.publishSourceCatalogTree(this.sourceCatalogEntries.map(entry => entry.mapId === mapId ? next : entry));
     }
 
+    /** A successful local Save promotes the existing source into the map tree only. */
+    revealVirtualSource(mapId: string): void {
+        const source = this.virtualSources.get(mapId);
+        if (!source?.transient) return;
+        const next = {...source, transient: false};
+        this.virtualSources.set(mapId, next);
+        this.publishSourceCatalogTree(this.sourceCatalogEntries.map(entry => entry.mapId === mapId ? next : entry));
+    }
+
     /** Retire only this document's parser/catalog ownership; remote maps remain installed. */
     removeVirtualSource(mapId: string, preserveViewState = false): void {
         const source = this.virtualSources.get(mapId);

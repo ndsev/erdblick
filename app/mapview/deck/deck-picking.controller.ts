@@ -66,6 +66,7 @@ export class DeckPicking {
     readonly hoveredFeatureIds = new BehaviorSubject<TileFeatureId[]>([]);
     private isCameraInteracting = false;
     private destroyed = false;
+    private toolCursor?: string;
 
     /** The renderer supplies only readback resources and receives typed interaction results. */
     constructor(
@@ -81,6 +82,18 @@ export class DeckPicking {
     private get gpuScene() { return this.surface.scene(); }
     private get allowPitchAndBearing(): boolean { return this.options().navigationAnchors; }
     get cursor() { return this.deckCursor; }
+
+    /** A tool owns hover and its cursor until paused; explicit clicks remain available for
+     * selecting drawing objects or modifier-key inspection. Retire in-flight hover results. */
+    setToolCursor(cursor?: string): void {
+        if (cursor === this.toolCursor) return;
+        this.toolCursor = cursor;
+        const position = this.latestHoverPosition;
+        this.clearHoverPickingState();
+        this.latestHoverPosition = position;
+        if (!cursor) this.cameraChanged();
+        this.deck?.setProps({getCursor: this.deckCursor});
+    }
 
     /** Cancels deferred work before the owning renderer finalizes its Deck instance. */
     destroy(): void {
@@ -132,6 +145,14 @@ export class DeckPicking {
         if (this.deckCanvasPointerInside && !this.isCameraInteracting && this.latestHoverPosition) {
             this.queueHoverPicks(this.latestHoverPosition);
         }
+    }
+
+    /** Resample a stationary pointer when committed geometry replaces a tool preview. */
+    sceneChanged(): void {
+        if (this.destroyed || this.toolCursor || !this.deckCanvasPointerInside ||
+            this.isCameraInteracting || !this.latestHoverPosition) return;
+        this.pointerDown();
+        this.queueHoverPicks(this.latestHoverPosition);
     }
 
     /** Suspends expensive readbacks until camera motion ends. */
@@ -197,7 +218,7 @@ export class DeckPicking {
     private desktopDrillPickingEnabled = true;
 
     private readonly deckCursor = ({ isDragging }: { isDragging: boolean }) =>
-        this.isHoveringFeature ? "pointer" : (isDragging ? "grabbing" : "grab");
+        this.toolCursor ?? (this.isHoveringFeature ? "pointer" : (isDragging ? "grabbing" : "grab"));
 
     /** Enables desktop-only point drill-picking without broadening touch/narrow-view taps. */
     setDesktopDrillPickingEnabled(enabled: boolean): void {
@@ -532,6 +553,7 @@ export class DeckPicking {
 
     /** Queues a quick anchor sample and resets the deep hover query's pointer-idle deadline. */
     private queueHoverPicks(position: { x: number; y: number }): void {
+        if (this.toolCursor) return;
         this.pendingHoverAnchorPosition = position;
         this.pendingHoverDetailPosition = position;
         this.hoverDetailPickDueAtMs = performance.now()

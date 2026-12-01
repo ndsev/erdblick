@@ -1525,6 +1525,75 @@ CodeMirror history, recovery, Save and atomic collection envelopes. UI, Quick,
 viewport handles and public drawing actions call these owners; see
 [the drawing contract](erdblick-drawing.md#implementation-and-limits).
 
+Tool-created documents persist `implicit` provenance with their recovery record.
+Until explicit Save succeeds, `VirtualSourceService.hidden` publishes map-tree
+`transient` metadata while retaining normal document-worker and native source
+ownership. Do not use the preview flag for hidden documents: it selects a separate
+worker and mutation contract. Document and collection saves reveal sources only
+after durable storage commits, without replacing their parser or map identity.
+Explicit imports remain visible; recovered implicit drafts remain hidden.
+
+`DrawingToolsService.active` is the single input gate for placement and vertex
+editing. Retained edit targets are resume context, not input ownership. Separate
+input epochs reject late recovery, tool changes and edit selections after Pause.
+The view applies tool cursors through `DeckPicking`, retires stale hover/click
+results, hides the navigation target and releases pointer capture on Pause.
+Scene publication resamples a stationary pointer after accepted geometry replaces
+the preview; active tools suppress those inspection readbacks.
+Resuming a new object rebinds its active working document and stop callback;
+an unrelated last-opened editor document must not receive the new geometry.
+`drawing-interaction.spec.ts` covers the browser handoff and draft promotion.
+Done editing clears the edit target and handles while retaining the document and
+shared object selection; Pause retains resume context. Map picks reveal the tray
+via one native branch ordinal and a bounded row window, including when the tray
+was hidden or collapsed. Passive local picks still continue to ordinary inspection.
+Toolbar/tray Save updates named standalone records directly; explicit Save options
+owns naming and collection repacking. `drawing-editing.spec.ts` covers these flows.
+Segment diamonds use native midpoint evaluation at control changes, never on cursor
+motion. A curve detour captures the current tool/document/object identity; Enter
+loads accepted controls after draining edits and resumes that same object. Escape
+ends editing and drops the continuation. Preserve curve indexing when endpoints
+are removed; a full points/curves author update replaces the curve map.
+
+Freehand source edits and previews call `filterDrawingStroke` in their respective
+workers. The tool captures a physical tolerance from the canvas projection, only
+reducing it when a later sample has finer resolution. Native filtering retains
+endpoints and deliberate corners, bounds smoothing displacement and simplification
+error, and retains remaining controls when the comparison budget is exhausted.
+Filter options belong to the edit request, not persisted authoring metadata;
+reopening, unit changes or zooming must not smooth the accepted controls again.
+
+`DrawingAnnotationComponent` owns a PrimeNG popover anchored through the captured
+view's projection adapter. Add/Enter commits; Delete/Escape removes only the
+pending label. Reprojection, viewport clipping, resize and teardown retain the
+geographic owner and pending text. Text/IME keys remain local, and completion
+returns focus to the same canvas. The toolbar has no annotation textbox.
+
+Angle decorations use the native tangent bisector; the Drawing style selects their
+zero pixel offset with `attribute-filter` because their role belongs to the
+attribute validity, not the parent feature.
+
+`VirtualSourceService` owns separate document and preview `DrawingWorkerClient`
+instances. `DrawingSource::preview` accepts controls and an optional vertex edit;
+`DrawingShapeSession` retains physical segment samples and simplifies only the
+transient presentation. Do not send that geometry back through `replace`: ordinary
+GeoJSON imports deliberately use coordinate-linear semantics and would sample it
+again. Preview mutations are restricted to transient owners. Worker recovery
+retires only its own sources, dictionaries and subsets. The tools service admits
+replies only for the current input epoch, and publishes scalar changes separately
+from handle/layout changes. `drawing-performance.spec.ts` verifies the real worker
+boundary, bounded outstanding work and cancellation in 2D and 3D.
+
+Preview and document-commit replies include binary subsets for the captured active
+subscriptions. Install their final dictionary before admitting those bytes. A
+changed definition, coverage, suspended/released ref, or retired source rejects
+the captured output and uses the normal filter path. Complete-coverage snapshots
+do not invalidate the displayed revision while evaluation runs. Render scheduling
+prefers an idle worker with the exact source/catalog revision already installed;
+it never waits for catalog affinity. This avoids repeated schema installation on
+successive drawing clicks while retaining point-cloud input affinity and the
+preview lane's independent worker credit.
+
 The action catalog is generated through headless contributor registration. Keep
 registration free of native calls, worker startup or canvas access. Geometry
 snapping consumes existing immutable subset geometry and a scene-revision cache;

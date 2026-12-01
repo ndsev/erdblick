@@ -1,4 +1,4 @@
-import type {DrawingPosition, DrawingPlane} from '../drawing/drawing.model';
+import type {DrawingPosition, DrawingPlane, DrawingHandle} from '../drawing/drawing.model';
 import { type PointCloudPolicy, pointCloudPolicySchema } from "./point-cloud-policy.model";
 import { Injectable } from "@angular/core";
 import {
@@ -122,8 +122,14 @@ export class MapViewService implements AppActionContributor {
     readonly scaleChanged = new Subject<void>();
     readonly drawingChanged = new Subject<void>();
     readonly drawingViewBounds = new Map<string, () => DOMRect>();
+    /** Renderer-owned projection and focus, valid only for the captured canvas lifetime. */
+    readonly drawingViewGeometry = new Map<string, {
+        project(position: DrawingPosition): [number, number] | undefined;
+        metersPerPixel(position: DrawingPosition): number | undefined;
+        focus(): void;
+    }>();
     drawingInput?: {
-        configuration(viewId: string): {active: boolean; placing?: boolean; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; projectSnapToPlane?: boolean; editedPosition?: DrawingPosition; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; plane?: DrawingPlane; handles: {path: string; position: DrawingPosition}[]} | undefined;
+        configuration(viewId: string): {active: boolean; placing?: boolean; cursor?: string; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; projectSnapToPlane?: boolean; editedPosition?: DrawingPosition; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; plane?: DrawingPlane; handles: DrawingHandle[]} | undefined;
         diagnostic?(message: string): void;
         snapTarget?(target: string): void;
         select?(viewId:string, targets: {mapTileKey:string;featureId:string}[], position?:DrawingPosition): Promise<boolean>;
