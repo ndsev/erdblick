@@ -1,4 +1,5 @@
 #include "erdblick/style-authoring.h"
+#include "erdblick/rule.h"
 
 namespace erdblick {
 
@@ -7,7 +8,8 @@ nlohmann::ordered_json const& styleAuthoringSchema()
     // Keep these records beside the parser. Only presentation shapes and the
     // primitive enums shared with validation belong here; never emulate SIMFIL,
     // inheritance, validity geometry or the native planner in a form schema.
-    static auto const schema = nlohmann::ordered_json::parse(R"catalog({
+    static auto const schema = [] {
+    auto catalog = nlohmann::ordered_json::parse(R"catalog({
       "records": {
         "stylesheet": {
           "name": {"kind":"string","group":"Common"},
@@ -22,10 +24,11 @@ nlohmann::ordered_json const& styleAuthoringSchema()
           "interaction-effects": {"kind":"record","record":"effects","group":"Interaction"}
         },
         "rule": {
-          "scope": {"kind":"enum","values":["feature","attribute","relation"],"group":"Common","topLevel":true},
+          "scope": {"kind":"enum","values":["feature","attribute","relation","shapepoint"],"group":"Common","topLevel":true,"help":"Shape-point rules draw a marker or label at each original vertex of the selected source geometry."},
           "geometry": {"kind":"enum-list","values":["point","line","polygon","mesh","aabb","gltf"],"group":"Common"},
           "filter": {"kind":"expression","group":"Common","help":"Feature predicate; in relation scope, evaluated on each relation ($source, $target, $twoway)."},
           "attribute-filter": {"kind":"expression","group":"Common","help":"Attribute/validity predicate ($feature, $name, $layer, $validityIndex)."},
+          "point-filter": {"kind":"expression","group":"Common","help":"Keep original vertices matching this expression. Use $pointIndex or measurements from $attributes."},
           "color": {"kind":"color","group":"Common","exclusive":["color-expression","color-scale"]},
           "color-expression": {"kind":"expression","group":"Common","exclusive":["color","color-scale"]},
           "color-scale": {"kind":"record","record":"color-scale","group":"Common","exclusive":["color","color-expression"]},
@@ -68,6 +71,13 @@ nlohmann::ordered_json const& styleAuthoringSchema()
           "glow": {"kind":"record","record":"glow","group":"Lines"},
           "icon-url": {"kind":"string","group":"Points"},
           "icon-url-expression": {"kind":"expression","group":"Points"},
+          "point-shape": {"kind":"enum","values":["circle","square-outline"],"group":"Points"},
+          "point-tangent-mode": {"kind":"enum","values":["none","arrow","end-arrow","bar","capped"],"group":"Points","help":"Arrow rooted at the vertex, arrow ending there, or centred bar with optional end caps."},
+          "point-tangent-angle": {"kind":"number","group":"Points","help":"Degrees clockwise from source digitization."},
+          "point-tangent-length": {"kind":"number","group":"Points","seed":14},
+          "point-tangent-thickness": {"kind":"number","group":"Points","seed":2},
+          "point-tangent-length-unit": {"kind":"enum","values":["pixels","meters","pixel","meter","px","m"],"group":"Points"},
+          "point-tangent-thickness-unit": {"kind":"enum","values":["pixels","meters","pixel","meter","px","m"],"group":"Points"},
           "point-merge-grid-cell": {"kind":"vector","sizes":[3],"group":"Points"},
           "point-cloud": {"kind":"boolean","group":"Points"},
           "point-cloud-max-points": {"kind":"number","group":"Points","help":"Native filter-plan quota; regular viewer rendering uses the point-cloud preference instead."},
@@ -154,6 +164,12 @@ nlohmann::ordered_json const& styleAuthoringSchema()
         "preset-value":{"optionId":"","value":true}
       }
     })catalog");
+    auto& fields = catalog["records"]["rule"];
+    for (auto const& key : FeatureStyleRule::drawingExpressionProperties()) {
+        fields[key + "-expression"] = {{"kind", "expression"}, {"group", fields.at(key).at("group")}};
+    }
+    return catalog;
+    }();
     return schema;
 }
 

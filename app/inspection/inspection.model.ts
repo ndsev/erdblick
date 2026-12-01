@@ -29,6 +29,12 @@ export interface TileFeatureId {
     mapTileKey: string;
 }
 
+/** The picked row or inspection snapshot can supply the original vertex without a backend request.
+ * Only mapTileKey and featureId belong to a persisted selection. */
+export interface HoveredFeature extends TileFeatureId {
+    vertexPosition?: [number, number, number];
+}
+
 /** One ordered SIMFIL field shown in the map feature-hover popover. */
 export interface HoverLabelFieldConfig {
     expression: string;
@@ -70,6 +76,8 @@ export interface InspectionPanelModel<FeatureRepresentation> {
 
     /** Runtime-only marker used while feature identities are resolving into inspectable wrappers. */
     loading?: boolean;
+    /** Exact vertex selections whose original source partition could no longer be opened. */
+    unavailablePoints?: string[];
 }
 
 /** Transient expansion state for one mounted inspection tree. */

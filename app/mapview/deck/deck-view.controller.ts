@@ -4,6 +4,7 @@
  * controller coordinates camera behavior, overlays and renderer resource cleanup.
  */
 import { GeolocationState } from "../../geolocation/geolocation.state";
+import { vertexHoverLayer, VERTEX_HOVER_LAYER_ID } from "./deck-vertex-hover.layer";
 import { DeckBackground } from "./deck-background.presentation";
 import { DeckLocationOverlay } from "./deck-location-overlay.presentation";
 import { DeckPicking } from "./deck-picking.controller";
@@ -22,7 +23,7 @@ import {
     type WebMercatorViewport
 } from "@deck.gl/core";
 import type { Device } from "@luma.gl/core";
-import { BehaviorSubject, distinctUntilChanged, Subject, Subscription } from "rxjs";
+import { BehaviorSubject, combineLatest, distinctUntilChanged, Subject, Subscription } from "rxjs";
 import { Viewport } from "../../../build/libs/core/erdblick-core";
 import { deepEquals } from "../../appstate/appstate.model";
 import { AppStateService } from "../../appstate/appstate.service";
@@ -85,9 +86,9 @@ import { GpuSceneMaskController } from "./gpu-scene-mask.controller";
 import { GpuScene } from "./gpu-scene.visualization";
 import {
     createGpuTextLayerHost,
-    DeckTextOverlayService,
+    DeckScreenOverlayService,
     GpuTextLayerHost,
-    isDeckTextOverlayLayer
+    isDeckScreenOverlayLayer
 } from "./gpu-text-layer.host";
 import { NAVIGATION_PICK_RADIUS_PIXELS } from "./navigation/erdblick-navigation-anchor.util";
 import { ErdblickTargetNavigationAdapter } from "./navigation/erdblick-target-navigation.adapter";
@@ -186,7 +187,7 @@ export abstract class DeckMapView implements IRenderView {
         new DeckInteractionOutline(this.layerRegistry);
     protected readonly semanticZIndex =
         new DeckSemanticZIndex(this.layerRegistry);
-    private readonly textOverlayService = new DeckTextOverlayService();
+    private readonly screenOverlayService = new DeckScreenOverlayService();
     private gpuScene: GpuScene | null = null;
     private gpuVectorLayers: readonly ErdblickVectorLayer[] = [];
     private readonly gpuVectorDisabledPickIndices = new Set<number>();
@@ -293,7 +294,7 @@ export abstract class DeckMapView implements IRenderView {
      */
     private readonly deckLayerFilter: DeckProps<DeckView>["layerFilter"] = ({ layer, isPicking }) => {
         const layerId = String(layer.id ?? "");
-        if (!isPicking && isDeckTextOverlayLayer(layer)) {
+        if (!isPicking && isDeckScreenOverlayLayer(layer)) {
             return false;
         }
         if (isDeckInteractionMaskLayer(layerId)) {
@@ -458,7 +459,7 @@ export abstract class DeckMapView implements IRenderView {
             effects: [
                 ...(semanticCompositingEnabled ? [this.semanticZIndex] : []),
                 this.interactionOutline,
-                this.textOverlayService
+                this.screenOverlayService
             ],
             onBeforeRender: () => this.updateContactShadingTarget(),
             controller: false,
@@ -493,7 +494,7 @@ export abstract class DeckMapView implements IRenderView {
                         this.contactShading.render(viewport);
                     }
                 }
-                this.textOverlayService.renderOverlay();
+                this.screenOverlayService.renderOverlay();
                 const completedAtMs = performance.now();
                 const frameIntervalMs = this.deckPreviousFrameCompletedAtMs > 0
                     ? completedAtMs - this.deckPreviousFrameCompletedAtMs
@@ -1402,6 +1403,20 @@ export abstract class DeckMapView implements IRenderView {
      * Most subscriptions only schedule overlay work so rapid bursts collapse into one frame.
      */
     private setupSubscriptions(): void {
+        this.subscriptions.push(combineLatest([
+            this.inspectionSelection.geometryPreview,
+            this.inspectionSelection.hoverIdsTopic
+        ]).subscribe(([geometry, hovered]) => {
+            const vertex = hovered[0]?.vertexPosition;
+            const positions = geometry?.length ? geometry : vertex && new Float64Array(vertex);
+            if (!positions) {
+                this.layerRegistry.remove(VERTEX_HOVER_LAYER_ID);
+                return;
+            }
+            const layer = vertexHoverLayer(positions, !geometry?.length, this.sceneMode === SceneMode.SCENE2D);
+            this.layerRegistry.upsert(VERTEX_HOVER_LAYER_ID, layer, 10000);
+        }));
+
         this.subscriptions.push(this.mapViewState.clearLocationHighlightTopic.subscribe(index => {
             if (index === this._viewIndex) {
                 this.locationOverlay.stopLocationAreaHighlight();
@@ -1555,11 +1570,16 @@ export abstract class DeckMapView implements IRenderView {
                 this.locationOverlay.stopLocationAreaHighlight();
                 this.locationOverlay.stopLocationLabel();
                 this.prepareForNavigation();
-                const alt = value.z ?? this.zoomToAltitude(this.viewState.zoom, value.y);
+                // Deck aims at a coordinate on the target plane. Elevating only the
+                // camera leaves the ground under a tall landmark at screen centre.
+                const feature = "viewingDistance" in value;
+                const alt = feature ? value.viewingDistance : value.z ?? this.zoomToAltitude(this.viewState.zoom, value.y);
+                const elevation = feature && !this.useOrthographicProjection ? value.targetHeight : 0;
                 this.viewSettings.setView(
                     this._viewIndex,
                     Cartographic.fromDegrees(value.x, value.y, alt),
-                    this.viewSettings.getCameraOrientation(this._viewIndex)
+                    this.viewSettings.getCameraOrientation(this._viewIndex),
+                    [0, 0, elevation]
                 );
             })
         );
@@ -1656,7 +1676,10 @@ export abstract class DeckMapView implements IRenderView {
         const origin = this.activeNavigationPivot
             ? this.activeNavigationOrigin
             : this.hoverNavigationOrigin;
-        if (!this.allowPitchAndBearing || this.firstPersonSession || !position) {
+        // An original vertex already marks its own position. Keep the physical pivot
+        // for navigation and show the reticle again when the user starts an orbit.
+        const vertexHover = !this.activeNavigationPivot && this.picking.hoveredFeatureIds.value[0]?.vertexPosition;
+        if (!this.allowPitchAndBearing || this.firstPersonSession || !position || vertexHover) {
             this.navigationTargetOverlay?.clear();
             return;
         }

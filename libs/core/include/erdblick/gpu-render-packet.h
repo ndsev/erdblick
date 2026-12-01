@@ -12,7 +12,7 @@ namespace erdblick
 {
 
 /** Binary ABI version understood by the persistent GPU renderer. */
-inline constexpr uint16_t kGpuRenderPacketAbiVersion = 18U;
+inline constexpr uint16_t kGpuRenderPacketAbiVersion = 20U;
 
 /** Little-endian integer whose bytes spell `ERGP`. */
 inline constexpr uint32_t kGpuRenderPacketMagic = 0x50475245U;
@@ -53,6 +53,8 @@ enum class GpuMaterialFlag : uint16_t {
     SemanticOverlay = 1U << 9U,
     PointRing = 1U << 10U,
     SurfaceShading = 1U << 11U,
+    PointSquare = 1U << 12U,
+    PointTangent = 1U << 13U,
 };
 
 /** Mask selecting the mutually exclusive screen-length anchor material flags. */
@@ -63,6 +65,7 @@ inline constexpr uint16_t kGpuScreenLengthAnchorFlags =
 
 /** Fixed record strides, in bytes, for the current GPU packet ABI. */
 inline constexpr uint32_t kGpuPointRecordBytes = 40U;
+inline constexpr uint32_t kGpuTangentRecordBytes = 56U;
 inline constexpr uint32_t kGpuSimplePathSegmentRecordBytes = 52U;
 inline constexpr uint32_t kGpuCompactPathSegmentRecordBytes = 76U;
 inline constexpr uint32_t kGpuDualSimplePathSegmentRecordBytes = 60U;
@@ -166,13 +169,15 @@ struct GpuPickRecord {
     uint32_t channelOrdinal = 0U;
     uint32_t entryOrdinal = 0U;
     uint32_t endpointRole = 0U;
-    float navigationAltitude = std::numeric_limits<float>::quiet_NaN();
 
     /** Contribution-local slot of the highest emitted z-index, or uint32 max. */
     uint32_t presentationZIndexSlot = std::numeric_limits<uint32_t>::max();
 
     /** One-based surface-before-vector pass used only when z-index values tie. */
-    uint32_t presentationPrimitiveOrder = 0U;
+    uint8_t presentationPrimitiveOrder = 0U;
+
+    /** A label or glTF proxy can be interactive even without a vector primitive. */
+    bool hasNonVectorPresentation = false;
 };
 
 /** Logical text datum retained by the shared Deck TextLayer host. */

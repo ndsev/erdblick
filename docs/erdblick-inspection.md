@@ -121,7 +121,18 @@ already-suffixed identity supplied with mapTileKey is returned unchanged. The re
 loading inspection panel and does not certify that an arbitrary supplied index exists or that
 validity geometry has finished rendering.
 
-When you hover validity-aware nodes in the tree, erdblick tries to highlight the most specific validity that matches the hovered attribute or subnode. If no single validity is the right match, it falls back to showing all validities attached to that node.
+Hover an attribute to highlight its validities, or hover a validity row to highlight
+just that entry. If a property contains a validity reference, hovering the property
+highlights the referenced location. Hover its enclosing list to highlight the set
+of locations referenced inside that list, without including unreferenced assignment geometry
+or locations from another list. Two references to different entries remain
+distinct even if their positions coincide. A field name or tag alone is not a reference.
+
+The property retains its raw fields. A reference to an explicit point also shows
+its original coordinates and any SourceData link on the point geometry. The
+corresponding entry under **validity** shows its producer-defined tag. For a
+measurement marker, expand **Measurements** there to inspect its values and
+follow the contributors back to their raw records.
 
 `COMPLETE` means the attribute applies to the complete referenced geometry or feature scope.
 
@@ -230,10 +241,27 @@ Inspection is also a useful handoff tool:
 - **GeoJSON export** – export the current inspected selection as a GeoJSON FeatureCollection.
 - **Browser history** – the browser’s Back and Forward buttons walk through previous inspection layouts.
 
+Expand **Geometry** to see the original vertices. Each vertex shows **longitude**,
+**latitude** and **height** first, followed by its measurements. Click a bubble
+to reveal its field. The panel displays numbers with up to eight decimal places.
+GeoJSON exports and searches use the original values.
+
+Selecting a vertex shows its geometry name and vertex index in the panel header,
+for example **geometry ADAS, vertex 3**. An unnamed geometry uses its index.
+
+The badge on a measurement row names the owning attribute. **Open source record**
+jumps to the original array value that produced the reading. For an interpolated
+reading it opens the preceding sample along the profile. Click the vertex number
+and expand the measurement to see both samples, their weights and individual
+links. For example, a midpoint of **70 km/h** between **80** and **60 km/h**
+links directly to the **80 km/h** entry. Overlapping readings each link to their
+own occurrence. Ordinary attributes such as road names stay under **Attribute Layers**.
+
 Point geometries share a preview budget of 256 coordinates per selected feature,
 including features with several point-cloud clusters. A truncated geometry shows
 its full point count and how many coordinates are previewed. Lines, polygons and
-meshes retain their existing coordinate display. Full feature GeoJSON is generated
+meshes list all their vertices. Use **Vertex index** to inspect a point outside
+the preview. Full feature GeoJSON is generated
 when you choose an export action; it includes all coordinates, including those
 omitted from the inspection preview.
 

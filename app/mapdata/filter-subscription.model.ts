@@ -19,7 +19,7 @@ export interface FilterChannelDefinition {
     channelId: string;
     /** Exact schema used to prepare this search predicate. */
     schemaId?: string;
-    scope: "feature" | "attribute" | "relation" | "auto";
+    scope: "feature" | "attribute" | "relation" | "shapepoint" | "auto";
     rewrite: boolean;
     featureTypes: string[];
     featureFields: string[];
@@ -80,6 +80,7 @@ export interface TileSubsetDelivery {
         layerId: string;
         partition: PartitionId;
         sourceFeatureCount: number;
+        sourceId?: string;
     }>;
     readonly error?: string | null;
     readonly warnings?: readonly string[];
@@ -161,6 +162,15 @@ function cloneCoverage(coverage: FilterSubscriptionCoverage): FilterSubscription
     };
 }
 
+/** Index the retained snapshot once for delivery routing and the next viewport delta. */
+function indexPartitions(partitions: readonly PartitionId[]): Map<string, PartitionId> {
+    const index = new Map<string, PartitionId>();
+    for (const partition of partitions) {
+        index.set(partitionKey(partition), partition);
+    }
+    return index;
+}
+
 function orderedValuesEqual<T>(
     left: readonly T[] | undefined,
     right: readonly T[] | undefined
@@ -235,7 +245,7 @@ export class FilterSubscriptionRef {
     private generationValue = 1;
     private releasedValue = false;
     private suspendedValue = false;
-    private readonly coveredPartitions = new Map<string, PartitionId>();
+    private coveredPartitions: Map<string, PartitionId>;
     private readonly pendingPartitionKeys = new Set<string>();
     private readonly acceptedValueVersionsByPartition = new Map<string, number>();
     private readonly expiredWhileSuspended = new Map<string, number>();
@@ -249,7 +259,7 @@ export class FilterSubscriptionRef {
     ) {
         this.definitionValue = cloneDefinition(definition);
         this.coverageValue = cloneCoverage(coverage);
-        this.resetCoveredPartitions();
+        this.coveredPartitions = indexPartitions(this.coverageValue.partitions);
         this.resetPendingPartitions();
     }
 
@@ -296,50 +306,37 @@ export class FilterSubscriptionRef {
         }
         this.definitionValue = nextDefinition;
         this.coverageValue = nextCoverage;
-        this.resetCoveredPartitions();
+        this.coveredPartitions = indexPartitions(this.coverageValue.partitions);
         this.advanceGeneration();
     }
 
     /** Replaces only output coverage while preserving the planned channel bundle. */
     setCoverage(coverage: FilterSubscriptionCoverage): void {
         this.assertLive();
-        const nextCoverage = cloneCoverage(coverage);
-        if (filterSubscriptionCoverageEqual(
-            nextCoverage,
-            this.coverageValue
-        )) {
+        if (filterSubscriptionCoverageEqual(coverage, this.coverageValue)) {
             return;
         }
-        const rootsChanged = !rootsEqual(
-            nextCoverage.roots,
-            this.coverageValue.roots
-        );
-        const previousPartitions = new Map(
-            this.coverageValue.partitions.map(partition => [
-                partitionKey(partition),
-                partition
-            ])
-        );
-        const nextPartitions = new Map(
-            nextCoverage.partitions.map(partition => [
-                partitionKey(partition),
-                partition
-            ])
-        );
-        const removedPartitions = [...previousPartitions]
-            .filter(([key]) => !nextPartitions.has(key))
-            .map(([, partition]) => partition);
+        const nextCoverage = cloneCoverage(coverage);
+        const rootsChanged = !rootsEqual(nextCoverage.roots, this.coverageValue.roots);
+        const previous = this.coveredPartitions;
+        const next = indexPartitions(nextCoverage.partitions);
         this.coverageValue = nextCoverage;
-        this.resetCoveredPartitions();
-        for (const partition of removedPartitions) {
-            const key = partitionKey(partition);
+        this.coveredPartitions = next;
+
+        // A pan keeps most partitions. Reuse their pending, expiry and delivery
+        // state and touch those tables only for tiles that crossed the boundary.
+        const removedPartitions: PartitionId[] = [];
+        for (const [key, partition] of previous) {
+            if (next.has(key)) {
+                continue;
+            }
+            removedPartitions.push(partition);
             this.pendingPartitionKeys.delete(key);
             this.acceptedValueVersionsByPartition.delete(key);
             this.expiredWhileSuspended.delete(key);
         }
-        for (const partition of nextCoverage.partitions) {
-            const key = partitionKey(partition);
-            if (!previousPartitions.has(key)) {
+        for (const key of next.keys()) {
+            if (!previous.has(key)) {
                 this.pendingPartitionKeys.add(key);
             }
         }
@@ -578,15 +575,8 @@ export class FilterSubscriptionRef {
         this.pendingPartitionKeys.clear();
         this.acceptedValueVersionsByPartition.clear();
         this.expiredWhileSuspended.clear();
-        for (const partition of this.coverageValue.partitions) {
-            this.pendingPartitionKeys.add(partitionKey(partition));
-        }
-    }
-
-    private resetCoveredPartitions(): void {
-        this.coveredPartitions.clear();
-        for (const partition of this.coverageValue.partitions) {
-            this.coveredPartitions.set(partitionKey(partition), partition);
+        for (const key of this.coveredPartitions.keys()) {
+            this.pendingPartitionKeys.add(key);
         }
     }
 

@@ -1087,12 +1087,26 @@ per-object quota is not a combined tile/view or GPU memory budget.
 
 ### GLTF attachments
 
-Large GLBs are requested only after renderer output reports demand. The
-GLTF presenter combines attachment bytes with subset GLTF-node/AABB entries.
-It owns independently releasable `TileAttachmentRef` and
-`DeckTileGltfAssetRef` values per presentation and releases both pending and
-installed state on replacement or teardown;
-`MapTileStreamService` still coalesces identical underlying requests.
+When a style emits a visible GLTF node, the subset render worker reads placement
+from the same subset that supplied the node indices. The presenter then requests
+the GLB. It retains the attachment and parsed document separately, and releases
+both when the presentation is replaced. The attachment key includes the source
+ID. Two presentations can share parsed bytes and still have different anchors.
+
+A producer can set two independent partition info fields.
+
+- `GLTF/assetFrame` supplies an `anchor` of longitude, latitude and ellipsoidal
+  height, `axes: "east-up-south"` and a positive `metersPerUnit`. The renderer
+  applies node and ancestor transforms in asset units, then places the resulting
+  vertices in the anchor's WGS84 tangent frame. A 2D view flattens the resulting
+  height. Without a frame, meshes use the existing tile-relative coordinates.
+  Pick boxes are already geographic and always use the subset's ordinary origin.
+- `GLTF/nodeSelection: "mesh"` binds a feature to its indexed node's own mesh.
+  A child can instance the same mesh and still be picked and tinted independently.
+  Indices refer to the original GLB node table, including unused nodes. The
+  default draws the whole subtree for that index, as used by mixed Display3D
+  sources. Standalone mesh inspection shows the original node index beside
+  the canonical feature identity.
 
 Deck creates its luma device asynchronously even when supplied an existing
 WebGL context. `DeckMapView` therefore publishes its immutable scene handle

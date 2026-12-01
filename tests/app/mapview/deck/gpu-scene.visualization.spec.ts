@@ -13,6 +13,7 @@ import {
 } from "../../../../app/mapview/deck/gpu-scene.visualization";
 import { gpuSceneShaderModule } from "../../../../app/mapview/deck/erdblick-vector.shaders";
 import {
+    GPU_PICK_RECORD_BYTES,
     GPU_RENDER_PACKET_ABI_VERSION,
     GPU_RENDER_PACKET_HEADER_BYTES,
     GpuLabelFlag,
@@ -23,7 +24,6 @@ import {
 const STREAM_BYTES = 48;
 const CONTRIBUTION_BYTES = 56;
 const SPAN_BYTES = 16;
-const PICK_BYTES = 32;
 const LABEL_BYTES = 176;
 const POINT_BYTES = 40;
 
@@ -67,8 +67,9 @@ class FakeTexture {
     readonly id: string,
     readonly width: number,
     readonly height: number,
+    readonly components: number,
   ) {
-    this.values = new Float32Array(width * height * 4);
+    this.values = new Float32Array(width * height * this.components);
   }
 
   /** Records one compact origin, contribution, or mask-table upload. */
@@ -94,10 +95,10 @@ class FakeTexture {
     const x = region.x ?? 0;
     const y = region.y ?? 0;
     for (let row = 0; row < region.height; ++row) {
-      const sourceOffset = row * region.width * 4;
-      const destinationOffset = ((y + row) * this.width + x) * 4;
+      const sourceOffset = row * region.width * this.components;
+      const destinationOffset = ((y + row) * this.width + x) * this.components;
       this.values.set(
-        copied.subarray(sourceOffset, sourceOffset + region.width * 4),
+        copied.subarray(sourceOffset, sourceOffset + region.width * this.components),
         destinationOffset,
       );
     }
@@ -128,8 +129,8 @@ class FakeDevice {
   }
 
   /** Allocates one scene lookup texture with observable dimensions. */
-  createTexture(props: { id: string; width: number; height: number }): Texture {
-    const texture = new FakeTexture(props.id, props.width, props.height);
+  createTexture(props: { id: string; width: number; height: number; format: string }): Texture {
+    const texture = new FakeTexture(props.id, props.width, props.height, props.format === "r32float" ? 1 : 4);
     if (props.id === this.failNextTextureWriteId) {
       texture.failNextWrite = true;
       this.failNextTextureWriteId = null;
@@ -167,7 +168,9 @@ interface PacketOptions {
   featureId?: string;
   label?: string;
   materialKey?: bigint;
-  navigationAltitude?: number;
+  materialFlags?: number;
+  /** A second authored style channel labels the same semantic target as the marker. */
+  separateLabelPick?: boolean;
   pointByte?: number;
   zIndex?: number;
   depthTieKey?: number;
@@ -203,8 +206,8 @@ function pointPacket(
   const spanOffset = contributionOffset + CONTRIBUTION_BYTES;
   let cursor = spanOffset + SPAN_BYTES;
   const pickOffset = cursor;
-  const pickCount = options.featureId ? 1 : 0;
-  cursor += pickCount * PICK_BYTES;
+  const pickCount = options.featureId ? (options.separateLabelPick && options.label ? 2 : 1) : 0;
+  cursor = align(cursor + pickCount * GPU_PICK_RECORD_BYTES);
   const memberOffset = cursor;
   const labelOffset = cursor;
   const labelCount = labelBytes.length ? 1 : 0;
@@ -223,7 +226,7 @@ function pointPacket(
     contribution.resolvePick = () => options.featureId;
     contribution.findPickReferences = (target) =>
       target === options.featureId
-        ? [{ channelOrdinal: 0, entryOrdinal: 0, endpointRole: 0 }]
+        ? Array.from({length: pickCount}, (_, channelOrdinal) => ({ channelOrdinal, entryOrdinal: 0, endpointRole: 0 }))
         : [];
   }
 
@@ -253,7 +256,7 @@ function pointPacket(
   table(view, 152, zIndexOffset, 1);
 
   view.setUint16(streamOffset, GpuPrimitiveKind.Point, true);
-  view.setUint16(streamOffset + 2, GpuMaterialFlag.DepthTest, true);
+  view.setUint16(streamOffset + 2, options.materialFlags ?? GpuMaterialFlag.DepthTest, true);
   view.setBigUint64(streamOffset + 4, options.materialKey ?? 7n, true);
   view.setUint32(streamOffset + 12, POINT_BYTES, true);
   view.setUint32(streamOffset + 16, 1, true);
@@ -279,27 +282,22 @@ function pointPacket(
   view.setUint32(spanOffset + 4, 0, true);
   view.setUint32(spanOffset + 8, 1, true);
 
-  if (pickCount) {
-    view.setUint32(pickOffset, 0, true);
-    view.setUint32(pickOffset + 4, 0, true);
-    view.setUint32(pickOffset + 8, 0, true);
-    view.setUint32(pickOffset + 12, 0, true);
-    view.setUint32(pickOffset + 16, 0, true);
-    view.setFloat32(
-      pickOffset + 20,
-      options.navigationAltitude ?? 0,
-      true,
-    );
-    view.setUint32(pickOffset + 24, 0, true);
-    view.setUint32(
-      pickOffset + 28,
-      options.presentationPrimitiveOrder ?? 3,
-      true,
-    );
+  for (let pick = 0; pick < pickCount; ++pick) {
+    const offset = pickOffset + pick * GPU_PICK_RECORD_BYTES;
+    view.setUint32(offset, 0, true);
+    view.setUint32(offset + 4, pick, true);
+    view.setUint32(offset + 8, pick, true);
+    view.setUint32(offset + 12, 0, true);
+    view.setUint32(offset + 16, 0, true);
+    const labelPick = Boolean(options.label) && pick === pickCount - 1;
+    const order = pick > 0 ? 0 : (options.presentationPrimitiveOrder ?? 3);
+    view.setUint32(offset + 20, order === 0 ? 0xffffffff : 0, true);
+    view.setUint8(offset + 24, order);
+    view.setUint8(offset + 25, Number(labelPick));
   }
   if (labelCount) {
     view.setUint32(labelOffset, 0, true);
-    view.setUint32(labelOffset + 4, 0xffffffff, true);
+    view.setUint32(labelOffset + 4, pickCount === 2 ? 1 : 0xffffffff, true);
     view.setFloat64(labelOffset + 8, 11, true);
     view.setFloat64(labelOffset + 16, 48, true);
     view.setUint32(labelOffset + 32, 0, true);
@@ -361,6 +359,13 @@ function activeTexture(device: FakeDevice, id: string): FakeTexture {
     throw new Error(`No active fake texture named '${id}'.`);
   }
   return texture;
+}
+
+/** Read the same local address and shared rank that a vector vertex sees. */
+function publishedOrder(device: FakeDevice, localSlot: number): Float32Array {
+  const slot = activeTexture(device, "erdblick-gpu-order-addresses").values[localSlot];
+  const table = activeTexture(device, "erdblick-gpu-z-index-table");
+  return table.values.subarray(slot * 4, slot * 4 + 4);
 }
 
 describe("GpuScene contribution lifecycle", () => {
@@ -586,6 +591,33 @@ describe("GpuScene contribution lifecycle", () => {
     expect(scene.materialStores()).toHaveLength(1);
   });
 
+  it("enables semantic compositing only when both roles reach the same presentation", () => {
+    const { scene } = createScene();
+    const install = (identity: string, flags: number) => {
+      const reservation = scene.prepareRender("origin", [11, 48, 0], [
+        { identity, mapTileKey: identity, styleOrder: 0, lod: 7 },
+      ]);
+      scene.applyPacket(pointPacket(reservation, { materialKey: BigInt(flags), materialFlags: flags }), reservation);
+      scene.finishRender(reservation);
+    };
+    install("road", GpuMaterialFlag.DepthTest);
+    install("overlay", GpuMaterialFlag.SemanticOverlay);
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(false);
+    install("support", GpuMaterialFlag.SemanticSupport);
+    expect(scene.hasSemanticOverlays).toBe(false);
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(true);
+    scene.removeContribution("support");
+    expect(scene.hasSemanticOverlays).toBe(true);
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(false);
+    install("support", GpuMaterialFlag.SemanticSupport);
+    scene.removeContribution("overlay");
+    scene.publishPresentation();
+    expect(scene.hasSemanticOverlays).toBe(false);
+  });
+
   it("partitions draw buffers by bounded style order rather than by tile", () => {
     const { scene } = createScene();
     for (const styleOrder of [7, 2]) {
@@ -673,9 +705,7 @@ describe("GpuScene contribution lifecycle", () => {
     expect(new Set(new Float32Array([65535, 65535.0001])).size).toBe(1);
     expect(scene.snapshot().zIndexHighWater).toBe(2);
     scene.publishPresentation();
-    const texture = activeTexture(device, "erdblick-gpu-z-index-table");
-    const ranked = texture.values;
-    expect(ranked[4]).toBeGreaterThan(ranked[0]);
+    expect(publishedOrder(device, 1)[0]).toBeGreaterThan(publishedOrder(device, 0)[0]);
   });
 
   it("assigns matching semantic ties the same depth across tile contributions", () => {
@@ -705,11 +735,9 @@ describe("GpuScene contribution lifecycle", () => {
     }
 
     scene.publishPresentation();
-    const zTexture = activeTexture(device, "erdblick-gpu-z-index-table");
-    const ranked = zTexture.values;
-    expect(ranked[0]).toBe(ranked[4]);
-    expect(ranked[1]).toBe(0);
-    expect(ranked[5]).toBe(0);
+    expect(publishedOrder(device, 0)[0]).toBe(publishedOrder(device, 1)[0]);
+    expect(publishedOrder(device, 0)[1]).toBe(0);
+    expect(publishedOrder(device, 1)[1]).toBe(0);
     const contributionTexture = activeTexture(
       device,
       "erdblick-gpu-contribution-table",
@@ -748,11 +776,7 @@ describe("GpuScene contribution lifecycle", () => {
     }
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    expect(ranked[0]).not.toBe(ranked[4]);
+    expect(publishedOrder(device, 0)[0]).not.toBe(publishedOrder(device, 1)[0]);
   });
 
   it("does not invent tie depth for un-authored geometry", () => {
@@ -786,12 +810,8 @@ describe("GpuScene contribution lifecycle", () => {
     install("authored", 3, 19, 10);
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    expect(ranked[0]).toBe(ranked[4]);
-    expect(ranked[8]).toBeGreaterThan(ranked[0]);
+    expect(publishedOrder(device, 0)[0]).toBe(publishedOrder(device, 1)[0]);
+    expect(publishedOrder(device, 2)[0]).toBeGreaterThan(publishedOrder(device, 0)[0]);
   });
 
   it("retains tie separation when many unrelated authored depths consume the scene", () => {
@@ -832,16 +852,12 @@ describe("GpuScene contribution lifecycle", () => {
     }
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
     const tiedOffsets = Array.from(
       { length: tiedCount },
-      (_, index) => ranked[index * 4],
+      (_, index) => publishedOrder(device, index)[0],
     );
     expect(new Set(tiedOffsets).size).toBe(tiedCount);
-    expect(ranked[tiedCount * 4]).toBeGreaterThan(Math.max(...tiedOffsets));
+    expect(publishedOrder(device, tiedCount)[0]).toBeGreaterThan(Math.max(...tiedOffsets));
   });
 
   it("bounds dense depth ranks without collapsing isolated authored tiers", () => {
@@ -869,11 +885,7 @@ describe("GpuScene contribution lifecycle", () => {
     });
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    const offsets = zIndices.map((_, index) => ranked[index * 4]);
+    const offsets = zIndices.map((_, index) => publishedOrder(device, index)[0]);
     expect(new Set(offsets).size).toBeLessThanOrEqual(4096);
     expect(offsets[0]).toBeLessThan(offsets[1]);
     expect(offsets[1]).toBeLessThan(offsets[2]);
@@ -909,11 +921,7 @@ describe("GpuScene contribution lifecycle", () => {
     });
 
     scene.publishPresentation();
-    const ranked = activeTexture(
-      device,
-      "erdblick-gpu-z-index-table",
-    ).values;
-    const offsets = zIndices.map((_, index) => ranked[index * 4]);
+    const offsets = zIndices.map((_, index) => publishedOrder(device, index)[0]);
     const distinctOffsets = [...new Set(offsets)].sort(
       (left, right) => left - right,
     );
@@ -976,7 +984,7 @@ describe("GpuScene contribution lifecycle", () => {
     expect(activeTexture(device, "erdblick-gpu-z-index-table")).toBeTruthy();
   });
 
-  it("uploads only a new row when an admission reuses the order domain", () => {
+  it("uploads only an address when a tile reuses an existing order", () => {
     const { device, scene } = createScene();
     const install = (identity: string, tileId: number) => {
       const reservation = scene.prepareRender(
@@ -999,19 +1007,22 @@ describe("GpuScene contribution lifecycle", () => {
     scene.publishPresentation();
     const texture = activeTexture(device, "erdblick-gpu-z-index-table");
     const writeCount = texture.writes.length;
+    const addresses = activeTexture(device, "erdblick-gpu-order-addresses");
+    const addressWrites = addresses.writes.length;
 
     install("third", 3);
     scene.publishPresentation();
 
     expect(activeTexture(device, "erdblick-gpu-z-index-table")).toBe(texture);
-    expect(texture.writes).toHaveLength(writeCount + 1);
-    expect(texture.writes.at(-1)).toMatchObject({
-      data: { byteLength: 16 },
+    expect(texture.writes).toHaveLength(writeCount);
+    expect(addresses.writes).toHaveLength(addressWrites + 1);
+    expect(addresses.writes.at(-1)).toMatchObject({
+      data: { byteLength: 4 },
       options: { x: 2, y: 0, width: 1, height: 1 },
     });
     expect(scene.snapshot()).toMatchObject({
       lastContributionLookupRows: 1,
-      lastZIndexLookupRows: 1,
+      lastZIndexLookupRows: 0,
     });
   });
 
@@ -1048,6 +1059,25 @@ describe("GpuScene contribution lifecycle", () => {
       options: { x: 1, y: 0, width: 2, height: 1 },
     });
     expect(scene.snapshot().lastZIndexLookupRows).toBe(2);
+  });
+
+  it("shares worker owner keys while retained and gives a reopened tile fresh keys", () => {
+    const { scene } = createScene();
+    const request = () => scene.prepareRender("tile origin", [11, 48, 0], [
+      { identity: "road style", mapTileKey: "tile", styleOrder: 0, lod: 7 },
+    ]);
+    const first = request();
+    const replacement = request();
+    expect(first.origin.key).toBe(replacement.origin.key);
+    expect(first.contributions[0].key).toBe(replacement.contributions[0].key);
+    scene.finishRender(first);
+    scene.finishRender(replacement);
+    scene.removeContribution("road style");
+    const reopened = request();
+    expect(reopened.origin.slot).toBe(first.origin.slot);
+    expect(reopened.origin.key).not.toBe(first.origin.key);
+    expect(reopened.contributions[0].key).not.toBe(first.contributions[0].key);
+    scene.finishRender(reopened);
   });
 
   it("rejects a superseded packet without replacing the visible revision", () => {
@@ -1182,7 +1212,7 @@ describe("GpuScene contribution lifecycle", () => {
     const presentedZIndex = scene.zIndexTexture;
     const replacement = scene.prepareRender("origin", [11, 48, 0], input);
     scene.applyPacket(
-      pointPacket(replacement, { featureId: "Road.2", zIndex: 10 }),
+      pointPacket(replacement, { featureId: "Road.2", zIndex: 20 }),
       replacement,
     );
     scene.finishRender(replacement);
@@ -1708,6 +1738,62 @@ describe("GpuScene contribution lifecycle", () => {
     expect(scene.setContributionLod("tile", 3.5)).toBe(false);
   });
 
+  it("highlights an already-picked vertex in every authored channel and drops retired rows", () => {
+    const { scene } = createScene();
+    const target = {mapTileKey: "Features:Map:Layer:1:0", featureId: "Lane.2:shapepoint#1.0@survey"};
+    const identities = new Set(["tile"]);
+    const input = [{identity: "tile", mapTileKey: target.mapTileKey, styleOrder: 0, lod: 7}];
+    const initial = scene.prepareRender("origin", [11, 48, 0], input);
+    const packet = pointPacket(initial, {
+      featureId: target.featureId, label: "curvature", separateLabelPick: true,
+    });
+    const find = vi.fn(initial.contributions[0].findPickReferences);
+    initial.contributions[0].findPickReferences = find;
+    scene.applyPacket(packet, initial);
+    scene.finishRender(initial);
+    scene.publishPresentation();
+
+    // Pointer-picking the marker proves that this vertex is present. Its
+    // label uses a separate row, which only a complete reverse lookup finds.
+    expect(scene.resolvePick(0)).toEqual([target]);
+    expect(scene.hasInteractionTarget(identities, target)).toBe(true);
+    expect(find).not.toHaveBeenCalled();
+    expect(scene.interactionPicks(identities, [target]).map(row => row.globalPickIndex)).toEqual([0, 1]);
+    expect(scene.interactionPicks(identities, [target])).toHaveLength(2);
+    expect(find).toHaveBeenCalledTimes(1);
+
+    const replacement = scene.prepareRender("origin", [11, 48, 0], input);
+    const nextPacket = pointPacket(replacement, {featureId: target.featureId});
+    const findReplacement = vi.fn(replacement.contributions[0].findPickReferences);
+    replacement.contributions[0].findPickReferences = findReplacement;
+    scene.applyPacket(nextPacket, replacement);
+    scene.finishRender(replacement);
+    expect(scene.interactionPicks(identities, [target])).toHaveLength(1);
+    expect(findReplacement).toHaveBeenCalledTimes(1);
+    scene.removeContribution("tile");
+    scene.publishPresentation();
+    expect(scene.interactionPicks(identities, [target])).toEqual([]);
+  });
+
+  it("returns the original vertex position on a pick and retires it with the contribution", () => {
+    const {scene} = createScene();
+    const mapTileKey = "Features:Map:Layer:1:0";
+    const vertexId = "Lane.2:shapepoint#1.2@survey";
+    const position: [number, number, number] = [11, 48, 75];
+    const reservation = scene.prepareRender("origin", [11, 48, 0], [
+      {identity: "tile", mapTileKey, styleOrder: 0, lod: 7}
+    ]);
+    const packet = pointPacket(reservation, {featureId: vertexId});
+    reservation.contributions[0].resolvePick = () => ({vertexId, position});
+    scene.applyPacket(packet, reservation);
+    scene.finishRender(reservation);
+    scene.publishPresentation();
+    expect(scene.resolvePick(0)).toEqual([{mapTileKey, featureId: vertexId, vertexPosition: position}]);
+    scene.removeContribution("tile");
+    scene.publishPresentation();
+    expect(scene.resolvePick(0)).toEqual([]);
+  });
+
   it("excludes a retiring same-identity pick from interaction presence", () => {
     const { scene } = createScene();
     const input = [{
@@ -1832,7 +1918,7 @@ describe("GpuScene contribution lifecycle", () => {
     scene.applyPacket(
       pointPacket(reservation, {
         featureId: target.featureId,
-        navigationAltitude: Number.NaN,
+        presentationPrimitiveOrder: 0,
       }),
       reservation,
     );

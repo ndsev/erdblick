@@ -11,9 +11,9 @@ import {
     type WebMercatorViewport
 } from "@deck.gl/core";
 import { BehaviorSubject } from "rxjs";
-import { TileFeatureId } from "../../inspection/inspection.model";
+import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.model";
 import type { FeaturePickTarget } from "../../inspection/feature-identity.model";
-import { featureSetsEqual } from "../../mapdata/feature-inspection.adapter";
+import { hoverTargetsEqual } from "../../mapdata/feature-inspection.adapter";
 import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-view.model";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
 import { GpuScene } from "./gpu-scene.visualization";
@@ -62,7 +62,7 @@ export interface DeckClickResult {
 
 /** Owns one canvas's pick decoding, bounded hover queue, and stale-readback cancellation. */
 export class DeckPicking {
-    readonly hoveredFeatureIds = new BehaviorSubject<TileFeatureId[]>([]);
+    readonly hoveredFeatureIds = new BehaviorSubject<HoveredFeature[]>([]);
     private isCameraInteracting = false;
     private destroyed = false;
 
@@ -95,6 +95,7 @@ export class DeckPicking {
     /** Invalidates samples before the gesture recognizer starts a camera interaction. */
     pointerDown(): void {
         this.hoverPickGeneration += 1;
+        this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
         this.pendingHoverDetailPosition = null;
         this.cancelHoverPickScheduling();
@@ -184,6 +185,9 @@ export class DeckPicking {
     private hoverPickInFlight = false;
 
     private hoverPickGeneration = 0;
+
+    /** A moving pointer identified a surface whose height requires a depth readback. */
+    private hoverNeedsSurfaceDepth = false;
 
     private topHoverFeatureIds: TileFeatureId[] = [];
 
@@ -515,6 +519,7 @@ export class DeckPicking {
     /** Clears hover work and highlights that belong to the previously installed deck view. */
     clearHoverPickingState(updateInspection = true): void {
         this.hoverPickGeneration += 1;
+        this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
         this.pendingHoverDetailPosition = null;
         this.latestHoverPosition = null;
@@ -612,6 +617,8 @@ export class DeckPicking {
             // drill stack while the cursor still covers one of its objects.
             const settledFeatureIds = this.hoveredFeatureIds.getValue();
             const remainsInSettledStack = topFeatureIds.length > 0 &&
+                topFeatureIds[0].featureId === settledFeatureIds[0]?.featureId &&
+                topFeatureIds[0].mapTileKey === settledFeatureIds[0]?.mapTileKey &&
                 topFeatureIds.every(topFeature =>
                     settledFeatureIds.some(settledFeature =>
                         settledFeature.mapTileKey === topFeature.mapTileKey &&
@@ -622,15 +629,13 @@ export class DeckPicking {
             if (!this.allowPitchAndBearing) {
                 return;
             }
-            this.publishNavigationTarget(
-                (topPick
-                    ? navigationTargetFromPickingInfo({
-                        ...topPick,
-                        x: position.x,
-                        y: position.y
-                    }, radius)
-                    : null) ?? this.groundNavigationTarget(position)
-            );
+            const target = topPick
+                ? navigationTargetFromPickingInfo(topPick, radius)
+                : this.groundNavigationTarget(position);
+            // Point and path snap coordinates are available immediately. A mesh
+            // needs a depth sample, which the idle pass takes once motion stops.
+            this.hoverNeedsSurfaceDepth = Boolean(topPick && !target);
+            this.publishNavigationTarget(target);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover anchor picking failed.", error);
@@ -711,19 +716,24 @@ export class DeckPicking {
             const topFeatureIds = generation === this.topHoverFeatureGeneration
                 ? this.topHoverFeatureIds
                 : [];
-            if (this.allowPitchAndBearing && featureIds.length) {
-                for (const item of picked) {
-                    const target = navigationTargetFromPickingInfo(
-                        { ...item, x: position.x, y: position.y },
-                        radius
-                    );
-                    if (target) {
-                        this.publishNavigationTarget(target);
-                        break;
-                    }
+            this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
+            if (this.allowPitchAndBearing && this.hoverNeedsSurfaceDepth) {
+                // A rectangular identity query has no per-pixel depth. Read the
+                // same top surface a gesture would acquire, at the cursor.
+                const surface = await deck.pickObjectAsync({
+                    x: position.x,
+                    y: position.y,
+                    radius,
+                    layerIds: this.navigationPickLayerIds(),
+                    unproject3D: true
+                });
+                if (deck === this.deck && generation === this.hoverPickGeneration &&
+                    this.deckCanvasPointerInside && !this.isCameraInteracting &&
+                    this.isHoverSampleLocal(position, radius)) {
+                    const target = surface && navigationTargetFromPickingInfo(surface, radius, true);
+                    this.publishNavigationTarget(target ?? this.groundNavigationTarget(position));
                 }
             }
-            this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover detail picking failed.", error);
@@ -756,9 +766,9 @@ export class DeckPicking {
     }
 
     /** Updates hover consumers only when the logical feature stack actually changed. */
-    private publishHoveredFeatures(featureIds: TileFeatureId[]): void {
+    private publishHoveredFeatures(featureIds: HoveredFeature[]): void {
         const current = this.hoveredFeatureIds.getValue();
-        const unchanged = featureSetsEqual(current, featureIds);
+        const unchanged = hoverTargetsEqual(current, featureIds);
         this.setFeatureHoverState(featureIds.length > 0);
         if (unchanged) {
             return;

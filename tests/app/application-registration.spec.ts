@@ -95,7 +95,7 @@ describe("application registration boundaries", () => {
         expected.channels.sort((left, right) => left.name.localeCompare(right.name, "en"));
         expect(catalog).toEqual(expected);
         expect(catalog.actions).toHaveLength(33);
-        expect(catalog.channels).toHaveLength(21);
+        expect(catalog.channels).toHaveLength(22);
         expect(catalog.actions.every(action => action.permission ===
             (action.mutation ? "viewer-control" : "viewer-read"))).toBe(true);
         expect(catalog.actions.some(action => action.name.startsWith("omnibar_"))).toBe(false);

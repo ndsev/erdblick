@@ -95,6 +95,7 @@ http://localhost:8089/?lon=11.0454671&lat=48.0179306&alt=1000&h=0.5&p=-0.7&bg=os
 When you enable split view, erdblick still encodes the full layout into the query string. A few points are useful when you inspect or hand-craft URLs:
 
 - The `n` parameter records how many map views are active. A value of `1` means single view, `2` enables split screen.
+- Each view saves its **Vertices** switch in `vx` and **Digitization direction** in `dd`. Both default to off.
 - Camera and layer-related parameters are encoded per view. Internally, erdblick uses comma-separated lists for per-layer values and colon-separated groups for per-view values. This allows the same parameter to describe all views at once.
 - View synchronisation flags (position, movement, projection, and layer sync) are part of the state. They decide whether updates from the focused view are propagated to the other view(s).
 - The focused view index is stored so that URL replays preserve which pane responds to keyboard shortcuts and search-based camera moves.

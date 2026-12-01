@@ -32,6 +32,7 @@ set(ERDBLICK_SOURCE_FILES
   src/style-authoring.cpp
   src/style-filter-plan.cpp
   src/rule.cpp
+  src/rule-drawing.cpp
   src/color.cpp
   src/buffer.cpp
   src/aabb.cpp

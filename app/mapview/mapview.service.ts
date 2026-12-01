@@ -38,6 +38,7 @@ import {
 } from "./mapview.model";
 import { MapViewState, ViewId } from "./mapview.state";
 import {
+    type FeatureViewTarget,
     IRenderView,
     LocationArea,
     RenderRectangle,
@@ -119,7 +120,10 @@ export class MapViewService implements AppActionContributor {
     readonly viewStateChanged = new Subject<ViewRecalculationReason | string>();
     /** Announces an accepted asynchronous navigation before its data/camera is ready. */
     readonly navigationStarted = new Subject<void>();
-    readonly moveToWgs84PositionTopic = new Subject<{ targetView: number, x: number, y: number, z?: number }>();
+    /** Coordinate jumps set the camera altitude. Feature jumps also specify the point to look at. */
+    readonly moveToWgs84PositionTopic = new Subject<
+        {targetView: number} & ({x: number; y: number; z?: number} | FeatureViewTarget)
+    >();
     readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle }>();
     readonly moveToLocationAreaTopic = new Subject<{ targetView: number; area: LocationArea }>();
     readonly clearLocationHighlightTopic = new Subject<number>();
@@ -900,6 +904,34 @@ export class MapViewService implements AppActionContributor {
                         ? ("2d" as const)
                         : ("3d" as const),
                 write: ({ viewId }, value) => this.assignProjection(viewId, value)
+            }
+        );
+        actions.registerControl(
+            {
+                name: "view.geometryDisplay",
+                description: "Show original vertices and use forward arrows for lines with no arrow setting in this view.",
+                selectorSchema: z.strictObject({viewId: viewIdSchema}),
+                valueSchema: z.strictObject({vertices: z.boolean(), digitizationDirection: z.boolean()}),
+                readable: true,
+                writable: true,
+                synchronization: "none",
+                persistence: "url-and-local-storage"
+            },
+            {
+                read: ({viewId}) => {
+                    const index = this.requireViewIndex(viewId);
+                    return {
+                        vertices: this.state.verticesState.getValue(index),
+                        digitizationDirection: this.state.digitizationDirectionState.getValue(index)
+                    };
+                },
+                write: ({viewId}, value) => {
+                    const index = this.requireViewIndex(viewId);
+                    this.stateService.transaction(() => {
+                        this.state.verticesState.next(index, value.vertices);
+                        this.state.digitizationDirectionState.next(index, value.digitizationDirection);
+                    });
+                }
             }
         );
         actions.registerControl(

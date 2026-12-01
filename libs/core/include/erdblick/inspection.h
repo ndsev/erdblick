@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include "interop/js-object.h"
 #include "mapget/model/feature.h"
+#include "mapget/model/shapepoint.h"
 #include "sfl/small_vector.hpp"
 #include "simfil/model/string-pool.h"
 #include "mapget/model/featurelayer.h"
@@ -62,11 +63,26 @@ public:
         std::optional<JsValue> featureReference_;
         ValueType type_ = ValueType::Null;
         std::string hoverId_;  // For highlight attribs/relations on hovering.
+        /** Exact validity target of a native reference in an attribute's raw payload. */
+        std::string referenceHoverId_;
         std::string info_;
         std::deque<InspectionNode> children_;
         JsValue direction_;
         std::string geoJsonPath_;
         std::string nodeId_;
+        /** Only original Geometry coordinates can open a vertex. Synthetic validity points have no selector. */
+        std::optional<std::pair<uint32_t, uint32_t>> shapePoint_;
+        /** Only these direct vertex children contribute a coordinate or a decoded reading to its summary. */
+        enum class PointField : uint8_t { None, Coordinate, Measurement };
+        PointField pointField_ = PointField::None;
+        /** A geometry row previews its original vertices on the map. A truncated point cloud
+         * also exposes the full index range so the user can reach vertices outside the tree. */
+        struct GeometryPreview {
+            uint32_t ordinal;
+            uint32_t truncatedPointCount;
+        };
+        std::optional<GeometryPreview> geometryPreview_;
+        std::string sourceNodeId_;
 
         /** Source owner for incoming relation rows, independent of the selected target. */
         std::string mapTileKey_;
@@ -171,6 +187,20 @@ public:
     /** Converts a non-null feature on a fresh converter, including identifiers, attributes, relations and geometry. */
     JsValue convert(mapget::model_ptr<mapget::Feature> const& featurePtr);
 
+    /** Open the current vertex on the selected feature, or return a row explaining why it is unavailable.
+     * An empty sourceId matches only a feature without a catalog provider. */
+    JsValue convertAtShapePoint(mapget::model_ptr<mapget::Feature> const& feature,
+                                uint32_t geometryOrdinal, uint32_t pointIndex,
+                                std::string const& sourceId);
+
+    /** Copy the original XYZ positions of an inspected geometry into one detached buffer for its hover preview. */
+    static JsValue geometryVertexPositions(mapget::model_ptr<mapget::Feature> const& feature, uint32_t ordinal);
+
+    /** Return the current coordinate without evaluating attributes, or null on a provider or bounds mismatch. */
+    static JsValue shapePointPosition(mapget::model_ptr<mapget::Feature> const& feature,
+                                      uint32_t geometryOrdinal, uint32_t pointIndex,
+                                      std::string const& sourceId);
+
     /** Push an already prepared node onto the conversion stack. */
     InspectionNodeScope push(InspectionNode* node);
 
@@ -185,6 +215,7 @@ public:
 
     /** Convert one attribute layer while sharing the feature-wide attribute index used in hover ids. */
     void convertAttributeLayer(
+        mapget::model_ptr<mapget::Feature> const& feature,
         std::string_view const& name,
         mapget::model_ptr<mapget::AttributeLayer> const& l,
         size_t& attributeIndex);
@@ -210,13 +241,16 @@ public:
     void convertGeometry(
         JsValue const& key,
         mapget::model_ptr<mapget::Geometry> const& r,
-        std::optional<std::string_view> geometryObjectPath = std::nullopt);
+        std::optional<std::string_view> geometryObjectPath = std::nullopt,
+        std::optional<uint32_t> geometryOrdinal = std::nullopt,
+        mapget::ShapePointRange const* measuredPoints = nullptr);
 
     /** Convert a validity collection and optionally namespace the emitted hover ids. */
     void convertValidity(
         JsValue const& key,
         mapget::model_ptr<mapget::MultiValidity> const& r,
         std::string const* hoverIdPrefix = nullptr);
+    void convertSingleValidity(mapget::Validity const& validity);
 
     /**
      * Expand an interwoven attribute-point validity into source indices and
@@ -237,12 +271,14 @@ public:
     /** Convert a field using an already translated key. */
     void convertField(JsValue const& fieldName, simfil::ModelNode::Ptr const& value);
 
-    /** Convert a field using independent display and path metadata. */
+    /** Convert a raw field; only an enclosing attribute can qualify a validity reference ordinal.
+     */
     void convertField(
         JsValue const& fieldName,
         FieldOrIndex const& path,
         simfil::ModelNode::Ptr const& value,
-        simfil::SchemaType type = {});
+        simfil::SchemaType type = {},
+        std::string_view attributeHoverId = {});
 
     /**
      * Store one referenced feature id as inspection node payload.
@@ -269,6 +305,26 @@ public:
     JsValue convertString(const char* s);
 
     std::string featureId_;
+    std::optional<std::pair<uint32_t, uint32_t>> selectedPoint_;
+    // Only attached attributes with a point-series declaration can supply a vertex measurement.
+    // Several occurrences of one name share the same indexed lookup in the point context.
+    std::vector<std::pair<simfil::StringId, simfil::StringId>> measurementOwners_;
+    // A contributor links to the ordinary attribute tree in this very feature.
+    // Fill link IDs after finalizeTree assigns IDs to both ends.
+    std::vector<InspectionNode*> rawAttributes_;
+    std::vector<std::pair<InspectionNode*, InspectionNode const*>> sourceLinks_;
+    /** Add one field per resolved sample from the attached point-series declarations. */
+    void addVertexMeasurements(InspectionNode& vertex, mapget::ShapePointView const& point, bool detailed);
+
+    /** Explain which validity of the owning attribute covers this particular reading. */
+    void addPointProvenance(InspectionNode& row, simfil::ModelNode::Ptr const& occurrence, InspectionNode const& raw);
+
+    /** Keep attribute-scope marker candidates grouped under their named fields. */
+    void addMarkerMeasurements(InspectionNode& row, simfil::ModelNode::Ptr const& samples, InspectionNode const& raw);
+
+    /** Link a decoded reading to its source value. Detailed rows also expose each contributor. */
+    void readMeasurement(InspectionNode& row, simfil::ModelNode::Ptr const& sample,
+                         InspectionNode const& attribute, bool detailed);
 
     /** Shared across all point geometries in one selected feature. */
     size_t remainingPointPreview_ = 256;

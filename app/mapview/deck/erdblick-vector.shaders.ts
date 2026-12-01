@@ -1,12 +1,13 @@
 import type { Texture } from "@luma.gl/core";
 import type { ShaderModule } from "@luma.gl/shadertools";
+import { GPU_SCENE_LOOKUP_WIDTH } from "./gpu-scene.visualization";
 
 /** Runtime bindings shared by every primitive program in one GPU scene. */
 export interface GpuSceneShaderProps {
   originTexture: Texture;
   contributionTexture: Texture;
+  orderAddressTexture: Texture;
   zIndexTexture: Texture;
-  lookupTextureWidth: number;
   flattenZ: boolean;
   primitiveDepthBias: number;
   semanticRole: number;
@@ -14,7 +15,6 @@ export interface GpuSceneShaderProps {
 }
 
 type GpuSceneShaderUniforms = {
-  lookupTextureWidth: number;
   flattenZ: number;
   primitiveDepthBias: number;
   semanticRole: number;
@@ -49,14 +49,15 @@ const GPU_SCENE_VERTEX_SOURCE = `\
 // origins need full RGBA32F precision on both the uniforms and the parameter.
 uniform highp sampler2D gpuSceneOriginTexture;
 uniform highp sampler2D gpuSceneContributionTexture;
+uniform highp sampler2D gpuSceneOrderAddressTexture;
 uniform highp sampler2D gpuSceneZIndexTexture;
 
 flat out float gpuScene_vSemanticGroup;
 flat out float gpuScene_vSemanticDepth;
+float gpuScene_physicalClipZ;
 float gpuScene_lodOpacityValue;
 
 layout(std140) uniform gpuSceneUniforms {
-  float lookupTextureWidth;
   float flattenZ;
   float primitiveDepthBias;
   float semanticRole;
@@ -73,7 +74,7 @@ const uint GPU_SCENE_LOCAL_Z_INDEX_MASK = 0x1fffffffu;
 const uint GPU_SCENE_MINIMUM_LOD_SHIFT = 29u;
 
 ivec2 gpuScene_lookupCoordinate(uint texelIndex) {
-  uint width = uint(gpuScene.lookupTextureWidth);
+  const uint width = ${GPU_SCENE_LOOKUP_WIDTH}u;
   return ivec2(int(texelIndex % width), int(texelIndex / width));
 }
 
@@ -265,18 +266,20 @@ vec4 gpuScene_zIndexMetadata(
   if (contribution.w < 0.0) {
     return vec4(0.0);
   }
-  uint zIndexSlot = uint(contribution.w + 0.5) +
+  uint addressSlot = uint(contribution.w) +
     (localZIndex & GPU_SCENE_LOCAL_Z_INDEX_MASK);
-  return gpuScene_lookup(gpuSceneZIndexTexture, zIndexSlot);
+  // Packet-local indices address shared ranks so a pan can update every copy
+  // of the same drawing order with a single texture write.
+  uint rankSlot = uint(gpuScene_lookup(gpuSceneOrderAddressTexture, addressSlot).r);
+  return gpuScene_lookup(gpuSceneZIndexTexture, rankSlot);
 }
 
 void gpuScene_applyDepthBias(
     inout vec4 clipPosition,
     uint localZIndex,
-    vec4 contribution,
-    uint localPickIndex,
-    uint contributionSlot,
-    uint instanceIndex) {
+    vec4 contribution) {
+  // Capture the rendered geometry before applying drawing-order clearance.
+  gpuScene_physicalClipZ = clipPosition.z;
   vec4 ranked = gpuScene_zIndexMetadata(localZIndex, contribution);
   gpuScene_vSemanticGroup = ranked.y;
   gpuScene_vSemanticDepth = ranked.z;
@@ -310,9 +313,31 @@ export const gpuSceneShaderModule = {
   fs: GPU_SCENE_FRAGMENT_SOURCE,
   inject: {
     "vs:DECKGL_FILTER_COLOR": "color.a *= gpuScene_lodOpacityValue;",
+    // Reuse Deck's picking attribute to carry physical clip Z. Its default
+    // vertex hook stores the already-divided, biased value in this slot.
+    "vs:DECKGL_FILTER_GL_POSITION": {
+      order: 1,
+      injection: `\
+#ifdef MODULE_PICKING
+  picking_setPickingAttribute(gpuScene_physicalClipZ);
+#endif
+`,
+    },
+    // Depth testing and Deck's pick mask still choose the visible fragment.
+    // Dividing the interpolated clip Z by W here gives its unbiased device
+    // depth even on a large triangle seen at a shallow angle.
+    "fs:DECKGL_FILTER_COLOR": {
+      order: 100,
+      injection: `\
+#ifdef MODULE_PICKING
+  if (picking.isAttribute > 0.5) {
+    color.r *= gl_FragCoord.w;
+  }
+#endif
+`,
+    },
   },
   uniformTypes: {
-    lookupTextureWidth: "f32",
     flattenZ: "f32",
     primitiveDepthBias: "f32",
     semanticRole: "f32",
@@ -326,8 +351,8 @@ export const gpuSceneShaderModule = {
     if (
       !props?.originTexture ||
       !props.contributionTexture ||
+      !props.orderAddressTexture ||
       !props.zIndexTexture ||
-      props.lookupTextureWidth === undefined ||
       props.flattenZ === undefined ||
       props.primitiveDepthBias === undefined ||
       props.semanticRole === undefined ||
@@ -337,7 +362,6 @@ export const gpuSceneShaderModule = {
     }
     const disabled = props.disabledPickIndices.slice(0, 64);
     return {
-      lookupTextureWidth: props.lookupTextureWidth,
       flattenZ: props.flattenZ ? 1 : 0,
       primitiveDepthBias: props.primitiveDepthBias,
       semanticRole: props.semanticRole,
@@ -348,6 +372,7 @@ export const gpuSceneShaderModule = {
       disabledPickIndices3: disabledMatrix(disabled, 48),
       gpuSceneOriginTexture: props.originTexture,
       gpuSceneContributionTexture: props.contributionTexture,
+      gpuSceneOrderAddressTexture: props.orderAddressTexture,
       gpuSceneZIndexTexture: props.zIndexTexture,
     };
   },
@@ -573,6 +598,20 @@ export function gpuSceneMaskFragmentShader(source: string): string {
   );
 }
 
+/**
+ * Every vertex in an instanced primitive has the same owner, LOD and pick
+ * target. Clip retired records, invisible LODs and unselected mask geometry
+ * before fetching the tile origin or projecting the path's four endpoints.
+ * The mask variant substitutes its sparse-target activity test here too.
+ */
+const ACTIVE_VECTOR_VERTEX = `\
+vec4 contribution = gpuScene_contribution(instanceMetadata.y);
+  if (!gpuScene_isActive(instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  geometry.pickingColor = gpuScene_pickingColor(instanceMetadata.z, contribution);`;
+
 export const POINT_VERTEX_SHADER = `\
 #version 300 es
 #define SHADER_NAME erdblick-gpu-point-vertex
@@ -589,6 +628,7 @@ out vec2 vUnitPosition;
 out float vRadius;
 
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec4 commonPosition;
   vec4 clipPosition;
   gpuScene_projectLocal(
@@ -596,12 +636,6 @@ void main(void) {
     instanceMetadata.x,
     commonPosition,
     clipPosition);
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vUnitPosition = positions.xy;
   geometry.uv = vUnitPosition;
@@ -611,16 +645,7 @@ void main(void) {
   offset = gpuScene_rotateCommonOffset(commonPosition, offset);
   geometry.position = commonPosition + vec4(offset, 0.0);
   gl_Position = project_common_position_to_clipspace(geometry.position);
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);
@@ -691,6 +716,118 @@ void main(void) {
 }
 `;
 
+/** A hollow square has a solid hit area. The interaction mask fills that same square on hover. */
+export const POINT_SQUARE_FRAGMENT_SHADER = `\
+#version 300 es
+#define SHADER_NAME erdblick-vertex-square-fragment
+precision highp float;
+in vec4 vColor;
+in vec2 vUnitPosition;
+in float vRadius;
+layout(location = 0) out vec4 fragColor;
+void main(void) {
+  float edge = (1.0 - max(abs(vUnitPosition.x), abs(vUnitPosition.y))) * vRadius;
+#ifndef ERDBLICK_MASK_RENDER
+  if (picking.isActive < 0.5 && edge > 1.5) discard;
+#endif
+  fragColor = vColor;
+  DECKGL_FILTER_COLOR(fragColor, geometry);
+}
+`;
+
+/** Project the original horizontal bearing at this vertex, including globe rotation.
+ * Pixel dimensions use the local clip-space depth each frame. Metres use the
+ * projected metre vector at that same anchor. Both share the source vertex pick. */
+// The packet stores FeatureStyleRule::TangentMode as an exact integer in one float.
+const TANGENT_MODES = `
+const float TANGENT_ARROW = 1.0;
+const float TANGENT_END_ARROW = 2.0;
+const float TANGENT_CAPPED = 4.0;
+bool tangentHasArrowhead(float mode) {
+  return mode == TANGENT_ARROW || mode == TANGENT_END_ARROW;
+}
+`;
+
+export const TANGENT_VERTEX_SHADER = `\
+#version 300 es
+#define SHADER_NAME erdblick-vertex-tangent
+in vec3 positions;
+in vec3 instancePosition;
+in float instanceRadius;
+in uint instanceZIndex;
+in vec4 instanceColor;
+in uvec4 instanceMetadata;
+in vec4 instanceTangent;
+out vec4 vColor;
+out vec2 vStroke;
+flat out vec4 vDimensions;
+${TANGENT_MODES}
+void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
+  vec4 commonPosition;
+  vec4 clip;
+  gpuScene_projectLocal(instancePosition, instanceMetadata.x, commonPosition, clip);
+  vec2 bearing = vec2(sin(instanceTangent.x), cos(instanceTangent.x));
+  vec3 along = gpuScene_rotateCommonOffset(commonPosition, project_size(vec3(bearing, 0.0)));
+  vec3 across = gpuScene_rotateCommonOffset(commonPosition, project_size(vec3(-bearing.y, bearing.x, 0.0)));
+  // Differentiate the homogeneous projection directly: subtracting two already
+  // rounded screen positions loses the bearing of metre-scale vectors at low zoom.
+  vec4 da = project.viewProjectionMatrix * vec4(along, 0.0);
+  vec4 db = project.viewProjectionMatrix * vec4(across, 0.0);
+  vec2 pixelScale = project.viewportSize * 0.5 / (max(clip.w, 0.000001) * project.devicePixelRatio);
+  vec2 a = (da.xy - clip.xy / clip.w * da.w) * pixelScale;
+  vec2 b = (db.xy - clip.xy / clip.w * db.w) * pixelScale;
+  vec2 direction = a / max(length(a), 0.00000001);
+  vec2 normal = vec2(-direction.y, direction.x);
+  int units = int(instanceTangent.w);
+  float len = instanceRadius * (((units & 1) != 0) ? length(a) : 1.0);
+  float thickness = instanceTangent.y * (((units & 2) != 0) ? abs(dot(normal,b)) : 1.0);
+  float mode = instanceTangent.z;
+  float wing = tangentHasArrowhead(mode) ? min(len * 0.44, max(2.5, thickness * 1.8))
+                                         : mode == TANGENT_CAPPED ? thickness * 1.5 : thickness * 0.5;
+  float halfWidth = max(wing, thickness * 0.5) + 1.0;
+  float x = (positions.x + 1.0) * 0.5 * len;
+  vStroke = vec2(x, positions.y * halfWidth);
+  vDimensions = vec4(len, thickness, wing, mode);
+  float origin = mode == TANGENT_ARROW ? 0.0 : mode == TANGENT_END_ARROW ? len : len * 0.5;
+  geometry.position = commonPosition;
+  geometry.uv = positions.xy;
+  gl_Position = clip;
+  gl_Position.xy += gpuScene_pixelSizeToNdc(direction * (x-origin) + normal * vStroke.y) * clip.w;
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
+  DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
+  vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
+  DECKGL_FILTER_COLOR(vColor, geometry);
+}
+`;
+
+export const TANGENT_FRAGMENT_SHADER = `\
+#version 300 es
+#define SHADER_NAME erdblick-vertex-tangent-fragment
+precision highp float;
+in vec4 vColor;
+in vec2 vStroke;
+flat in vec4 vDimensions;
+layout(location = 0) out vec4 fragColor;
+${TANGENT_MODES}
+void main(void) {
+  float len = vDimensions.x;
+  float width = vDimensions.y;
+  float wing = vDimensions.z;
+  float halfWidth = width * 0.5;
+  float head = min(len * 0.50, wing * 1.6);
+  if (tangentHasArrowhead(vDimensions.w) && vStroke.x >= len - head) {
+    halfWidth = wing * (len - vStroke.x) / max(head, 0.00001);
+  } else if (vDimensions.w == TANGENT_CAPPED && min(vStroke.x, len-vStroke.x) < width) {
+    halfWidth = wing;
+  }
+  float edge = halfWidth - abs(vStroke.y);
+  if (edge < -0.5) discard;
+  fragColor = vec4(vColor.rgb, vColor.a * smoothstep(-0.5, 0.5, edge));
+  DECKGL_FILTER_COLOR(fragColor, geometry);
+}
+`;
+
 export const ICON_VERTEX_SHADER = `\
 #version 300 es
 #define SHADER_NAME erdblick-gpu-icon-vertex
@@ -708,6 +845,7 @@ out vec4 vColor;
 out vec2 vUv;
 
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec4 commonPosition;
   vec4 clipPosition;
   gpuScene_projectLocal(
@@ -715,12 +853,6 @@ void main(void) {
     instanceMetadata.x,
     commonPosition,
     clipPosition);
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vec2 unitPosition = positions * 0.5 + 0.5;
   vUv = mix(instanceUv.xy, instanceUv.zw, unitPosition);
@@ -731,16 +863,7 @@ void main(void) {
   offset = gpuScene_rotateCommonOffset(commonPosition, offset);
   geometry.position = commonPosition + vec4(offset, 0.0);
   gl_Position = project_common_position_to_clipspace(geometry.position);
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);
@@ -1042,15 +1165,10 @@ void pathSetColors() {
 
 export const PATH_BILLBOARD_VERTEX_SHADER = `${PATH_VERTEX_PREFIX}
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   uint recordWord = instanceMetadata.w;
   uint flags = recordWord & GPU_SCENE_RECORD_FLAG_MASK;
   vPathFlags = flags;
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    recordWord, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vec4 common0; vec4 clip0;
   vec4 common1; vec4 clip1;
@@ -1148,16 +1266,7 @@ void main(void) {
 #endif
   geometry.position = current;
   gl_Position = vec4(current.xyz + offset * current.w, current.w);
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
 #ifndef ERDBLICK_COMPACT_PATH
   // Meter coordinates use ordinary perspective interpolation. Pixel
@@ -1178,15 +1287,10 @@ export const PATH_WORLD_VERTEX_SHADER = `${PATH_VERTEX_PREFIX}
 ${WORLD_MINIMUM_SCREEN_LENGTH_SHADER}
 
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   uint recordWord = instanceMetadata.w;
   uint flags = recordWord & GPU_SCENE_RECORD_FLAG_MASK;
   vPathFlags = flags;
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    recordWord, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vec4 point0; vec4 clip0;
   vec4 point1; vec4 clip1;
@@ -1290,16 +1394,7 @@ void main(void) {
 #endif
   geometry.position = current + vec4(offset, 0.0);
   gl_Position = project_common_position_to_clipspace(geometry.position);
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
 #ifndef ERDBLICK_COMPACT_PATH
   // Meter coordinates use ordinary perspective interpolation. Pixel
@@ -1449,17 +1544,12 @@ function simplePathShader(main: string): string {
 export const SIMPLE_PATH_BILLBOARD_VERTEX_SHADER = simplePathShader(
   `\
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec4 startCommon; vec4 startClip;
   vec4 endCommon; vec4 endClip;
   gpuScene_projectLocal(
     instanceStart, instanceMetadata.x, startCommon, startClip);
   gpuScene_projectLocal(instanceEnd, instanceMetadata.x, endCommon, endClip);
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vec2 segment = gpuScene_clipToPixels(endClip) -
     gpuScene_clipToPixels(startClip);
@@ -1478,16 +1568,7 @@ void main(void) {
   gl_Position = currentClip;
   gl_Position.xy += gpuScene_pixelSizeToNdc(offsetPixels) *
     gl_Position.w;
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vPathPosition = vec2(
     side,
@@ -1501,17 +1582,12 @@ void main(void) {
 export const SIMPLE_PATH_WORLD_VERTEX_SHADER = simplePathShader(
   `\
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec4 startCommon; vec4 unusedStart;
   vec4 endCommon; vec4 unusedEnd;
   gpuScene_projectLocal(
     instanceStart, instanceMetadata.x, startCommon, unusedStart);
   gpuScene_projectLocal(instanceEnd, instanceMetadata.x, endCommon, unusedEnd);
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vec2 segment = endCommon.xy - startCommon.xy;
   float segmentLength = length(segment);
@@ -1529,16 +1605,7 @@ void main(void) {
   vec4 current = mix(startCommon, endCommon, float(isEnd));
   geometry.position = current + vec4(offset, 0.0, 0.0);
   gl_Position = project_common_position_to_clipspace(geometry.position);
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vPathPosition = vec2(
     side,
@@ -1690,6 +1757,7 @@ out vec4 vColor;
 ${BILLBOARD_MINIMUM_SCREEN_LENGTH_SHADER}
 
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec4 previousCommon; vec4 previousClip;
   vec4 tipCommon; vec4 tipClip;
   gpuScene_projectLocal(
@@ -1703,12 +1771,6 @@ void main(void) {
     tipClip,
     instanceArrowStyle.y);
 #endif
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   float offsetScale = gpuScene_offsetScale(instanceArrowStyle.z);
   vec2 offsetPixels;
@@ -1741,16 +1803,7 @@ void main(void) {
   gl_Position = tipClip;
   gl_Position.xy += gpuScene_pixelSizeToNdc(triangleOffset) *
     gl_Position.w;
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);
@@ -1775,6 +1828,7 @@ out vec4 vColor;
 ${WORLD_MINIMUM_SCREEN_LENGTH_SHADER}
 
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec4 previousCommon; vec4 previousClip;
   vec4 tipCommon; vec4 tipClip;
   gpuScene_projectLocal(
@@ -1790,12 +1844,6 @@ void main(void) {
     tipClip,
     instanceArrowStyle.y);
 #endif
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
 
   vec2 tangent = tipCommon.xy - previousCommon.xy;
   float tangentLength = length(tangent);
@@ -1825,16 +1873,7 @@ void main(void) {
     normal * positions.x * arrowSize + tangent * positions.y * arrowSize;
   geometry.position = tipCommon + vec4(triangleOffset, 0.0, 0.0);
   gl_Position = project_common_position_to_clipspace(geometry.position);
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);
@@ -1871,6 +1910,7 @@ flat out vec3 vSurfaceNormal;
 #endif
 
 void main(void) {
+  ${ACTIVE_VECTOR_VERTEX}
   vec3 localPosition = positions < 0.5
     ? instancePosition0
     : positions < 1.5 ? instancePosition1 : instancePosition2;
@@ -1891,24 +1931,9 @@ void main(void) {
   vec4 clipPosition;
   gpuScene_projectLocal(
     localPosition, instanceMetadata.x, commonPosition, clipPosition);
-  vec4 contribution = gpuScene_contribution(instanceMetadata.y);
-  bool recordActive = gpuScene_isActive(
-    instanceMetadata.w, instanceZIndex, contribution, instanceMetadata.z);
-  geometry.pickingColor = recordActive
-    ? gpuScene_pickingColor(instanceMetadata.z, contribution)
-    : vec3(0.0);
   geometry.position = commonPosition;
   gl_Position = clipPosition;
-  gpuScene_applyDepthBias(
-    gl_Position,
-    instanceZIndex,
-    contribution,
-    instanceMetadata.z,
-    instanceMetadata.y,
-    uint(gl_InstanceID));
-  if (!recordActive) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-  }
+  gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);
   DECKGL_FILTER_COLOR(vColor, geometry);

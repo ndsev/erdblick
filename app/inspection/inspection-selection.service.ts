@@ -13,21 +13,22 @@ import {
 import { AppActionContributor, AppActionRegistration } from "../action/action-contributor.model";
 import { Cartesian3 } from "../integrations/geo.adapter";
 import { coreLib } from "../integrations/wasm.adapter";
-import { featureSetsEqual, FeatureWrapper } from "../mapdata/feature-inspection.adapter";
+import { featureSetsEqual, FeatureWrapper, hoverTargetsEqual } from "../mapdata/feature-inspection.adapter";
 import { MapTileStreamService, RetainedTileExpiryOwner } from "../mapdata/map-tile-stream.service";
 import { parsePartition, partitionKeySuffix } from "../mapdata/partition.model";
 import { TileDeliveryError } from "../mapdata/tile-diagnostics.model";
+import type { FeatureViewTarget } from "../mapview/render-view.model";
 import { MapViewService } from "../mapview/mapview.service";
 import { MapViewState } from "../mapview/mapview.state";
 import { InfoMessageService } from "../diagnostics/info.service";
 import { KeyboardService } from "../keyboard/keyboard.service";
-import { tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
+import { parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
 import { boundedUnicodeString } from "../utils/unicode-string.util";
 import { deepEquals } from "../appstate/appstate.model";
 import { AppStateService } from "../appstate/appstate.service";
 import { featureIdentitySchema } from "./feature-identity.model";
 import { InspectionPanelService } from "./inspection-panel.service";
-import { InspectionPanelModel, SelectedSourceData, TileFeatureId } from "./inspection.model";
+import { InspectionPanelModel, SelectedSourceData, TileFeatureId, type HoveredFeature } from "./inspection.model";
 
 interface Wgs84Point {
     x: number;
@@ -55,7 +56,9 @@ interface InspectionExpiryOwner extends RetainedTileExpiryOwner {
 @Injectable({ providedIn: "root" })
 export class InspectionSelectionService implements AppActionContributor {
     readonly selectionTopic = new BehaviorSubject<InspectionPanelModel<FeatureWrapper>[]>([]);
-    readonly hoverIdsTopic = new BehaviorSubject<TileFeatureId[]>([]);
+    /** Only a hovered geometry row owns a preview. Ordinary mouse moves leave this stream alone. */
+    readonly geometryPreview = new BehaviorSubject<Float64Array | null>(null);
+    readonly hoverIdsTopic = new BehaviorSubject<HoveredFeature[]>([]);
     readonly selectionIdsTopic =
         new BehaviorSubject<InspectionPanelModel<TileFeatureId>[]>([]);
 
@@ -179,9 +182,8 @@ export class InspectionSelectionService implements AppActionContributor {
                         continue;
                     }
                     const resolved = resolvedByPanelId.get(selection.id);
-                    if (resolved?.features.length) {
-                        convertedSelections.push(this.runtimePanel(selection, resolved.features));
-                    }
+                    const panel = this.runtimePanel(selection, resolved?.features ?? []);
+                    if (panel.features.length || panel.unavailablePoints?.length) convertedSelections.push(panel);
                 }
 
                 // Restricted feature loading can complete from a transport
@@ -226,12 +228,18 @@ export class InspectionSelectionService implements AppActionContributor {
         features: FeatureWrapper[],
         loading = false
     ): InspectionPanelModel<FeatureWrapper> {
+        const unavailablePoints = loading ? [] : selection.features.flatMap(id => {
+            const target = parseFeatureInspectionTarget(id.featureId);
+            if (target.scope !== "shapepoint" || features.some(feature => tileFeatureInteractionTargetsEqual(feature, id))) return [];
+            return [`Could not open vertex ${target.pointIndex} of ${target.baseFeatureId}. Its source partition is unavailable.`];
+        });
         return {
             id: selection.id,
             locked: selection.locked,
             focused: selection.focused,
             size: selection.size,
             features,
+            ...(unavailablePoints.length ? {unavailablePoints} : {}),
             sourceData: selection.sourceData,
             color: selection.color,
             undocked: selection.undocked ?? false,
@@ -390,8 +398,8 @@ export class InspectionSelectionService implements AppActionContributor {
     }
 
     /** Publishes hover ids without loading feature data; inspection hovers may opt into remote styles. */
-    setHoveredFeatures(tileFeatureIds: (TileFeatureId | null)[], allowRemoteHighlight = false): void {
-        const requestedTargets = tileFeatureIds.filter((id): id is TileFeatureId => !!id);
+    setHoveredFeatures(tileFeatureIds: (HoveredFeature | null)[], allowRemoteHighlight = false): void {
+        const requestedTargets = tileFeatureIds.filter((id): id is HoveredFeature => !!id);
         const selectedTargets = this.inspectionState.state.selectionState
             .getValue()
             .flatMap((panel) => panel.features);
@@ -400,7 +408,7 @@ export class InspectionSelectionService implements AppActionContributor {
         );
         const remoteHighlightAllowed = hoverTargets.length > 0 && allowRemoteHighlight;
         if (
-            featureSetsEqual(this.hoverIdsTopic.getValue(), hoverTargets) &&
+            hoverTargetsEqual(this.hoverIdsTopic.getValue(), hoverTargets) &&
             this.remoteHoverHighlightAllowed === remoteHighlightAllowed
         ) {
             return;
@@ -423,9 +431,8 @@ export class InspectionSelectionService implements AppActionContributor {
         for (const { panelId, feature } of values) {
             const tile = feature.featureTile;
             const key = `${panelId}:${tile.mapTileKey}`;
-            const rawExpiry = Number(tile.expiresAtMs);
-            const expiresAtMs = Number.isFinite(rawExpiry)
-                ? rawExpiry
+            const expiresAtMs = Number.isFinite(tile.expiresAtMs)
+                ? tile.expiresAtMs
                 : null;
             const tileId = tile.partitionKey;
             let group = grouped.get(key);
@@ -482,7 +489,7 @@ export class InspectionSelectionService implements AppActionContributor {
         }
     }
 
-    /** Reloads one retained panel/tile group; missing refreshed features keep their existing wrappers. */
+    /** Renew this panel's tile. A vanished point source leaves a notice in the open panel. */
     private async renewInspectionOwner(
         owner: InspectionExpiryOwner,
         tokens: ReadonlyArray<{
@@ -514,7 +521,8 @@ export class InspectionSelectionService implements AppActionContributor {
             );
             return;
         }
-        if (this.inspectionExpiryOwners.get(owner.key) !== owner) {
+        if (this.inspectionExpiryOwners.get(owner.key) !== owner ||
+            !tokens.some(token => token.valueVersion === owner.epoch)) {
             return;
         }
         const replacementById = new Map(replacements.map(feature => [
@@ -522,19 +530,20 @@ export class InspectionSelectionService implements AppActionContributor {
             feature
         ]));
         this.ngZone.run(() => {
-            const currentPanels = this.selectionTopic.getValue();
-            const nextPanels = currentPanels.map(panel =>
-                panel.id !== owner.panelId
-                    ? panel
-                    : {
-                        ...panel,
-                        features: panel.features.map(feature =>
-                            feature.featureTile.mapTileKey === owner.mapTileKey
-                                ? replacementById.get(feature.featureId) ?? feature
-                                : feature
-                        )
-                    }
-            );
+            const selected = this.inspectionState.state.selection;
+            const selection = selected.find(panel => panel.id === owner.panelId);
+            if (!selection) return;
+            const nextPanels = this.selectionTopic.getValue().map(panel => {
+                if (panel.id !== owner.panelId) return panel;
+                const features = panel.features.flatMap(feature => {
+                    if (feature.featureTile.mapTileKey !== owner.mapTileKey) return [feature];
+                    const replacement = replacementById.get(feature.featureId);
+                    if (replacement) return [replacement];
+                    return parseFeatureInspectionTarget(feature.featureId).scope === "shapepoint" ? [] : [feature];
+                });
+                return this.runtimePanel(selection, features);
+            });
+            this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, nextPanels));
             this.selectionTopic.next(nextPanels);
         });
     }
@@ -612,8 +621,13 @@ export class InspectionSelectionService implements AppActionContributor {
      * camera/focus mutation. Uses native centers/radii; returns undefined if any
      * center is unavailable.
      */
-    featureSetZoomTarget(features: readonly FeatureWrapper[]): Wgs84Point | undefined {
+    featureSetZoomTarget(features: readonly FeatureWrapper[]): FeatureViewTarget | undefined {
         const spheres = features.flatMap(wrapper => wrapper.peek((feature: Feature) => {
+            const target = parseFeatureInspectionTarget(wrapper.featureId);
+            if (target.scope === "shapepoint") {
+                const center = feature.shapePointPosition(target.geometryOrdinal, target.pointIndex, target.sourceId);
+                return center && this.isFiniteWgs84Point(center) ? [{center, radius: 0}] : [];
+            }
             const center = feature.center() as Wgs84Point;
             return this.isFiniteWgs84Point(center)
                 ? [{ center, radius: this.featureBoundingRadiusMeters(center, feature.boundingRadiusEndPoint()) }] : [];
@@ -621,20 +635,20 @@ export class InspectionSelectionService implements AppActionContributor {
         if (!spheres.length || spheres.length !== features.length) return undefined;
         if (spheres.length === 1) {
             const { center, radius } = spheres[0];
-            return { x: center.x, y: center.y, z: this.featureZoomAltitude(center.z, radius) };
+            return this.featureViewTarget(center, radius);
         }
         const reference = spheres[0].center.x;
-        const center: Wgs84Point = { x: 0, y: 0, z: 0 };
+        const center = { x: 0, y: 0, z: this.finiteHeight(spheres[0].center.z) };
         for (const sphere of spheres) {
             const delta = ((sphere.center.x - reference + 540) % 360) - 180;
             center.x += reference + delta;
             center.y += sphere.center.y;
-            center.z = Math.max(center.z ?? 0, this.finiteHeight(sphere.center.z));
+            center.z = Math.max(center.z, this.finiteHeight(sphere.center.z));
         }
         center.x = ((center.x / spheres.length + 540) % 360) - 180;
         center.y /= spheres.length;
         const radius = Math.max(...spheres.map(sphere => this.featureBoundingRadiusMeters(center, sphere.center) + sphere.radius));
-        return { x: center.x, y: center.y, z: this.featureZoomAltitude(center.z, radius) };
+        return this.featureViewTarget(center, radius);
     }
 
     /** Resolves the view indices affected by a feature zoom request. */
@@ -699,9 +713,13 @@ export class InspectionSelectionService implements AppActionContributor {
         return Number.isFinite(radius) ? radius : 0;
     }
 
-    /** Converts feature size into a Deck camera altitude with a useful minimum for point-like features. */
-    private featureZoomAltitude(centerHeight: number | undefined, boundingRadius: number): number {
-        return this.finiteHeight(centerHeight) + Math.max(100, 3 * Math.max(0, boundingRadius));
+    /** Keep a point inspectable up close and leave room around either end of a larger geometry. */
+    private featureViewTarget(center: Wgs84Point, radius: number): FeatureViewTarget {
+        return {
+            x: center.x, y: center.y,
+            targetHeight: this.finiteHeight(center.z),
+            viewingDistance: Math.max(100, 3 * radius)
+        };
     }
 
     /** Normalizes optional feature heights from the WASM point representation. */
@@ -722,7 +740,8 @@ export class InspectionSelectionService implements AppActionContributor {
                 description:
                     "Open feature/entity inspections in the ordinary UI. For an attribute validity, copy the base " +
                     "featureId plus attributeIndex and validityIndex from native extraction or search results. " +
-                    "relationIndex similarly addresses a relation. Existing suffixed IDs remain supported; do not " +
+                    "relationIndex similarly addresses a relation. To open an original geometry vertex, supply " +
+                    "the base featureId, mapTileKey and shapePoint (sourceId, geometryOrdinal, pointIndex). Existing suffixed IDs remain supported; do not " +
                     "combine a suffix with numeric selectors. Returns panel IDs immediately; loading remains " +
                     "observable via app.selections. panelId must address an unlocked feature panel; newPanel opens " +
                     "one grouped panel. To distinguish groups (e.g. predecessors versus successors), call " +

@@ -670,3 +670,40 @@ rules:
     REQUIRE(plan.channels.size() == 1);
     REQUIRE(plan.channels[0].pointCloudMaxPoints_ == 14'000'000);
 }
+
+TEST_CASE("View geometry follows feature paints, first-of exclusions, option bindings and presentation LOD",
+          "[erdblick.style-plan][shapepoint]")
+{
+    auto parsed = style(R"yaml(
+name: Two road geometries
+version: 2
+rules:
+  - type: Road
+    geometry: line
+    first-of:
+      - filter: "ordinary and properties.ordinary == 'ordinary'"
+        geometry-name: centerline
+        min-lod-expression: roadClass
+      - geometry-name: survey
+  - type: POI
+    geometry: point
+    filter: showPoints
+  - scope: shapepoint
+    type: Road
+    geometry: line
+    color: brown
+)yaml");
+    REQUIRE(parsed.isValid());
+    auto list = [&](unsigned lod) {
+        return nlohmann::json::parse(parsed.geometryDisplaySelectors(
+            R"(["Road","POI"])", R"({"ordinary":true,"showPoints":false})", lod));
+    };
+    auto low = list(2);
+    REQUIRE(low.size() == 2);
+    CHECK(low[0]["name"] == "centerline");
+    CHECK(low[0]["filter"].get<std::string>().find("true and properties.ordinary == 'ordinary'") != std::string::npos);
+    CHECK(low[0]["filter"].get<std::string>().find("roadClass") != std::string::npos);
+    CHECK(low[1]["name"] == "survey");
+    CHECK(low[1]["filter"].get<std::string>().find("not (") != std::string::npos);
+    CHECK(list(7)[0]["filter"].get<std::string>().find("roadClass") == std::string::npos);
+}

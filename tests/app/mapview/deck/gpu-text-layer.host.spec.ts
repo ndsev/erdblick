@@ -10,9 +10,9 @@ import {TextLayer} from "@deck.gl/layers";
 
 import {
     createGpuTextLayerHost,
-    DeckTextOverlayService,
+    DeckScreenOverlayService,
     GpuTextLayerHost,
-    isDeckTextOverlayLayer
+    isDeckScreenOverlayLayer
 } from "../../../../app/mapview/deck/gpu-text-layer.host";
 import {
     GpuLabelFlag,
@@ -280,7 +280,7 @@ describe("GpuTextLayerHost", () => {
         expect(host.props.drillPickEligible).toBe(true);
     });
 
-    it("classifies logical and direct Deck text roots for the final overlay", () => {
+    it("draws text and vertex handles in the final overlay", () => {
         const host = createGpuTextLayerHost(
             "text",
             {labels: () => []} as never,
@@ -288,14 +288,15 @@ describe("GpuTextLayerHost", () => {
         );
         const directText = new TextLayer({id: "direct-text", data: []});
 
-        expect(isDeckTextOverlayLayer(host)).toBe(true);
-        expect(isDeckTextOverlayLayer(directText)).toBe(true);
-        expect(isDeckTextOverlayLayer({id: "vector"} as never)).toBe(false);
+        expect(isDeckScreenOverlayLayer(host)).toBe(true);
+        expect(isDeckScreenOverlayLayer(directText)).toBe(true);
+        expect(isDeckScreenOverlayLayer({id: "builtin/vertex-hover"} as never)).toBe(true);
+        expect(isDeckScreenOverlayLayer({id: "vector"} as never)).toBe(false);
     });
 
     it("renders text after compositing while preserving scene color", () => {
         const render = vi.fn();
-        const service = new DeckTextOverlayService();
+        const service = new DeckScreenOverlayService();
         (service as any).pass = {render};
         const host = createGpuTextLayerHost(
             "text",
@@ -316,7 +317,7 @@ describe("GpuTextLayerHost", () => {
         const options = render.mock.calls[0][0];
         expect(options).toMatchObject({
             target: null,
-            pass: "text-overlay",
+            pass: "screen-overlay",
             isPicking: false,
             clearCanvas: true,
             clearColor: false,

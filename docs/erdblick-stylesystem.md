@@ -287,8 +287,10 @@ presets:
     name: Lane Topology
     values:
       - {optionId: showCenterLines, value: true}
-      - {optionId: showDigitizationDir, value: true}
+      - {optionId: showLaneTopology, value: true}
 ```
+
+The **Digitization direction** switch gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the
@@ -321,8 +323,8 @@ Mapget schema-compiles all four lists in their real contexts. Styles do not use
 search-query normalization.
 
 <!-- mcp:
-keywords: [feature scope, attribute scope, relation scope]
-hint: "Choose the rule scope from the requested entity: whole feature, attribute/validity, or relation. Verify real dataset field paths before authoring. Search help for \"Attribute rules\" or \"Relation rules\" for the corresponding expression context."
+keywords: [feature scope, attribute scope, relation scope, shapepoint, vertex, curvature, slope]
+hint: "Use shapepoint to draw or label original vertices of a named source geometry. Inspect one vertex under Geometry to see its attribute occurrences, units and contributing source records."
 -->
 ## Scopes
 
@@ -330,7 +332,8 @@ hint: "Choose the rule scope from the requested entity: whole feature, attribute
 
 - `feature` (default);
 - `attribute`;
-- `relation`.
+- `relation`
+- `shapepoint` for individual vertices of the selected source geometry.
 
 Nested `first-of`/`all-of` rules may not change scope. A single channel never
 mixes feature and attribute terminal rows.
@@ -338,6 +341,70 @@ mixes feature and attribute terminal rows.
 A top-level relation rule may not contain `first-of` or `all-of`; its
 `relation-source-style` and `relation-target-style` are feature-style trees and
 may use branches.
+
+### Styling and inspecting a shape point
+
+On an NDS.Live lane, the following rule colors each vertex of the ADAS line by
+signed curvature in inverse metres. A separate series supplies the slope label
+in percent. A missing curvature uses the grey fallback. Zero is a measurement.
+
+```yaml
+name: Lane curvature and slope
+version: 2
+rules:
+  - scope: shapepoint
+    type: Lane
+    geometry: line
+    geometry-name: ADAS
+    width: 6
+    color-scale:
+      mode: linear
+      expression: $attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature
+      stops: [[-0.16, "#2864dc"], [0, "#f1f1ee"], [0.16, "#d34d38"]]
+      fallback: "#888888"
+    label-text-expression: $attributes.LaneAdasLayerWithGeo.SLOPE_ARRAY.*.slope.((_ as string) + '%')
+```
+
+`geometry` and `geometry-name` select the input geometry. The marker and label
+share its vertex. The ordinary `filter` reads the host feature. Color, size and
+label expressions read the vertex context. An optional `point-filter` selects
+vertices before transmission. For example, `point-filter: $pointIndex == 31`
+draws only vertex 31 of each matching geometry. `$geometryOrdinal` and `$pointIndex`
+identify the original geometry and vertex. `$feature` accesses the original
+feature. `$attributes.*` visits the covering occurrences in source order.
+Within an occurrence, `$validities` identifies the matching assignments and
+`$samples.<field>.*` exposes individual readings and their contributors when
+several alternatives apply.
+
+Pick the marker or its label, or open **Geometry** in feature inspection and
+click the vertex number. Each measurement appears under its schema field name.
+Expand it to see the decoded value, unit, source codes and interpolation weights.
+**Open source record** on a contributor jumps to its original field. Geometry
+inspection works with the style switched off. A saved selection opens the same
+geometry and vertex indices on the current feature from that datasource.
+
+### Drawing a stroke relative to the geometry
+
+A shape-point rule can draw a stroke in the map plane. Its axis is the original line's local heading, including neighbours omitted by a point filter. At the last vertex, `$pointIndex == $pointCount - 1` and the heading uses the incoming segment. A line without a horizontal direction supplies a null heading and produces no stroke.
+
+```yaml
+- type: Road
+  geometry: line
+  scope: shapepoint
+  point-tangent-mode: arrow
+  point-tangent-angle: 90
+  point-tangent-length: 16
+  point-tangent-thickness: 2
+  point-tangent-length-unit: pixels
+  point-tangent-thickness-unit: pixels
+  color: "#efab36"
+```
+
+Angles increase clockwise from digitization. An `arrow` starts at the vertex and an `end-arrow` ends there. A `bar` extends equally on both sides and `capped` adds two end caps. An explicit `none` suppresses the stroke and still allows a label. Length and thickness can independently use CSS pixels or metres. The normal colour, opacity and colour scale apply to the entire stroke. A `point-shape: square-outline` marker has a hollow face and a solid picking area.
+
+Many drawing properties accept a sibling `<property>-expression`. The style editor lists the supported keys. For example, set `point-tangent-length: 12` together with `point-tangent-length-expression: $pointIndex + 6` to compute length per vertex and retain 12 as the fallback. The evaluator projects each distinct expression once in its feature or entry scope. Empty or null results use the literal or inherited value. A value of the wrong type or outside the accepted range also records a style diagnostic.
+
+The filter planner resolves geometry masks, name and type patterns, LOD ranges, relation traversal and point-cloud grouping before it requests any rows. These settings take literal values. Compound materials such as `glow` also take a literal record.
 
 <!-- mcp:
 title: "Style matching fields"
@@ -762,16 +829,15 @@ z-index-expression: >
   properties.effectiveRenderOrder
 ```
 
-The renderer treats values as ordinal rather than as metres. It retains them as
-64-bit values until each compatible render-buffer arena rank-compresses them,
-and retains first-emitted order through bounded same-rank tie buckets. It sends
-only a tiny clip-space depth bias to the GPU. The shader applies the bias after
-projection as `bias * clip.w`, so its effect does not grow or shrink with camera
-distance. Shared arenas recompute the ranks after tile contributions are
-merged, which keeps overlapping features from adjacent render blocks in the
-same order. Values in unrelated primitive/depth/billboard buckets do not
-establish a global scene graph; the normal Deck layer order remains the outer
-ordering boundary.
+The renderer sorts authored values at 64-bit precision and uses a small
+clip-space depth bias to separate coplanar geometry. The shader applies the
+bias after projection as `bias * clip.w`, so the separation stays consistent
+as the camera moves. Ties share a bounded set of depth steps.
+
+Tiles that use the same value, tie breaker and semantic group refer to the same
+GPU rank. When a pan changes the visible orders, the renderer updates a shared
+rank once for every tile that uses it. The ordinary Deck layer order still
+determines how separate draw passes compose.
 
 NDS.Classic sources expose `properties.effectiveRenderOrder` on every eligible
 BMD and Routing feature. Classicsource resolves predecessor inheritance from
@@ -847,6 +913,9 @@ hint: "A line arrow follows geometry direction unless the style expression chang
 `arrow` accepts `none`, `forward`, `backward`, or `double`, relative
 to the line's digitization direction. `arrow-expression` chooses one of
 these strings per entry, with the literal `arrow` as its fallback.
+If the rule omits a literal `arrow`, the view’s **Digitization direction** setting supplies
+`forward` or `none`. A valid expression result always takes precedence. Inherited settings count as authored.
+Use `arrow: none` for a line such as a casing that should always have a plain end.
 
 ### Icons
 
@@ -906,6 +975,12 @@ screen pixels, but its phase is pinned to a projected world anchor so panning
 does not slide the pattern across the selected geometry. Effects alter only
 material already emitted for a feature, validity, relation, or group. They do
 not select geometry, evaluate SIMFIL, or traverse relations.
+
+Original vertices have a built-in hover marker. Pointing at a vertex on the map
+or in the inspection tree draws one solid yellow square at its source coordinate.
+Hovering the geometry row draws neutral filled squares for its vertices. Both use
+the final overlay pass, so a style's hover tint, halo and stripes apply only to
+other hovered objects. A selected vertex still uses the panel's selection style.
 
 Existing `mode: hover|selection` rules remain the semantic materializer for
 data absent from active subsets—for example an attribute-panel validity or a
@@ -1057,6 +1132,11 @@ Expression context adds `$feature`, `$layer`, `$name`, `$attributeIndex`,
 The renderer consumes explicit `GeometryCollection` values. Validity-required
 rules receive effective validity geometry; a one-element collection is still
 a collection.
+
+Tagged property positions and declared measurement markers use this same
+attribute scope and public validity indices. They locate values, not extra
+vertices of the host geometry. A tag neither widens assignment coverage nor
+turns on a `shapepoint` rule.
 
 Feature-transition validities additionally preserve their from/to feature
 IDs, connected ends, and a pivot index. Their one line contains the real

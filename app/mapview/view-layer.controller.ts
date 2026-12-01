@@ -1,3 +1,5 @@
+import {geometryDisplayPlan, type GeometryDisplaySelector} from "./geometry-display.model";
+import {createGeometryDisplayStyle} from "./geometry-display.presentation";
 import {GPU_BUFFER_EXHAUSTED_NOTICE} from "./gpu-buffer-notice.model";
 import { NgZone } from "@angular/core";
 import { Subject, Subscription } from "rxjs";
@@ -22,7 +24,7 @@ import { StyledMapgetLayer } from "../mapdata/styled-mapget-layer.presentation";
 import { type StyleFilterPlan, type StyledMapgetLayerEvent } from "../mapdata/styled-mapget-layer.model";
 import type { SearchService } from "../search/search.service";
 import { MAX_STYLE_LOD } from "../mapstyle/style-lod.model";
-import { tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
+import { parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
 import { sipHash64Hex } from "../utils/hash.util";
 import type {
     StyleValidationReportService
@@ -97,6 +99,15 @@ interface RetiringRegularLayer {
 export class ViewLayerController {
     readonly occupancyChanged = new Subject<void>();
     private readonly subscriptions: Subscription[] = [];
+    private geometryDisplayStyle?: ErdblickStyle;
+    private readonly geometrySelectors = new WeakMap<ErdblickStyle, WeakMap<MapgetLayer, {
+        key: string; selectors: GeometryDisplaySelector[];
+    }>>();
+    private readonly geometryPlans = new WeakMap<MapgetLayer, {
+        groups: GeometryDisplaySelector[][];
+        plan: StyleFilterPlan;
+        signature: string;
+    }>();
     private readonly styledLayers = new Map<string, OwnedStyledLayer>();
     private readonly retiringRegularLayers =
         new Map<string, RetiringRegularLayer>();
@@ -184,6 +195,8 @@ export class ViewLayerController {
             this.inspection.hoverIdsTopic.subscribe(() =>
                 this.scheduleInteractionReconcile()
             ),
+            this.viewState.state.verticesState.subscribe(viewIndex, () => this.scheduleReconcile()),
+            this.viewState.state.digitizationDirectionState.subscribe(viewIndex, () => this.scheduleReconcile()),
             this.renderService.pointCloudPolicyChanged.subscribe(() => this.scheduleReconcile()),
             this.renderService.capacityChanged.subscribe(() =>
                 this.schedulePendingTiles()
@@ -379,6 +392,7 @@ export class ViewLayerController {
             this.destroyOwnedLayer(owned);
         }
         this.retiringRegularLayers.clear();
+        this.geometryDisplayStyle?.featureLayerStyle.delete();
         this.pendingVisualizationRenders.clear();
         this.localInteractionOverlaysByLayer.clear();
 
@@ -558,6 +572,7 @@ export class ViewLayerController {
         }> = [];
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
+        const vertices = this.viewState.state.verticesState.getValue(this.viewIndex);
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {
             if (!this.mapInfo.maps.getMapLayerVisibility(
                 this.viewIndex,
@@ -575,6 +590,7 @@ export class ViewLayerController {
             const partitions = mapgetLayer.partitionKind === "object"
                 ? this.objectPartitionsForViewport(mapgetLayer)
                 : this.tilePartitionsForCoverage(visibleTileIds);
+            const selectorGroups: GeometryDisplaySelector[][] = [];
             for (let styleOrder = 0; styleOrder < orderedStyles.length; ++styleOrder) {
                 const style = orderedStyles[styleOrder];
                 if (!style.featureLayerStyle.hasLayerAffinity(mapgetLayer.layerId)) {
@@ -615,6 +631,21 @@ export class ViewLayerController {
                     mapgetLayer.layerId,
                     style.id
                 ) ?? {};
+                if (vertices) {
+                    const byLayer = this.geometrySelectors.get(style) ?? new WeakMap();
+                    this.geometrySelectors.set(style, byLayer);
+                    const stamp = JSON.stringify([plannedLod, planSignature, options]);
+                    let cached = byLayer.get(mapgetLayer);
+                    if (cached?.key !== stamp) {
+                        const types = [...new Set(plan.channels.flatMap(channel => channel.featureTypes))];
+                        const bindings = Object.fromEntries(style.options.map(option => [option.id, option.defaultValue]));
+                        Object.assign(bindings, options);
+                        cached = {key: stamp, selectors: JSON.parse(style.featureLayerStyle.geometryDisplaySelectors(
+                            JSON.stringify(types), JSON.stringify(bindings), plannedLod)) as GeometryDisplaySelector[]};
+                        byLayer.set(mapgetLayer, cached);
+                    }
+                    selectorGroups.push(cached.selectors);
+                }
                 desired.set(key, {
                     mapgetLayer,
                     style,
@@ -630,6 +661,25 @@ export class ViewLayerController {
                         style
                     )
                 });
+            }
+            if (vertices) {
+                // Most pans change only coverage. Reuse the union and its filter signature
+                // until a contributing paint, its bindings, its LOD or a view switch changes.
+                let cached = this.geometryPlans.get(mapgetLayer);
+                if (!cached || cached.groups.length !== selectorGroups.length || cached.groups.some((group, i) => group !== selectorGroups[i])) {
+                    const plan = geometryDisplayPlan(selectorGroups.flat());
+                    cached = {groups: selectorGroups, plan, signature: this.filterPlanSignature(plan)};
+                    this.geometryPlans.set(mapgetLayer, cached);
+                }
+                if (cached.plan.channels.length) {
+                    const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
+                    desired.set(this.regularKey(mapgetLayer, style, cached.signature) + "/view", {
+                        mapgetLayer, style, styleOrder: orderedStyles.length + 1,
+                        partitions, priorityPartitions: partitions, options: {},
+                        plannedLod: MAX_STYLE_LOD, plan: cached.plan, planSignature: cached.signature,
+                        replacementSlot: this.regularReplacementSlot(mapgetLayer, style) + "/view"
+                    });
+                }
             }
             hoverDetailCoverage.push({
                 mapgetLayer,
@@ -680,7 +730,7 @@ export class ViewLayerController {
                 (channel, index) => channel.pointCloudMaxPoints !==
                     replacement[1].plan.channels[index]?.pointCloudMaxPoints
             );
-            if (replacementSlot && replacement &&
+            if (owned.layer.style !== this.geometryDisplayStyle && replacementSlot && replacement &&
                 replacement[0] !== key && !samplingChanged) {
                 this.retainAsRegularFallback(
                     replacementSlot,
@@ -741,11 +791,7 @@ export class ViewLayerController {
             owned.replacementPartitionKeys =
                 new Set(next.priorityPartitions.map(partitionKey));
             owned.layer.setOptions(next.options);
-            this.setRegularCoverage(
-                owned.layer,
-                next.partitions,
-                next.priorityPartitions
-            );
+            this.setRegularCoverage(owned.layer, next.partitions, next.priorityPartitions);
             this.reconcileOwnedVisualizations(owned);
             this.releaseRegularFallbackWhenReady(owned);
         }
@@ -1008,6 +1054,7 @@ export class ViewLayerController {
      * Whole-feature relation rules remain additive.
      */
     private reconcileHighlightLayers(orderedStyles: readonly ErdblickStyle[]): void {
+        const hovered = this.inspection.hoverIdsTopic.getValue();
         const selectedTargets = this.inspection.selectionIdsTopic.getValue()
             .flatMap(panel => panel.features);
         const groups: Array<{
@@ -1029,10 +1076,9 @@ export class ViewLayerController {
                 {
                     kind: "hover",
                     id: "current",
-                    // Selection dominates hover only for the exact same semantic
-                    // target. Nested attribute/validity rows remain hoverable so
-                    // their authored inspection visualizations can still run.
-                    features: this.inspection.hoverIdsTopic.getValue().filter(
+                    // The primary original vertex already has a crisp square. A tint on the
+                    // same glyph or a feature behind it would add a second hover indication.
+                    features: hovered[0]?.vertexPosition ? [] : hovered.filter(
                         hovered => !selectedTargets.some(selected =>
                             tileFeatureInteractionTargetsEqual(
                                 hovered,
@@ -1050,6 +1096,7 @@ export class ViewLayerController {
             plan: StyleFilterPlan;
             partitions: PartitionId[];
             roots: Array<{ partition: PartitionId; featureId: string }>;
+            pointSourceId?: string;
             styleOrder: number;
             plannedLod: number;
         }>();
@@ -1217,10 +1264,12 @@ export class ViewLayerController {
                     // must therefore replace the remote owner even when the
                     // interaction targets and style options did not change.
                     for (const remotePlan of remotePlans) {
+                        if (remotePlan.sourceId !== undefined && remotePlan.sourceId !== mapgetLayer.sourceId) continue;
                         const identitySignature = sipHash64Hex(JSON.stringify({
                             filterPlan: remotePlan.plan,
                             partitions: remotePlan.partitions,
                             roots: remotePlan.roots,
+                            sourceId: remotePlan.sourceId,
                             options
                         }));
                         const presentationId = [
@@ -1244,6 +1293,7 @@ export class ViewLayerController {
                             plan: remotePlan.plan,
                             partitions: remotePlan.partitions,
                             roots: remotePlan.roots,
+                            pointSourceId: remotePlan.sourceId,
                             styleOrder: styleIndex +
                                 (group.kind === "hover"
                                     ? INTERACTION_STYLE_ORDER_BASE + 1_000
@@ -1289,7 +1339,8 @@ export class ViewLayerController {
                         this.tileStream,
                         next.mode,
                         next.plannedLod,
-                        next.plan
+                        next.plan,
+                        next.pointSourceId
                     );
                     owned = {
                         layer,
@@ -1449,8 +1500,7 @@ export class ViewLayerController {
             visualization.owner.mapgetLayer.key
         ) ?? [];
         const applicable = overlays.flatMap(overlay => {
-            const targets = overlay.targets.filter(target =>
-                visualization.hasLocalInteractionTarget(target));
+            const targets = overlay.targets.filter(target => visualization.hasLocalInteractionTarget(target));
             return targets.length ? [{ ...overlay, targets }] : [];
         });
         visualization.setInteractionOverlays(applicable);
@@ -1702,6 +1752,7 @@ export class ViewLayerController {
                 continue;
             }
             visualization.setLineSimplificationTolerance(this.lineSimplificationToleranceMeters());
+            visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
             visualization.setPointCloudScale(this.viewState.viewStateFor(this.viewIndex)?.metersPerPixel ?? null);
             if (state.status === "ready" && state.subsetBlob &&
                 !visualization.isCurrentPresentationInstalled()) {
@@ -1753,6 +1804,7 @@ export class ViewLayerController {
             return;
         }
         visualization.setLineSimplificationTolerance(this.lineSimplificationToleranceMeters());
+        visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
         this.queueVisualizationRender(visualization);
     }
 
@@ -1887,6 +1939,7 @@ export class ViewLayerController {
                 this.viewIndex,
                 item => this.queueVisualizationRender(item)
             );
+            visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
             owned.visualizations.set(visualizationKey, visualization);
             owned.visualizationKeyByPartition.set(key, visualizationKey);
             this.startVisualizationRender(visualization);

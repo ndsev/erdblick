@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include "../support/scalar-schema.h"
 #include "erdblick/inspection.h"
@@ -7,10 +8,13 @@
 #include "erdblick/parser.h"
 #include "erdblick/rule.h"
 #include "mapget/model/mapschema.h"
+#include "mapget/model/pointseries.h"
 #include "mapget/model/sourcedata.h"
 #include "mapget/model/subsetlayer.h"
 
 #include <algorithm>
+#include <array>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -61,7 +65,280 @@ erdblick::SharedUint8Array schemaBytes(mapget::MapSchema const& graph)
     return erdblick::SharedUint8Array(stream.str());
 }
 
+/** Find a direct inspection row by its original field name or numeric array index. */
+nlohmann::json const& children(nlohmann::json const& parent, nlohmann::json const& key)
+{
+    auto const& rows = parent.is_array() ? parent : parent.at("children");
+    auto found = std::ranges::find_if(rows, [&](auto const& row) { return row.at("key") == key; });
+    REQUIRE(found != rows.end());
+    return *found;
+}
+
 }  // namespace
+
+TEST_CASE("Finishing style completion releases its point projection on cache eviction",
+          "[erdblick.schema][shapepoint]")
+{
+    const auto first = schemaFixture("first");
+    erdblick::TileLayerParser parser;
+    const std::string id(first->schemaId());
+    parser.installMapSchema(schemaBytes(*first), id);
+    parser.setDataSourceInfo(sourceFixture("First", id));
+    const std::string prefix = "$pointInd";
+    const auto candidates = parser.completeSearchQuery(prefix, static_cast<int>(prefix.size()), {{"scope", "shapepoint"}});
+    REQUIRE(candidates.dump().find("$pointIndex") != std::string::npos);
+
+    auto layer = parser.info_.at("First").layers_.at("Road")->layerSchema();
+    auto completed = layer->shapePointQueryType("Road").pool()->weak_from_this();
+    REQUIRE_FALSE(completed.expired());
+    const auto second = schemaFixture("second");
+    const auto third = schemaFixture("third");
+    REQUIRE(second->layer("Road")->shapePointQueryType("Road"));
+    REQUIRE(third->layer("Road")->shapePointQueryType("Road"));
+    CHECK(completed.expired());
+}
+
+TEST_CASE("The same named geometry supplies style completions and vertex inspection with raw links",
+          "[erdblick.schema][erdblick.inspection][shapepoint]")
+{
+    using Kind = simfil::SchemaType::Kind;
+    auto graph = std::make_shared<mapget::MapSchema>();
+    auto layer = graph->newLayer("Road", mapget::LayerType::Features);
+    auto road = layer->newFeature(mapget::FeatureTypeInfo::fromJson(
+        {{"name", "Road"}, {"uniqueIdCompositions", {{{{"partId", "roadId"}, {"datatype", "U32"}}}}}}));
+    layer->setRootSchema(road.id());
+    auto attr = graph->newAttribute("grades", "Grades");
+    auto direction = graph->newEnumType();
+    direction.setTypeName("Grades.Direction");
+    direction.addSymbol("UPHILL");
+    attr.addField("direction", direction);
+    auto codes = graph->schemaType(layer->addSchema(Kind::Array));
+    codes.asArray().addElement(graph->schemaType(graph->primitive(Kind::Int)));
+    attr.addField("codes", codes);
+    layer->bindAttribute(attr, "Road", "Adas", "GRADE");
+    auto names = graph->newAttribute("road-name", "RoadName");
+    names.addField("name", graph->schemaType(graph->primitive(Kind::String)));
+    layer->bindAttribute(names, "Road", "Names", "ROAD_NAME");
+    mapget::PointSeries series;
+    series.featureType_ = "Road";
+    series.attributeLayer_ = "Adas";
+    series.attribute_ = "GRADE";
+    series.geometryName_ = "profile";
+    series.omittedValidityCovers_ = true;
+    series.records_ = {"codes"};
+    series.markerTag_ = "grade-station";
+    series.fields_ = {{.name_ = "slope", .unit_ = "%", .codec_ = "fifths"},
+                      {.name_ = "surveyAngle", .unit_ = "deg", .codec_ = "fifths"}};
+    layer->addPointCodec("fifths", {.scale_ = .2});
+    layer->addPointSeries(std::move(series));
+    graph->finalize();
+
+    erdblick::TileLayerParser parser;
+    auto id = std::string(graph->schemaId());
+    parser.installMapSchema(schemaBytes(*graph), id);
+    parser.setDataSourceInfo(sourceFixture("Profiles", id));
+    const std::string prefix = "$attributes.Adas.GRADE.*.slo";
+    auto hints = parser.completeSearchQuery(prefix, static_cast<int>(prefix.size()), {{"scope", "shapepoint"}});
+    CHECK(hints.dump().find("slope") != std::string::npos);
+    // Ordinary feature completion between two vertex requests uses a different
+    // schema pool. The enum literal must still be completed on the grade occurrence.
+    parser.completeSearchQuery("i", 1, {{"scope", "feature"}});
+    const std::string enumPrefix = "$attributes.Adas.GRADE.*.direction == \"UP";
+    auto enumHints = parser.completeSearchQuery(enumPrefix, static_cast<int>(enumPrefix.size()), {{"scope", "shapepoint"}});
+    CHECK(enumHints.dump().find("UPHILL") != std::string::npos);
+
+    auto tile = std::make_shared<mapget::TileFeatureLayer>(mapget::TileId::fromWgs84(11., 48., 13),
+        "Profiles", "Profiles", parser.info_.at("Profiles").layers_.at("Road"), std::make_shared<mapget::StringPool>("Profiles"));
+    auto feature = tile->newFeature("Road", {{"roadId", 1}});
+    for (std::string_view name : {"centerline", "profile"}) {
+        auto geom = tile->newGeometry(mapget::GeomType::Line);
+        geom->setName(name);
+        geom->append({11., 48., 0.});
+        geom->append({11.001, 48., 0.});
+        feature->addGeometry(geom);
+    }
+    auto occurrence = feature->attributeLayers()->newLayer("Adas")->newAttribute("GRADE");
+    occurrence->setPointSeriesGeometry(1);
+    occurrence->validity()->newGeomName("profile", mapget::Validity::Positive);
+    auto values = tile->newArray();
+    values->append(int64_t{0});
+    values->append(int64_t{-13});
+    REQUIRE(occurrence->addField("codes", values));
+    // This occurrence covers the identical profile. Its validity alone must
+    // never make the name a measurement of its vertices.
+    auto name = feature->attributeLayers()->newLayer("Names")->newAttribute("ROAD_NAME");
+    name->validity()->newGeomName("profile", mapget::Validity::Positive);
+    REQUIRE(name->addField("name", "Main Street"));
+    auto inspect = [&](uint32_t geometry, uint32_t point) {
+        return *erdblick::InspectionConverter().convertAtShapePoint(feature, geometry, point, tile->sourceId());
+    };
+    auto vertexAt = [&](auto const& tree, uint32_t geometry, uint32_t point) -> nlohmann::json const& {
+        return children(children(children(tree, "Geometry"), geometry), point);
+    };
+    const auto preview = *erdblick::InspectionConverter().convert(feature);
+    CHECK(children(children(children(preview, "Attribute Layers"), "Names"), "ROAD_NAME").dump().find("Main Street")
+          != std::string::npos);
+    auto const& vertex = vertexAt(preview, 1, 0);
+    auto const& slope = children(vertex, "slope");
+    CHECK(slope.at("value") == 0);
+    CHECK_FALSE(slope.contains("children"));
+    auto const& attribute = children(children(children(preview, "Attribute Layers"), "Adas"), "GRADE");
+    CHECK(slope.at("sourceNodeId") == children(children(attribute, "codes"), 0).at("nodeId"));
+    CHECK(slope.at("keyBubbles").front().at("label") == "Adas.GRADE");
+
+    // The same source publishes a second, schema-defined name and unit. Neither
+    // its field name nor the owner's raw record path is built into the inspector.
+    auto const& angle = children(vertex, "surveyAngle");
+    CHECK(angle.at("displayValue") == "0 deg");
+    const auto& bubbles = vertex.at("valueBubbles");
+    REQUIRE(bubbles.size() == 5);
+    auto hasBubble = [&](auto const& row, std::string_view label) {
+        return std::ranges::any_of(bubbles, [&](auto const& bubble) {
+            return bubble.at("targetNodeId") == row.at("nodeId") && bubble.at("label") == label;
+        });
+    };
+    CHECK(hasBubble(slope, "0 %"));
+    CHECK(hasBubble(angle, "0 deg"));
+    const std::array axes = {"longitude", "latitude", "height"};
+    for (size_t i = 0; i < axes.size(); ++i) {
+        auto const& axis = children(vertex, axes[i]);
+        CHECK(axis.at("value") == vertex.at("value")[i]);
+        CHECK(axis.at("geoJsonPath") == "geometry.geometries[1].coordinates[0][" + std::to_string(i) + "]");
+        CHECK(vertex.at("children")[i].at("key") == axes[i]);
+        CHECK(bubbles[i].at("targetNodeId") == axis.at("nodeId"));
+        CHECK(bubbles[i].at("label") == axis.at("displayValue"));
+    }
+
+    auto reading = inspect(1, 1);
+    auto const& sample = children(vertexAt(reading, 1, 1), "slope");
+    CHECK(sample.at("value").get<double>() == Catch::Approx(-2.6));
+    CHECK(children(sample, "unit").at("value") == "%");
+    const auto& record = children(children(sample, "contributors"), 0);
+    CHECK(children(record, "raw").at("value") == -13);
+    const auto& rawOccurrence = children(children(children(reading, "Attribute Layers"), "Adas"), "GRADE");
+    CHECK(record.at("sourceNodeId") == children(children(rawOccurrence, "codes"), 1).at("nodeId"));
+    CHECK(sample.at("sourceNodeId") == record.at("sourceNodeId"));
+    CHECK(vertexAt(reading, 1, 1).at("children").size() == 5);
+    const auto& validities = children(rawOccurrence, "validity");
+    REQUIRE(validities.at("children").size() == 3);
+    CHECK(children(children(validities, 0), "direction").at("value") == "POSITIVE");
+    const auto& station = children(validities, 2);
+    CHECK(station.at("hoverId") == "Road.1:attribute#0:validity#2");
+    CHECK(children(station, "tag").at("value") == "grade-station");
+    CHECK_FALSE(station.contains("pointIndex"));
+    const auto& marker = children(children(children(station, "Measurements"), "slope"), 0);
+    CHECK(marker.at("value").is_null());
+    CHECK(children(marker, "value").at("value").get<double>() == Catch::Approx(-2.6));
+    CHECK(children(children(marker, "contributors"), 0).at("sourceNodeId") == record.at("sourceNodeId"));
+    CHECK(rawOccurrence.dump().find("_mapgetPointSeriesGeometry") == std::string::npos);
+    auto zero = inspect(1, 0);
+    CHECK(children(vertexAt(zero, 1, 0), "slope").at("value") == 0);
+    auto centerline = inspect(0, 1);
+    CHECK(vertexAt(centerline, 0, 1).at("children").size() == 3);
+
+    // A second occurrence of the same attribute keeps its own value, bubble and
+    // backlink even though the schema field and the original vertex coincide.
+    auto second = feature->attributeLayers()->newLayer("Adas")->newAttribute("GRADE");
+    second->setPointSeriesGeometry(1);
+    auto otherCodes = tile->newArray();
+    otherCodes->append(int64_t{5});
+    otherCodes->append(int64_t{10});
+    REQUIRE(second->addField("codes", otherCodes));
+    const auto overlapping = *erdblick::InspectionConverter().convert(feature);
+    std::vector<double> valuesAtVertex;
+    std::set<std::string> origins, targets;
+    for (auto const& field : vertexAt(overlapping, 1, 0).at("children")) {
+        if (field.at("key") != "surveyAngle") continue;
+        valuesAtVertex.push_back(field.at("value").get<double>());
+        origins.insert(field.at("sourceNodeId").get<std::string>());
+        targets.insert(field.at("nodeId").get<std::string>());
+    }
+    CHECK(valuesAtVertex == std::vector<double>{0., 1.});
+    CHECK(origins.size() == 2);
+    CHECK(targets.size() == 2);
+    std::set<std::string> bubbleTargets;
+    for (auto const& bubble : vertexAt(overlapping, 1, 0).at("valueBubbles")) {
+        if (bubble.at("colorKey") == "surveyAngle")
+            bubbleTargets.insert(bubble.at("targetNodeId").get<std::string>());
+    }
+    CHECK(bubbleTargets == targets);
+}
+
+TEST_CASE("An interpolated measurement opens the preceding station even when the next station is nearer",
+          "[erdblick.inspection][shapepoint]")
+{
+    auto graph = std::make_shared<mapget::MapSchema>();
+    auto layer = graph->newLayer("Road", mapget::LayerType::Features);
+    auto road = layer->newFeature({"Road", {{{"roadId", {}, mapget::IdPartDataType::U32}}}});
+    layer->setRootSchema(road.id());
+    auto integer = graph->schemaType(graph->primitive(simfil::SchemaType::Kind::Int));
+    auto recordType = graph->newObjectType();
+    recordType.addField("vertex", integer);
+    recordType.addField("raw", integer);
+    auto attribute = graph->newAttribute("Profile");
+    attribute.addField("records", graph->schemaType(graph->arrayOf(recordType.id())));
+    layer->bindAttribute(attribute, "Road", "Profiles", "SPEED");
+
+    mapget::PointSeries series;
+    series.featureType_ = "Road";
+    series.attributeLayer_ = "Profiles";
+    series.attribute_ = "SPEED";
+    series.omittedValidityCovers_ = true;
+    series.records_ = {"records"};
+    series.position_.kind_ = mapget::PointSeries::Position::Kind::VertexIndex;
+    series.position_.field_ = {"vertex"};
+    series.sampling_ = mapget::PointSeries::Sampling::Linear;
+    series.measure_ = mapget::PointSeries::Measure::Wgs84Planar2D;
+    series.fields_ = {{.name_ = "speed", .path_ = {"raw"}, .unit_ = "km/h"}};
+    layer->addPointSeries(std::move(series));
+    graph->finalize();
+
+    erdblick::TileLayerParser parser;
+    std::string id(graph->schemaId());
+    parser.installMapSchema(schemaBytes(*graph), id);
+    parser.setDataSourceInfo(sourceFixture("Profiles", id));
+    auto tile = std::make_shared<mapget::TileFeatureLayer>(mapget::TileId::fromWgs84(11., 48., 13),
+        "Profiles", "Profiles", parser.info_.at("Profiles").layers_.at("Road"), std::make_shared<mapget::StringPool>("Profiles"));
+    tile->setGeometryAnchor({11., 48., 0.});
+    auto feature = tile->newFeature("Road", {{"roadId", 1}});
+    // The offsets are exactly representable in the tile's floats. The final
+    // eight-place label can therefore be checked independently of storage precision.
+    constexpr double station = 0.75 + 1. / 65536.;
+    feature->addLine({{11., 48., 0.}, {11. + station / 64., 48., 0.}, {11. + 1. / 64., 48., 0.}});
+    auto profile = feature->attributeLayers()->newLayer("Profiles")->newAttribute("SPEED");
+    auto records = tile->newArray();
+    // Store the later station first. The vertex lies just over three quarters of the way
+    // between the anchors, so the nearer sample also has the smaller array index.
+    for (auto [vertex, raw] : {std::pair{2, 60}, std::pair{0, 80}}) {
+        auto record = tile->newObject();
+        REQUIRE(record->addField("vertex", tile->newValue(int64_t{vertex})));
+        REQUIRE(record->addField("raw", tile->newValue(int64_t{raw})));
+        records->append(record);
+    }
+    REQUIRE(profile->addField("records", records));
+
+    for (bool details : {false, true}) {
+        const auto tree = details ? *erdblick::InspectionConverter().convertAtShapePoint(feature, 0, 1, tile->sourceId())
+                                  : *erdblick::InspectionConverter().convert(feature);
+        auto const& vertex = children(children(children(tree, "Geometry"), 0), 1);
+        auto const& speed = children(vertex, "speed");
+        auto const& source = children(children(children(tree, "Attribute Layers"), "Profiles"), "SPEED");
+        auto const& rawRecords = children(source, "records");
+        CHECK(speed.at("value").get<double>() == Catch::Approx(80. - 20. * station).margin(1e-12));
+        CHECK(speed.at("displayValue") == "64.99969482 km/h");
+        CHECK(children(vertex, "longitude").at("displayValue") == "11.01171899°");
+        CHECK(children(vertex, "longitude").at("value") == 11. + station / 64.);
+        CHECK(speed.at("sourceNodeId") == children(children(rawRecords, 1), "raw").at("nodeId"));
+        if (details) {
+            auto const& contributors = children(speed, "contributors");
+            auto const& weight = children(children(contributors, 1), "weight");
+            CHECK(weight.at("displayValue") == "0.75001526");
+            CHECK(weight.at("value").get<double>() == Catch::Approx(station).margin(1e-12));
+            CHECK(children(contributors, 0).at("sourceNodeId") == speed.at("sourceNodeId"));
+            CHECK(children(contributors, 1).at("sourceNodeId") == children(children(rawRecords, 0), "raw").at("nodeId"));
+        }
+    }
+}
 
 TEST_CASE(
     "Schema installation validates supplied bytes even with a warm graph cache",
@@ -273,27 +550,50 @@ TEST_CASE("Invalid metadata replacement preserves the previous bound graph", "[e
 }
 
 TEST_CASE(
-    "Scalar metadata preserves enum ordinals separately from logical labels",
-    "[erdblick.schema]")
+    "Enum metadata and inspection preserve exact ordinals separately from logical values",
+    "[erdblick.schema][erdblick.inspection]")
 {
     auto graph = std::make_shared<mapget::MapSchema>();
     auto layer = graph->newLayer("Raw", mapget::LayerType::SourceData);
-    auto type = graph->newScalarType(simfil::SchemaType::Kind::String);
+    using Type = simfil::SchemaType;
+    using namespace std::string_view_literals;
+    auto type = graph->newCompositionType(Type::Composition::AnyOf);
+    type.addAlternative(graph->newScalarType(Type::Kind::String));
+    type.addAlternative(graph->newScalarType(Type::Kind::Int));
     layer->setRootSchema(type.id());
     type.addNamedValue({.name = "LOW", .value = std::string_view{"LOW"}, .rawValue = int64_t{-1}});
     type.addNamedValue({.name = "HIGH", .value = std::string_view{"HIGH"}, .rawValue = UINT64_MAX});
     type.addNamedValue({.name = "PLAIN", .value = std::string_view{"PLAIN"}});
+    type.addNamedValue({.name = "ZERO", .value = "ZERO"sv, .rawValue = uint64_t{0}});
+    type.addNamedValue({.name = "FIRST", .value = "shared"sv, .rawValue = int64_t{1}});
+    type.addNamedValue({.name = "SECOND", .value = "shared"sv, .rawValue = int64_t{2}});
     graph->finalize();
 
     auto metadata = erdblick::JsValue::fromSchema(type);
     auto const& values = (*metadata).at("namedValues");
-    REQUIRE(values.size() == 3);
+    REQUIRE(values.size() == 6);
     CHECK((*metadata).at("typeId") == type.id());
     CHECK(values[0].at("value") == "LOW");
     CHECK(values[0].at("rawValue") == -1);
     CHECK(values[1].at("value") == "HIGH");
     CHECK(values[1].at("rawValue") == "18446744073709551615");
     CHECK_FALSE(values[2].contains("rawValue"));
+
+    auto checkLabel = [&](auto raw, std::string_view expected) {
+        CAPTURE(raw);
+        erdblick::InspectionConverter::InspectionNode node;
+        REQUIRE(node.setScalarValue(simfil::Value::make(raw).withSchemaType(type)));
+        CHECK(*node.value_ == raw);
+        CHECK(node.displayValue_ == expected);
+    };
+    checkLabel("LOW"sv, "-1 (LOW)");
+    checkLabel("HIGH"sv, "18446744073709551615 (HIGH)");
+    checkLabel("ZERO"sv, "0 (ZERO)");
+    checkLabel("PLAIN"sv, "");
+    checkLabel("shared"sv, "shared (FIRST, SECOND)");
+    checkLabel(int64_t{-1}, "-1 (LOW)"); // Must not also match UINT64_MAX.
+    checkLabel(int64_t{0}, "0 (ZERO)");
+    checkLabel(int64_t{42}, "");
 }
 
 TEST_CASE(
@@ -545,20 +845,30 @@ TEST_CASE(
     Node unlimited;
     REQUIRE(unlimited.setScalarValue(fixture.number(255, fixture.speed)));
     CHECK(*unlimited.value_ == 255);
-    CHECK(unlimited.displayValue_.find("UNLIMITED") != std::string::npos);
-    CHECK(unlimited.displayValue_.find("km/h") == std::string::npos);
+    CHECK(unlimited.displayValue_ == "255 (UNLIMITED)");
     Node ordinary;
     REQUIRE(ordinary.setScalarValue(fixture.number(0, fixture.classicSpeed)));
-    CHECK(ordinary.displayValue_.find("UNDEFINED") == std::string::npos);
+    CHECK(ordinary.displayValue_.empty());
+    Node measured;
+    REQUIRE(measured.setScalarValue(fixture.number(80, fixture.speed)));
+    CHECK(measured.displayValue_ == "80 km/h");
     Node width;
     REQUIRE(width.setScalarValue(fixture.number(12, fixture.width)));
     CHECK(*width.value_ == 12);
-    CHECK(width.displayValue_.find(" m") != std::string::npos);
-    CHECK(width.displayValue_.find("raw 12") != std::string::npos);
+    CHECK(width.displayValue_ == "1.2 m (raw 12)");
     Node computed;
     REQUIRE(computed.setScalarValue(simfil::Value(int64_t{255})));
     CHECK(computed.displayValue_.empty());
     CHECK_FALSE(computed.scalarType_);
+    for (auto [raw, label] : {std::pair{123456.123456789, "123456.12345679"},
+                              std::pair{-0.0123456789, "-0.01234568"},
+                              std::pair{-1e-10, "0"}, std::pair{1e-8, "0.00000001"},
+                              std::pair{2.5, "2.5"}, std::pair{1e100, "1e+100"}}) {
+        Node fraction;
+        REQUIRE(fraction.setScalarValue(simfil::Value(raw)));
+        CHECK(fraction.displayValue_ == label);
+        CHECK(*fraction.value_ == raw);
+    }
     Node flags;
     REQUIRE(flags.setScalarValue(simfil::Value(simfil::Bitmask{
         UINT64_C(0x8000000000000003),
@@ -581,6 +891,7 @@ TEST_CASE(
     erdblick::test::ScalarSchema fixture;
     auto strings = std::make_shared<mapget::StringPool>(fixture.source.stringPoolId_);
     nlohmann::json rows;
+    constexpr double sampledValue = -0.1234567890123;
     SECTION("feature properties")
     {
         auto tile = std::make_shared<mapget::TileFeatureLayer>(
@@ -592,6 +903,7 @@ TEST_CASE(
         auto feature = tile->newFeature("Road", {{"roadId", int64_t{1}}});
         REQUIRE(feature->attributes()->addField("speed", int64_t{255}));
         REQUIRE(feature->attributes()->addField("width", int64_t{12}));
+        REQUIRE(feature->attributes()->addField("reading", sampledValue));
         auto inspected = erdblick::InspectionConverter().convert(feature);
         for (auto const& section : *inspected) {
             if (section.value("key", std::string{}) == "Basic Attributes")
@@ -606,16 +918,20 @@ TEST_CASE(
             fixture.source.mapId_,
             fixture.source.getLayer("Raw"),
             strings);
-        auto root = tile->newCompound(2);
+        auto root = tile->newCompound(3);
         root->setSchema(fixture.rawRoot);
         REQUIRE(root->object()->addField("speed", int64_t{255}));
         REQUIRE(root->object()->addField("width", int64_t{12}));
+        REQUIRE(root->object()->addField("reading", sampledValue));
         tile->addRoot(root);
         rows = erdblick::TileSourceDataLayer(tile).toObject().at("children");
     }
-    // These leaves were stored as ordinary integers. The containing field is
-    // the source of meaning, exactly as it is for converted and raw map data.
-    REQUIRE(rows.size() == 2);
+    REQUIRE(rows.size() == 3);
+    const auto& reading = children(rows, "reading");
+    CHECK(reading.at("value") == sampledValue);
+    CHECK(reading.at("displayValue") == "-0.12345679");
+    CHECK(reading.at("valueBubbles").front().at("label") == reading.at("displayValue"));
+    // The containing fields give the ordinary integer speed and width their schema meanings.
     CHECK(rows[0]["value"] == 255);
     CHECK(rows[0]["displayValue"].get<std::string>().find("UNLIMITED") != std::string::npos);
     CHECK(rows[0]["scalarType"]["typeId"] == fixture.speed);

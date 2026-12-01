@@ -4,12 +4,13 @@
  * are needed; incoming-context requests use the ordinary tile-stream client.
  */
 import type {
+    Feature,
     TileFeatureLayer,
     TileLayerParser
 } from "../../build/libs/core/erdblick-core";
-import type { TileFeatureId } from "../inspection/inspection.model";
+import type { HoveredFeature, TileFeatureId } from "../inspection/inspection.model";
 import { coreLib, uint8ArrayToWasm } from "../integrations/wasm.adapter";
-import { stripFeatureInspectionTarget } from "../inspection/feature-identity.model";
+import { stripFeatureInspectionTarget, type FeatureInspectionTarget } from "../inspection/feature-identity.model";
 import {
     parsePartition,
     partitionKey,
@@ -22,6 +23,13 @@ import {
     MAP_TILE_STREAM_TYPE_INCOMING_RELATIONS,
     MAP_TILE_STREAM_TYPE_STATUS
 } from "./map-tile-stream.protocol";
+
+/** UI and automation use the same coordinate, source check and detached inspection rows. */
+export function readFeatureInspectionModel(feature: Feature, target: FeatureInspectionTarget) {
+    return target.scope === "shapepoint" ? feature.inspectionModelAtShapePoint(
+        target.geometryOrdinal, target.pointIndex, target.sourceId
+    ) : feature.inspectionModel();
+}
 
 /** Completed incoming context; rows and associations were validated by the native feature model. */
 export interface IncomingInspectionResult {
@@ -46,6 +54,7 @@ export interface IncomingInspectionResult {
  */
 export class InspectionFeatureTile {
     readonly mapTileKey: string;
+    readonly sourceId: string;
     readonly stringPoolId: string;
     readonly mapName: string;
     readonly layerName: string;
@@ -74,6 +83,7 @@ export class InspectionFeatureTile {
         ) as unknown as {
             id: string;
             stringPoolId: string;
+            sourceId: string;
             mapName: string;
             layerName: string;
             partition: unknown;
@@ -87,6 +97,7 @@ export class InspectionFeatureTile {
         };
         this.warnings = metadata.warnings ?? [];
         this.mapTileKey = metadata.id;
+        this.sourceId = metadata.sourceId;
         this.stringPoolId = metadata.stringPoolId;
         this.mapName = metadata.mapName;
         this.layerName = metadata.layerName;
@@ -208,16 +219,16 @@ export class InspectionFeatureTile {
         }
     }
 
-    /** Test the owning feature, stripping attribute/relation suffixes from its ID. */
-    contains(featureId: string): boolean {
+    /** Borrow the named host while its restricted tile is open. The callback can retain copied values. */
+    peekFeature<T>(baseFeatureId: string, read: (feature: Feature) => T): T | null {
         return this.peek(layer => {
-            const feature = layer.find(stripFeatureInspectionTarget(featureId));
+            const feature = layer.find(baseFeatureId);
             try {
-                return !feature.isNull();
+                return feature.isNull() ? null : read(feature);
             } finally {
                 feature.delete();
             }
-        }) ?? false;
+        });
     }
 }
 
@@ -228,7 +239,9 @@ export class InspectionFeatureTile {
 export class FeatureWrapper implements TileFeatureId {
     constructor(
         readonly featureId: string,
-        readonly featureTile: InspectionFeatureTile
+        readonly featureTile: InspectionFeatureTile,
+        /** Presentation metadata from this snapshot. Selection links keep the original geometry ordinal. */
+        readonly pointGeometryName?: string
     ) { }
 
     get mapTileKey(): string {
@@ -239,21 +252,8 @@ export class FeatureWrapper implements TileFeatureId {
      * Borrow a native feature only for this synchronous callback. Missing features
      * return null; the feature and tile wrappers are deleted before this call returns.
      */
-    peek<T>(callback: (feature: any) => T): T | null {
-        return this.featureTile.peek(layer => {
-            const feature = layer.find(
-                stripFeatureInspectionTarget(this.featureId)
-            );
-            if (feature.isNull()) {
-                feature.delete();
-                return null;
-            }
-            try {
-                return callback(feature);
-            } finally {
-                feature.delete();
-            }
-        });
+    peek<T>(callback: (feature: Feature) => T): T | null {
+        return this.featureTile.peekFeature(stripFeatureInspectionTarget(this.featureId), callback);
     }
 
     equals(other: FeatureWrapper | null): boolean {
@@ -268,6 +268,17 @@ export class FeatureWrapper implements TileFeatureId {
             featureId: this.featureId
         };
     }
+}
+
+/** A primary original vertex owns the hover square. Reordering any other hits
+ * leaves the displayed material alone, including ordinary overlapping features. */
+export function hoverTargetsEqual(previous: HoveredFeature[], next: HoveredFeature[]): boolean {
+    if (!featureSetsEqual(previous, next)) return false;
+    const a = previous[0], b = next[0];
+    const from = a?.vertexPosition, to = b?.vertexPosition;
+    if (!from || !to) return from === to;
+    return a.mapTileKey === b.mapTileKey && a.featureId === b.featureId &&
+        from.every((value, axis) => value === to[axis]);
 }
 
 /** Compare unique feature-key lists without regard to order; callers supply set-like lists. */

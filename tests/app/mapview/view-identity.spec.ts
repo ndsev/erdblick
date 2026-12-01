@@ -338,7 +338,7 @@ describe('logical view identity', () => {
         const inspection = new InspectionSelectionService(registry, { loadFeatures: () => new Promise(resolve => finish = resolve) } as never,
             views, { registerShortcut() { } } as never, messages as never, { run: (callback: () => void) => callback() } as never,
             owners.inspectionState, owners.viewSettings);
-        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, z: 300 });
+        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, targetHeight: 200, viewingDistance: 100 });
         const moves: unknown[] = [];
         views.moveToWgs84PositionTopic.subscribe(move => moves.push(move));
         const pending = inspection.focusOnFeature(0, { mapTileKey: 'Features:Map:Lane:1', featureId: 'Road.1' });
@@ -350,7 +350,7 @@ describe('logical view identity', () => {
         }
         finish([{} as FeatureWrapper]);
         await pending;
-        expect(moves).toEqual(operation === 'reorder' ? [{ targetView: 1, x: 1, y: 2, z: 300 }] : []);
+        expect(moves).toEqual(operation === 'reorder' ? [{ targetView: 1, x: 1, y: 2, targetHeight: 200, viewingDistance: 100 }] : []);
     });
 
     it.each([true, false])('preserves unspecified feature-navigation targets and focused fallback: matches=%s', async matches => {
@@ -367,7 +367,7 @@ describe('logical view identity', () => {
         const inspection = new InspectionSelectionService(registry, { loadFeatures: async () => [wrapper] } as never,
             views, { registerShortcut() { } } as never, messages as never, { run: (callback: () => void) => callback() } as never,
             owners.inspectionState, owners.viewSettings);
-        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, z: 300 });
+        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, targetHeight: 200, viewingDistance: 100 });
         const targets: number[] = [];
         views.moveToWgs84PositionTopic.subscribe(move => targets.push(move.targetView));
         await inspection.focusOnFeature(undefined, { mapTileKey: 'Features:Map:Lane:1', featureId: 'Road.1' });

@@ -121,7 +121,7 @@ private:
 };
 
 /** Mirror the fixed surface-before-vector render passes as a one-based pick tie-breaker. */
-uint32_t presentationPrimitiveOrder(GpuPrimitiveKind kind)
+uint8_t presentationPrimitiveOrder(GpuPrimitiveKind kind)
 {
     switch (kind) {
     case GpuPrimitiveKind::SurfaceTriangle: return 1U;
@@ -353,7 +353,8 @@ public:
     struct PickPresentation {
         double zIndex = 0.0;
         uint32_t zIndexSlot = std::numeric_limits<uint32_t>::max();
-        uint32_t primitiveOrder = 0U;
+        uint8_t primitiveOrder = 0U;
+        bool hasNonVectorPresentation = false;
     };
 
     /** Rule-local stream identity which avoids re-hashing material bytes per record. */
@@ -543,20 +544,25 @@ public:
              kGpuMinimumLodShift);
     }
 
+    /** Share one entry across every representation of the same selectable row. */
+    PickPresentation& pickPresentation(uint32_t localPickIndex)
+    {
+        auto& presentations = pickPresentations.at(contributionIndex());
+        if (presentations.size() <= localPickIndex) {
+            presentations.resize(static_cast<size_t>(localPickIndex) + 1U);
+        }
+        return presentations[localPickIndex];
+    }
+
     /** Retain the top emitted primitive order without scanning records in JavaScript. */
     void recordPickPresentation(
         GpuRecordStyle const& style,
-        uint32_t primitiveOrder)
+        uint8_t primitiveOrder)
     {
         if (style.localPickIndex == kGpuUnselectable) {
             return;
         }
-        auto& presentations = pickPresentations.at(contributionIndex());
-        if (presentations.size() <= style.localPickIndex) {
-            presentations.resize(
-                static_cast<size_t>(style.localPickIndex) + 1U);
-        }
-        auto& current = presentations[style.localPickIndex];
+        auto& current = pickPresentation(style.localPickIndex);
         auto const zIndex = std::isfinite(style.zIndex)
             ? (style.zIndex == 0.0 ? 0.0 : style.zIndex)
             : 0.0;
@@ -567,14 +573,10 @@ public:
         {
             return;
         }
-        current = {
-            .zIndex = zIndex,
-            .zIndexSlot = zIndexSlot(
-                style.zIndex,
-                style.depthTieKey,
-                style.semanticGroup),
-            .primitiveOrder = primitiveOrder,
-        };
+        current.zIndex = zIndex;
+        current.zIndexSlot = zIndexSlot(
+            style.zIndex, style.depthTieKey, style.semanticGroup);
+        current.primitiveOrder = primitiveOrder;
     }
 
     /** Pack z-order, color, ownership, picking, and activation fields. */
@@ -750,7 +752,7 @@ void GpuRenderPacketBuilder::appendPoint(
     GpuPointRecordData const& point,
     bool billboard,
     bool depthTest,
-    bool ring)
+    bool ring, bool square)
 {
     impl_->recordPickPresentation(
         point.style,
@@ -763,16 +765,23 @@ void GpuRenderPacketBuilder::appendPoint(
         false,
         GpuScreenLengthAnchor::None,
         point.style.semanticZIndexRole,
-        ring);
+        ring) | (square ? static_cast<uint16_t>(GpuMaterialFlag::PointSquare) : 0U) |
+        (point.tangent ? static_cast<uint16_t>(GpuMaterialFlag::PointTangent) : 0U);
     auto const streamIndex = impl_->stream(
         GpuPrimitiveKind::Point,
         flags,
-        kGpuPointRecordBytes,
+        point.tangent ? kGpuTangentRecordBytes : kGpuPointRecordBytes,
         point.style);
     auto bytes = impl_->recordBuffers[streamIndex].appendRecord();
     appendPoint3(bytes, point.position);
     appendScalar(bytes, point.radius);
     impl_->appendCommon(bytes, point.style, uint32_t{1U});
+    if (auto const& stroke = point.tangent) {
+        appendScalar(bytes, stroke->headingRadians);
+        appendScalar(bytes, stroke->thickness);
+        appendScalar(bytes, stroke->mode);
+        appendScalar(bytes, stroke->unitFlags);
+    }
 
 }
 
@@ -1415,6 +1424,7 @@ void GpuRenderPacketBuilder::appendPick(GpuPickRecord pick)
         impl_->pickPresentations.at(pick.contributionIndex);
     if (pick.localPickIndex < presentations.size()) {
         auto const& presentation = presentations[pick.localPickIndex];
+        pick.hasNonVectorPresentation = presentation.hasNonVectorPresentation;
         if (presentation.primitiveOrder != 0U) {
             pick.presentationZIndexSlot = presentation.zIndexSlot;
             pick.presentationPrimitiveOrder = presentation.primitiveOrder;
@@ -1424,9 +1434,17 @@ void GpuRenderPacketBuilder::appendPick(GpuPickRecord pick)
     impl_->packet.picks.push_back(std::move(pick));
 }
 
+void GpuRenderPacketBuilder::markNonVectorPick(uint32_t localPickIndex)
+{
+    if (localPickIndex != kGpuUnselectable) {
+        impl_->pickPresentation(localPickIndex).hasNonVectorPresentation = true;
+    }
+}
+
 void GpuRenderPacketBuilder::appendLabel(GpuLabelRecord label)
 {
     label.contributionIndex = impl_->contributionIndex();
+    markNonVectorPick(label.localPickIndex);
     impl_->packet.labels.push_back(std::move(label));
 }
 

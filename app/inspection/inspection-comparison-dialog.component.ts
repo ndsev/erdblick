@@ -24,6 +24,7 @@ import { LayoutService } from "../layout/layout.service";
 import { AppStateService } from "../appstate/appstate.service";
 import { DialogStackService } from '../layout/dialog-stack.service';
 import { FeaturePanelComponent } from './feature-panel.component';
+import { displayFeatureId } from './feature-identity.model';
 import { InspectionSelectionService } from './inspection-selection.service';
 import {
     InspectionComparisonEntry,
@@ -98,7 +99,9 @@ interface ComparisonExpiryOwner extends RetainedTileExpiryOwner {
                                              [pTooltip]="column.entry.label"
                                              tooltipPosition="bottom">
                                             <span>{{ column.entry.mapId }}:</span>
-                                            <span>{{ column.entry.featureIds[0].featureId }}</span>
+                                            @if (column.panel.features.at(0) ?? column.entry.featureIds.at(0); as first) {
+                                                <span>{{ displayFeatureId(first, true) }}</span>
+                                            }
                                         </div>
                                     </span>
                                     <span class="comparison-column-header-right">
@@ -146,6 +149,7 @@ interface ComparisonExpiryOwner extends RetainedTileExpiryOwner {
 /** Floating dialog that renders multiple inspection panels side by side for manual comparison. */
 export class InspectionComparisonDialogComponent implements OnDestroy {
     comparison = input.required<InspectionComparisonModel>();
+    protected readonly displayFeatureId = displayFeatureId;
     readonly layoutId = 'inspection-comparison';
     visible = true;
     compareOptions: InspectionComparisonOption[] = [];

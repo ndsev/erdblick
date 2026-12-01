@@ -212,7 +212,7 @@ export class InspectionPanelDialogComponent implements OnDestroy {
             this.title = panel.loading ? "Loading inspection…" : panel.features.length > 1
                 ? `Selected ${panel.features.length} features`
                 : panel.features.length
-                    ? displayFeatureId(panel.features[0].featureId)
+                    ? displayFeatureId(panel.features[0])
                     : "Inspection";
             this.layerMenuItems = [];
             this.selectedLayerItem = undefined;
@@ -224,7 +224,7 @@ export class InspectionPanelDialogComponent implements OnDestroy {
         event.stopPropagation();
         const p = this.panel();
         if (p.features.length) {
-            this.title = p.features.length > 1 ? `Selected ${p.features.length} features` : displayFeatureId(p.features[0].featureId);
+            this.title = p.features.length > 1 ? `Selected ${p.features.length} features` : displayFeatureId(p.features[0]);
         }
         this.errorMessage = "";
         this.inspectionState.setSelection(p.features, p.id);

@@ -149,6 +149,17 @@ const MAP_FILTER_DELAY_MS = 300;
                                             {{ syncedOptions[index] ? "sync" : "sync_disabled" }}
                                         </span>
                                     </p-button>
+                                    @for (overlay of geometryControls; track overlay.label) {
+                                        <button type="button" class="map-controls-button p-button"
+                                                [attr.aria-label]="overlay.label"
+                                                (mousedown)="$event.stopPropagation()" (keydown)="$event.stopPropagation()"
+                                                [attr.aria-pressed]="overlay.state.getValue(index)"
+                                                [class.p-button-success]="overlay.state.getValue(index)"
+                                                [pTooltip]="overlay.label" tooltipPosition="bottom"
+                                                (click)="$event.stopPropagation(); overlay.state.next(index, !overlay.state.getValue(index))">
+                                            <span class="material-symbols-outlined">{{ overlay.icon }}</span>
+                                        </button>
+                                    }
                                     <p-button onEnterClick (click)="toggleTileGridPopover($event, tileGridPopover)"
                                               (mousedown)="$event.stopPropagation()"
                                               [attr.data-testid]="getTileGridButtonTestId(index)"
@@ -679,6 +690,9 @@ export class MapPanelComponent {
     backgroundOptions: BackgroundLayerOption[][] = [[]];
     backgroundDetails: string[] = [""];
     lastEnabledBackgroundLayerIds: Array<string | null> = [];
+    readonly geometryControls: ReadonlyArray<{
+        label: string; icon: string; state: MapViewState["verticesState"]
+    }>;
     tileBordersEnabled: boolean[] = [];
     tileGridModes: TileGridMode[] = [];
     tileGridAutoLevels: boolean[] = [false];
@@ -713,6 +727,10 @@ export class MapPanelComponent {
         public readonly layout: LayoutState,
         public readonly inspectionState: InspectionPanelService,
         public readonly viewSettings: MapViewState) {
+        this.geometryControls = [
+            {label: "Vertices", icon: "polyline", state: viewSettings.verticesState},
+            {label: "Digitization direction", icon: "trending_flat", state: viewSettings.digitizationDirectionState}
+        ];
         this.keyboardService.registerShortcut('m', this.toggleLayerDialog.bind(this), true);
 
         this.subscriptions.push(

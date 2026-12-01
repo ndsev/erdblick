@@ -3,7 +3,7 @@
  * The packet model exposes typed record ranges without owning GPU resources
  * or constructing the scene that consumes them.
  */
-export const GPU_RENDER_PACKET_ABI_VERSION = 18;
+export const GPU_RENDER_PACKET_ABI_VERSION = 20;
 export const GPU_RENDER_PACKET_HEADER_BYTES = 160;
 // One oversized fragment is still admitted by itself, so this ceiling is also
 // the maximum unavoidable geometry upload burst from one admission task.
@@ -13,7 +13,7 @@ const GPU_RENDER_PACKET_MAGIC = 0x50475245;
 const STREAM_DESCRIPTOR_BYTES = 48;
 const CONTRIBUTION_DESCRIPTOR_BYTES = 56;
 const CONTRIBUTION_SPAN_BYTES = 16;
-const PICK_RECORD_BYTES = 32;
+export const GPU_PICK_RECORD_BYTES = 28;
 const PICK_MEMBER_BYTES = 8;
 const LABEL_RECORD_BYTES = 176;
 const RESOURCE_RECORD_BYTES = 24;
@@ -46,6 +46,8 @@ export enum GpuMaterialFlag {
   SemanticOverlay = 1 << 9,
   PointRing = 1 << 10,
   SurfaceShading = 1 << 11,
+  PointSquare = 1 << 12,
+  PointTangent = 1 << 13,
 }
 
 export enum GpuLabelFlag {
@@ -129,14 +131,14 @@ export interface GpuPickRecordView {
   entryOrdinal: number;
   endpointRole: number;
 
-  /** Finite only after this semantic row materialized visible presentation. */
-  navigationAltitude: number;
-
   /** Contribution-local slot of the highest emitted z-index, or uint32 max. */
   presentationZIndexSlot: number;
 
   /** One-based surface-before-vector pass used only when z-index values tie. */
   presentationPrimitiveOrder: number;
+
+  /** A label or glTF proxy can represent a row without a vector primitive. */
+  hasNonVectorPresentation: boolean;
 }
 
 interface PickStorage {
@@ -172,7 +174,7 @@ function pickOffset(storage: PickStorage, index: number): number {
   if (!Number.isInteger(index) || index < 0 || index >= storage.pickCount) {
     throw new Error("GPU pick index is out of range.");
   }
-  return index * PICK_RECORD_BYTES;
+  return index * GPU_PICK_RECORD_BYTES;
 }
 
 /** Materialize one compact source-row identity from retained packet bytes. */
@@ -187,9 +189,9 @@ function decodePickRecord(
     channelOrdinal: storage.picks.getUint32(offset + 8, true),
     entryOrdinal: storage.picks.getUint32(offset + 12, true),
     endpointRole: storage.picks.getUint32(offset + 16, true),
-    navigationAltitude: storage.picks.getFloat32(offset + 20, true),
-    presentationZIndexSlot: storage.picks.getUint32(offset + 24, true),
-    presentationPrimitiveOrder: storage.picks.getUint32(offset + 28, true),
+    presentationZIndexSlot: storage.picks.getUint32(offset + 20, true),
+    presentationPrimitiveOrder: storage.picks.getUint8(offset + 24),
+    hasNonVectorPresentation: storage.picks.getUint8(offset + 25) !== 0,
   };
 }
 
@@ -198,15 +200,16 @@ function decodePickRecord(
  */
 export class GpuRetainedPickTable {
   private readonly storage: PickStorage;
+  private sourceRowsOrdered?: boolean;
 
   /** Own copied tuple bytes independent of the source packet. */
   constructor(picks: Uint8Array) {
-    if (picks.byteLength % PICK_RECORD_BYTES !== 0) {
+    if (picks.byteLength % GPU_PICK_RECORD_BYTES !== 0) {
       throw new Error("Retained GPU pick table has an invalid layout.");
     }
     this.storage = {
       picks: new DataView(picks.buffer, picks.byteOffset, picks.byteLength),
-      pickCount: picks.byteLength / PICK_RECORD_BYTES,
+      pickCount: picks.byteLength / GPU_PICK_RECORD_BYTES,
     };
   }
 
@@ -231,22 +234,73 @@ export class GpuRetainedPickTable {
   /** Read the local z-index slot retained for candidate ordering. */
   presentationZIndexSlot(index: number): number {
     return this.storage.picks.getUint32(
-      pickOffset(this.storage, index) + 24,
+      pickOffset(this.storage, index) + 20,
       true,
     );
   }
 
   /** Read the fixed primitive-pass tie-breaker without decoding a pick object. */
   presentationPrimitiveOrder(index: number): number {
-    return this.storage.picks.getUint32(
-      pickOffset(this.storage, index) + 28,
-      true,
-    );
+    return this.storage.picks.getUint8(pickOffset(this.storage, index) + 24);
   }
 
   /** Read one source-row tuple after Deck or an interaction lookup selects it. */
   record(index: number): GpuPickRecordView {
     return decodePickRecord(this.storage, index);
+  }
+
+  /**
+   * Find marker or label records for a native subset row and endpoint. The
+   * renderer normally emits rows in channel and entry order. Check that once,
+   * then binary-search the packed bytes on subsequent selections. An unordered
+   * fragment is still valid and uses a scan without allocating a row index.
+   */
+  *matchingRecords(
+    reference: Pick<GpuPickRecordView, "channelOrdinal" | "entryOrdinal" | "endpointRole">,
+  ): IterableIterator<GpuPickRecordView> {
+    const data = this.storage.picks;
+    if (this.sourceRowsOrdered === undefined) {
+      this.sourceRowsOrdered = true;
+      let previousChannel = -1;
+      let previousEntry = -1;
+      for (let offset = 0; offset < data.byteLength; offset += GPU_PICK_RECORD_BYTES) {
+        const channel = data.getUint32(offset + 8, true);
+        const entry = data.getUint32(offset + 12, true);
+        if (channel < previousChannel || (channel === previousChannel && entry < previousEntry)) {
+          this.sourceRowsOrdered = false;
+          break;
+        }
+        previousChannel = channel;
+        previousEntry = entry;
+      }
+    }
+
+    const compare = (index: number) => {
+      const offset = index * GPU_PICK_RECORD_BYTES;
+      return data.getUint32(offset + 8, true) - reference.channelOrdinal ||
+        data.getUint32(offset + 12, true) - reference.entryOrdinal;
+    };
+    let first = 0;
+    if (this.sourceRowsOrdered) {
+      let end = this.count;
+      while (first < end) {
+        const mid = first + Math.floor((end - first) / 2);
+        if (compare(mid) < 0) {
+          first = mid + 1;
+        } else {
+          end = mid;
+        }
+      }
+    }
+    for (let index = first; index < this.count; ++index) {
+      const row = compare(index);
+      if (this.sourceRowsOrdered && row > 0) {
+        break;
+      }
+      if (row === 0 && data.getUint32(index * GPU_PICK_RECORD_BYTES + 16, true) === reference.endpointRole) {
+        yield this.record(index);
+      }
+    }
   }
 }
 
@@ -290,17 +344,14 @@ export class GpuPickTableView {
   /** Read the local z-index slot retained for candidate ordering. */
   presentationZIndexSlot(index: number): number {
     return this.storage.picks.getUint32(
-      pickOffset(this.storage, index) + 24,
+      pickOffset(this.storage, index) + 20,
       true,
     );
   }
 
   /** Read the fixed primitive-pass tie-breaker without decoding a pick object. */
   presentationPrimitiveOrder(index: number): number {
-    return this.storage.picks.getUint32(
-      pickOffset(this.storage, index) + 28,
-      true,
-    );
+    return this.storage.picks.getUint8(pickOffset(this.storage, index) + 24);
   }
 
   /** Read one exact source-row tuple for an immediate consumer. */
@@ -322,35 +373,20 @@ export class GpuPickTableView {
     }
     const pickBytes = new Uint8Array(
       this.storage.picks.buffer,
-      this.storage.picks.byteOffset + first * PICK_RECORD_BYTES,
-      count * PICK_RECORD_BYTES,
+      this.storage.picks.byteOffset + first * GPU_PICK_RECORD_BYTES,
+      count * GPU_PICK_RECORD_BYTES,
     ).slice();
     return new GpuRetainedPickTable(pickBytes);
   }
 
-  /** Reject infinite navigation heights without allocating semantic objects. */
+  /** Validate each packed presentation without allocating semantic objects. */
   private validate(): void {
     for (let index = 0; index < this.count; ++index) {
-      const offset = index * PICK_RECORD_BYTES;
-      const navigationAltitude = this.storage.picks.getFloat32(
-        offset + 20,
-        true,
-      );
-      const presentationZIndexSlot = this.storage.picks.getUint32(
-        offset + 24,
-        true,
-      );
-      const presentationPrimitiveOrder = this.storage.picks.getUint32(
-        offset + 28,
-        true,
-      );
-      if (
-        !Number.isFinite(navigationAltitude) &&
-        !Number.isNaN(navigationAltitude)
-      ) {
-        throw new Error(
-          `GPU pick ${index} has an infinite navigation altitude.`,
-        );
+      const offset = index * GPU_PICK_RECORD_BYTES;
+      const presentationZIndexSlot = this.storage.picks.getUint32(offset + 20, true);
+      const presentationPrimitiveOrder = this.storage.picks.getUint8(offset + 24);
+      if (this.storage.picks.getUint8(offset + 25) > 1) {
+        throw new Error(`GPU pick ${index} has an invalid non-vector presentation flag.`);
       }
       if (
         (presentationZIndexSlot !== 0xffffffff) !==
@@ -497,7 +533,7 @@ export class GpuRenderPacketView {
     const streamTable = this.table(72, STREAM_DESCRIPTOR_BYTES);
     const contributionTable = this.table(80, CONTRIBUTION_DESCRIPTOR_BYTES);
     const spanTable = this.table(88, CONTRIBUTION_SPAN_BYTES);
-    const pickTable = this.table(96, PICK_RECORD_BYTES);
+    const pickTable = this.table(96, GPU_PICK_RECORD_BYTES);
     const memberTable = this.table(104, PICK_MEMBER_BYTES);
     const labelTable = this.table(112, LABEL_RECORD_BYTES);
     this.stringTable = this.table(120, 1);
@@ -549,7 +585,7 @@ export class GpuRenderPacketView {
       const compactPath = (flags & GpuMaterialFlag.CompactPath) !== 0;
       const simplePath = (flags & GpuMaterialFlag.SimplePath) !== 0;
       const dualStrokePath = (flags & GpuMaterialFlag.DualStrokePath) !== 0;
-      const pointRing = (flags & GpuMaterialFlag.PointRing) !== 0;
+      const pointShapes = flags & (GpuMaterialFlag.PointRing | GpuMaterialFlag.PointSquare | GpuMaterialFlag.PointTangent);
       const surfaceShading =
         (flags & GpuMaterialFlag.SurfaceShading) !== 0;
       const screenLengthAnchor =
@@ -579,14 +615,14 @@ export class GpuRenderPacketView {
                     ? 84
                     : 76
                   : -1
-                : expectedStrides[kind];
+                : (flags & GpuMaterialFlag.PointTangent) ? 56 : expectedStrides[kind];
       if (
         expectedStride !== recordStride ||
         recordCount * recordStride !== recordsBytes ||
         !Number.isFinite(glowRadius) ||
         glowRadius < 0 ||
         this.u32(offset + 44) !== 0 ||
-        (pointRing && kind !== GpuPrimitiveKind.Point) ||
+        (pointShapes && (kind !== GpuPrimitiveKind.Point || (pointShapes & (pointShapes - 1)) !== 0)) ||
         (surfaceShading && kind !== GpuPrimitiveKind.SurfaceTriangle) ||
         !validScreenLengthAnchor ||
         (screenLengthAnchor !== 0 &&
@@ -606,6 +642,8 @@ export class GpuRenderPacketView {
             GpuMaterialFlag.ScreenLengthCenterAnchor |
             GpuMaterialFlag.SemanticSupport |
             GpuMaterialFlag.SemanticOverlay |
+            GpuMaterialFlag.PointSquare |
+            GpuMaterialFlag.PointTangent |
             GpuMaterialFlag.PointRing |
             GpuMaterialFlag.SurfaceShading
           )) !==
