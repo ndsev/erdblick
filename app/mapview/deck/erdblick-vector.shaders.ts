@@ -54,6 +54,7 @@ uniform highp sampler2D gpuSceneZIndexTexture;
 
 flat out float gpuScene_vSemanticGroup;
 flat out float gpuScene_vSemanticDepth;
+float gpuScene_physicalClipZ;
 float gpuScene_lodOpacityValue;
 
 layout(std140) uniform gpuSceneUniforms {
@@ -277,6 +278,8 @@ void gpuScene_applyDepthBias(
     inout vec4 clipPosition,
     uint localZIndex,
     vec4 contribution) {
+  // Capture the rendered geometry before applying drawing-order clearance.
+  gpuScene_physicalClipZ = clipPosition.z;
   vec4 ranked = gpuScene_zIndexMetadata(localZIndex, contribution);
   gpuScene_vSemanticGroup = ranked.y;
   gpuScene_vSemanticDepth = ranked.z;
@@ -310,6 +313,29 @@ export const gpuSceneShaderModule = {
   fs: GPU_SCENE_FRAGMENT_SOURCE,
   inject: {
     "vs:DECKGL_FILTER_COLOR": "color.a *= gpuScene_lodOpacityValue;",
+    // Reuse Deck's picking attribute to carry physical clip Z. Its default
+    // vertex hook stores the already-divided, biased value in this slot.
+    "vs:DECKGL_FILTER_GL_POSITION": {
+      order: 1,
+      injection: `\
+#ifdef MODULE_PICKING
+  picking_setPickingAttribute(gpuScene_physicalClipZ);
+#endif
+`,
+    },
+    // Depth testing and Deck's pick mask still choose the visible fragment.
+    // Dividing the interpolated clip Z by W here gives its unbiased device
+    // depth even on a large triangle seen at a shallow angle.
+    "fs:DECKGL_FILTER_COLOR": {
+      order: 100,
+      injection: `\
+#ifdef MODULE_PICKING
+  if (picking.isAttribute > 0.5) {
+    color.r *= gl_FragCoord.w;
+  }
+#endif
+`,
+    },
   },
   uniformTypes: {
     flattenZ: "f32",

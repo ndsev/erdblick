@@ -63,7 +63,6 @@ type SemanticPickingLayerProps = LayerProps & {
     sharedDisabledPickIndices: Set<number>;
     drillPickEligible?: boolean;
     navigationAnchorEligible?: boolean;
-    navigationAltitudeResolver?: (globalPickIndex: number) => number | undefined;
     markerAnchorEligible?: boolean;
 };
 
@@ -355,8 +354,6 @@ export class DeckSemanticZIndex implements Effect {
             pickable: true,
             drillPickEligible: true,
             navigationAnchorEligible: true,
-            navigationAltitudeResolver: (globalPickIndex) =>
-                scene.navigationAltitude(globalPickIndex),
             markerAnchorEligible: true
         }), 425);
     }

@@ -2,8 +2,9 @@ import {COORDINATE_SYSTEM, Deck} from '@deck.gl/core';
 import {IconLayer, PathLayer, TextLayer} from '@deck.gl/layers';
 import {lngLatToWorld, unitsPerMeter, worldToLngLat} from '@math.gl/web-mercator';
 import type {Device} from '@luma.gl/core';
-import {ErdblickVectorLayer} from '../../../app/mapview/deck/erdblick-vector.layer';
+import {createErdblickVectorLayers, ErdblickVectorLayer} from '../../../app/mapview/deck/erdblick-vector.layer';
 import {GpuScene} from '../../../app/mapview/deck/gpu-scene.visualization';
+import {navigationTargetFromPickingInfo} from '../../../app/mapview/deck/navigation/erdblick-navigation-anchor.util';
 import {DeckContactShading} from '../../../app/mapview/deck/deck-contact-shading.visualization';
 import {DeckLayerRegistry} from '../../../app/mapview/deck/deck-layer-registry.util';
 import {
@@ -14,6 +15,7 @@ import {
 import {DECK_MAP_DEFAULT_ALTITUDE, ErdblickMapView} from '../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter';
 import {ScreenSpaceSizeExtension} from '../../../app/mapview/deck/screen-space-size.extension';
 import {
+    GPU_PICK_RECORD_BYTES,
     GPU_RENDER_PACKET_ABI_VERSION,
     GPU_RENDER_PACKET_HEADER_BYTES,
     GpuMaterialFlag,
@@ -32,13 +34,9 @@ interface TestPath {
     layout: 'simple' | 'compact' | 'full';
 }
 
-/** Upload real packet records through GpuScene, without replacing its layer or shader plumbing. */
-function installPath(scene: GpuScene, path: TestPath, index: number, billboard: boolean, semanticRole = 0): void {
-    const simple = path.layout === 'simple';
-    const compact = path.layout === 'compact';
-    const stride = simple ? 52 : compact ? 76 : 148;
-    const flags = GpuMaterialFlag.DepthTest | semanticRole | (billboard ? GpuMaterialFlag.Billboard : 0) |
-        (simple ? GpuMaterialFlag.SimplePath : compact ? GpuMaterialFlag.CompactPath : 0);
+/** Allocate a fixture packet with one material stream and an optional shared pick ID. */
+function primitivePacket(scene: GpuScene, index: number, kind: GpuPrimitiveKind, flags: number,
+                         stride: number, count: number, selectable = false) {
     const reservation = scene.prepareRender('comparison', ORIGIN, [{
         identity: `path-${index}`, mapTileKey: 'Features:Comparison:Paths:1', styleOrder: 0, lod: 7
     }]);
@@ -46,9 +44,9 @@ function installPath(scene: GpuScene, path: TestPath, index: number, billboard: 
     const stream = GPU_RENDER_PACKET_HEADER_BYTES;
     const descriptor = stream + 48;
     const span = descriptor + 56;
-    const zIndex = span + 16;
+    const pick = span + 16;
+    const zIndex = pick + (selectable ? Math.ceil(GPU_PICK_RECORD_BYTES / 8) * 8 : 0);
     const records = zIndex + 16;
-    const count = path.points.length - 1;
     const bytes = new Uint8Array(records + count * stride);
     const view = new DataView(bytes.buffer);
     const u32 = (offset: number, value: number) => view.setUint32(offset, value, true);
@@ -66,13 +64,13 @@ function installPath(scene: GpuScene, path: TestPath, index: number, billboard: 
     ORIGIN.forEach((value, axis) => view.setFloat64(48 + axis * 8, value, true));
     for (const [header, offset, length] of [
         [72, stream, 1], [80, descriptor, 1], [88, span, 1],
-        [96, zIndex, 0], [104, zIndex, 0], [112, zIndex, 0],
+        [96, pick, Number(selectable)], [104, zIndex, 0], [112, zIndex, 0],
         [120, zIndex, 0], [128, zIndex, 0], [144, zIndex, 0], [152, zIndex, 1]
     ]) {
         u32(header, offset);
         u32(header + 4, length);
     }
-    view.setUint16(stream, GpuPrimitiveKind.PathSegment, true);
+    view.setUint16(stream, kind, true);
     view.setUint16(stream + 2, flags, true);
     view.setBigUint64(stream + 4, BigInt(flags + 1), true);
     u32(stream + 12, stride);
@@ -86,8 +84,27 @@ function installPath(scene: GpuScene, path: TestPath, index: number, billboard: 
     u32(descriptor + 24, 1);
     u32(descriptor + 48, 1);
     u32(span + 8, count);
-    view.setFloat64(zIndex, semanticRole ? 1 : Number.NaN, true);
-    u32(zIndex + 12, semanticRole ? 7 : 0);
+    const semantic = flags & (GpuMaterialFlag.SemanticSupport | GpuMaterialFlag.SemanticOverlay);
+    view.setFloat64(zIndex, semantic || selectable ? 1 : Number.NaN, true);
+    u32(zIndex + 12, semantic ? 7 : 0);
+    if (selectable) {
+        u32(descriptor + 32, 1);
+        u32(descriptor + 52, 1);
+        view.setUint8(pick + 24, 1); // The selectable fixture is a surface.
+    }
+    return {reservation, contribution, records, bytes, u32, f32};
+}
+
+/** Upload real packet records through GpuScene, without replacing its layer or shader plumbing. */
+function installPath(scene: GpuScene, path: TestPath, index: number, billboard: boolean, semanticRole = 0): void {
+    const simple = path.layout === 'simple';
+    const compact = path.layout === 'compact';
+    const stride = simple ? 52 : compact ? 76 : 148;
+    const flags = GpuMaterialFlag.DepthTest | semanticRole | (billboard ? GpuMaterialFlag.Billboard : 0) |
+        (simple ? GpuMaterialFlag.SimplePath : compact ? GpuMaterialFlag.CompactPath : 0);
+    const count = path.points.length - 1;
+    const {reservation, contribution, records, bytes, u32, f32} = primitivePacket(
+        scene, index, GpuPrimitiveKind.PathSegment, flags, stride, count);
     for (let segment = 0; segment < count; ++segment) {
         const start = records + segment * stride;
         const points = simple ? path.points : [
@@ -106,6 +123,64 @@ function installPath(scene: GpuScene, path: TestPath, index: number, billboard: 
     }
     scene.applyPacket(bytes, reservation);
     scene.finishRender(reservation);
+}
+
+/**
+ * Sample two elevations on a single triangle with one identity. Its north/south
+ * grade gives an independent plane equation for the physical height at any hit.
+ */
+export async function pickInclinedSurface() {
+    const canvas = document.createElement('canvas');
+    canvas.width = WIDTH;
+    canvas.height = HEIGHT;
+    document.body.append(canvas);
+    let scene: GpuScene | undefined;
+    let deck: Deck<ErdblickMapView> | undefined;
+    let device: Device;
+    const scale = unitsPerMeter(ORIGIN[1]);
+    const [originX, originY] = lngLatToWorld(ORIGIN);
+    try {
+        await new Promise<void>((resolve, reject) => {
+            deck = new Deck({
+                canvas, width: WIDTH, height: HEIGHT, useDevicePixels: false,
+                initialViewState: {longitude: ORIGIN[0], latitude: ORIGIN[1], zoom: 15.5, pitch: 62},
+                views: new ErdblickMapView(), controller: false, onError: reject,
+                onDeviceInitialized: initialized => { device = initialized; },
+                onLoad: () => {
+                    scene = new GpuScene(device, () => {}, reject);
+                    const {reservation, contribution, bytes, records, f32, u32} = primitivePacket(
+                        scene, 0, GpuPrimitiveKind.SurfaceTriangle, GpuMaterialFlag.DepthTest, 60, 1, true);
+                    [-90, -130, 8, 90, -130, 8, 0, 130, 80].forEach((v, i) => f32(records + 4 * i, v));
+                    bytes.fill(255, records + 40, records + 44);
+                    u32(records + 44, reservation.origin.slot);
+                    u32(records + 48, contribution.slot);
+                    u32(records + 56, 1 | (contribution.activationToken << 8));
+                    scene.applyPacket(bytes, reservation);
+                    scene.finishRender(reservation);
+                    scene.publishPresentation();
+                    deck!.setProps({layers: [...createErdblickVectorLayers('incline', scene, false)]});
+                },
+                onAfterRender: () => { if (scene) resolve(); }
+            });
+        });
+        const viewport = deck!.getViewports()[0];
+        const grade = 72 / 260;
+        return [-80, 45].map(north => {
+            const position = worldToLngLat([originX, originY + north * scale]);
+            const [x, y] = viewport.project([...position, 8 + (north + 130) * grade]);
+            const hit = deck!.pickObject({x: Math.floor(x), y: Math.floor(y), radius: 0, unproject3D: true});
+            const target = hit && navigationTargetFromPickingInfo(hit, 0, true);
+            if (!hit || !target) {
+                throw new Error(`Missing surface depth at (${x}, ${y}), pick ${hit?.index}, coordinate ${hit?.coordinate}`);
+            }
+            const localNorth = (lngLatToWorld(target.position)[1] - originY) / scale;
+            return {id: hit.index, height: target.position[2], expected: 8 + (localNorth + 130) * grade};
+        });
+    } finally {
+        deck?.finalize();
+        scene?.destroy();
+        canvas.remove();
+    }
 }
 
 /** Render full production layers side by side and leave the result available for screenshots. */
@@ -301,7 +376,7 @@ export async function measureScreenSizes() {
                     new ErdblickVectorLayer({id: 'paths', scene, flattenZ: false,
                         coordinateSystem: COORDINATE_SYSTEM.LNGLAT}),
                     new IconLayer({id: 'icon', data: [position(-500, -300)],
-                        iconAtlas: atlas, iconMapping: {square: {x: 0, y: 0, width: 32, height: 32, mask: false}},
+                        iconAtlas: atlas.toDataURL(), iconMapping: {square: {x: 0, y: 0, width: 32, height: 32, mask: false}},
                         getIcon: () => 'square', getPosition: item => item, getSize: 32,
                         sizeUnits: 'pixels', billboard: true, extensions: [new ScreenSpaceSizeExtension()]}),
                     new TextLayer({id: 'label', data: [position(500, -300)],

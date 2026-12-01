@@ -480,67 +480,50 @@ describe("Deck rendered-feature picking", () => {
         expect(view.inspectionSelection.setHoveredFeatures).not.toHaveBeenCalled();
     });
 
-    it("retains representative altitude as a fallback when a depth coordinate is unavailable", async () => {
+    it("reads mesh depth once the hover settles and keeps moving highlights inexpensive", async () => {
         const view = create3DView() as any;
-        const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
-        });
-        const expected = viewport.unproject([12, 24], { targetZ: 120 });
-        const baseLayer = {
+        const layer = {
             id: "gpu-vector",
             props: {
                 drillPickEligible: true,
                 navigationAnchorEligible: true,
-                featureAddresses: [7],
                 subsetPickResolver: subsetPickResolver("map/tile"),
-                navigationAltitudeResolver: () => 120
+                featureAddresses: [7]
             }
         };
-        const pickObjectAsync = vi.fn().mockResolvedValue({
-            layer: baseLayer,
-            index: 0,
-            object: { globalPickIndex: 0 },
-            viewport,
-            x: 12,
-            y: 24
-        });
-        view.picking.deckCanvasPointerInside = true;
-        view.picking.latestHoverPosition = { x: 12, y: 24 };
-        view.inspectionState = { state: { drillPickRadius: 6 } };
-        view.inspectionSelection = { setHoveredFeatures: vi.fn() };
-        view.picking.groundNavigationTarget = vi.fn(() => ({ position: [11, 48, 0] }));
+        const position = {x: 12, y: 24};
+        const identity = {layer, index: 0, coordinate: [11, 48], ...position};
+        const surface = [11.001, 48.001, 29.13];
+        const pickObjectAsync = vi.fn()
+            .mockResolvedValueOnce(identity)
+            .mockResolvedValueOnce({...identity, coordinate: surface});
+        view.inspectionState = {state: {drillPickRadius: 6}};
+        view.inspectionSelection = {setHoveredFeatures: vi.fn()};
         view.setHoverNavigationPivot = vi.fn();
+        view.picking.deckCanvasPointerInside = true;
+        view.picking.latestHoverPosition = position;
         view.deck = {
-            props: { layers: [baseLayer] },
-            pickObjectAsync,
-            setProps: vi.fn()
+            props: {layers: [layer]}, setProps: vi.fn(),
+            getCanvas: () => ({clientWidth: 100, clientHeight: 100}),
+            pickObjectAsync, pickObjectsAsync: vi.fn(async () => [identity])
         };
 
-        await view.picking.processHoverAnchorPick({ x: 12, y: 24 });
-
-        expect(view.inspectionSelection.setHoveredFeatures)
-            .toHaveBeenCalledWith([{
-                mapTileKey: "map/tile",
-                featureId: "feature-7"
-            }]);
-        expect(pickObjectAsync).toHaveBeenCalledTimes(1);
-        expect(pickObjectAsync).toHaveBeenCalledWith({
-            x: 12,
-            y: 24,
-            radius: 6,
-            layerIds: ["gpu-vector"],
-            unproject3D: false
+        await view.picking.processHoverAnchorPick(position);
+        expect(pickObjectAsync).toHaveBeenNthCalledWith(1, {
+            ...position, radius: 6, layerIds: ["gpu-vector"], unproject3D: false
         });
-        const target = view.setHoverNavigationPivot.mock.calls[0][0];
-        expect(target.position[0]).toBeCloseTo(expected[0], 7);
-        expect(target.position[1]).toBeCloseTo(expected[1], 7);
-        expect(target.position[2]).toBeCloseTo(expected[2], 7);
+        expect(view.setHoverNavigationPivot).toHaveBeenLastCalledWith(null);
+        expect(view.inspectionSelection.setHoveredFeatures).toHaveBeenCalledWith([
+            {mapTileKey: "map/tile", featureId: "feature-7"}
+        ]);
+
+        await view.picking.processHoverDetailPick(position);
+        expect(pickObjectAsync).toHaveBeenNthCalledWith(2, {
+            ...position, radius: 6, layerIds: ["gpu-vector"], unproject3D: true
+        });
+        expect(view.setHoverNavigationPivot).toHaveBeenLastCalledWith({
+            position: surface, origin: "feature"
+        });
     });
 
     it("samples one exact top surface from the controller's view-local acquisition", () => {
@@ -602,100 +585,27 @@ describe("Deck rendered-feature picking", () => {
         expect(view.picking.groundNavigationTarget).not.toHaveBeenCalled();
     });
 
-    it("uses the provider pixel with physical vector altitude", () => {
+    it("uses the local surface height at each press on the same sloped mesh", () => {
         const view = create3DView() as any;
         const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
+            width: 1000, height: 700, longitude: 11, latitude: 48, zoom: 17, pitch: 65
         });
-        const baseLayer = {
-            id: "gpu-vector",
-            props: {
-                navigationAnchorEligible: true,
-                navigationAltitudeResolver: () => 500
-            }
-        };
-        const pickObject = vi.fn(() => ({
-            layer: baseLayer,
-            index: 0,
-            object: { globalPickIndex: 0 },
-            coordinate: [11.25, 48.5, 123],
-            viewport
+        const layer = {id: "gpu-vector", props: {navigationAnchorEligible: true}};
+        const pickObject = vi.fn(({x, y}: {x: number; y: number}) => ({
+            layer, index: 47, object: {globalPickIndex: 47},
+            coordinate: viewport.unproject([x, y], {targetZ: x === 480 ? 8.64 : 29.13})
         }));
-        view.inspectionState = { state: { drillPickRadius: 6 } };
-        view.deck = {
-            props: { layers: [baseLayer] },
-            pickObject
-        };
-        view.picking.groundNavigationTarget = vi.fn();
-
-        const target = view.resolveControllerNavigationTarget({
-            viewId: "deck-0",
-            operation: "rotate",
-            source: "pointer",
-            screenPosition: [12, 24],
-            viewport
-        });
-
-        const expected = viewport.unproject([12, 24], { targetZ: 500 });
-        expect(target.position[0]).toBeCloseTo(expected[0], 10);
-        expect(target.position[1]).toBeCloseTo(expected[1], 10);
-        expect(target.position[2]).toBeCloseTo(500, 7);
-    });
-
-    it("keeps a representative feature pivot without another depth readback", async () => {
-        const view = create3DView() as any;
-        const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
-        });
-        const baseLayer = {
-            id: "gpu-vector",
-            props: {
-                drillPickEligible: true,
-                navigationAnchorEligible: true,
-                featureAddresses: [7],
-                subsetPickResolver: subsetPickResolver("map/tile"),
-                navigationAltitudeResolver: () => 120
-            }
-        };
-        const representativePick = {
-            layer: baseLayer,
-            index: 0,
-            object: { globalPickIndex: 0 },
-            viewport,
-            x: 12,
-            y: 24
-        };
-        view.picking.deckCanvasPointerInside = true;
-        view.picking.latestHoverPosition = { x: 12, y: 24 };
-        view.inspectionState = { state: { drillPickRadius: 6 } };
-        view.inspectionSelection = { setHoveredFeatures: vi.fn() };
-        view.setHoverNavigationPivot = vi.fn();
-        view.deck = {
-            props: { layers: [baseLayer] },
-            getCanvas: () => ({ clientWidth: 100, clientHeight: 100 }),
-            pickObjectsAsync: vi.fn(async () => [representativePick]),
-            pickObjectAsync: vi.fn(),
-            setProps: vi.fn()
-        };
-
-        await view.picking.processHoverDetailPick({ x: 12, y: 24 });
-
-        expect(view.deck.pickObjectAsync).not.toHaveBeenCalled();
-        expect(view.setHoverNavigationPivot).toHaveBeenCalledTimes(1);
-        expect(view.setHoverNavigationPivot.mock.calls[0][0].position[2])
-            .toBeCloseTo(120, 7);
+        view.deck = {props: {layers: [layer]}, pickObject};
+        view.inspectionState = {state: {drillPickRadius: 6}};
+        for (const [x, height] of [[480, 8.64], [520, 29.13]]) {
+            const target = view.resolveControllerNavigationTarget({
+                viewId: "deck-0", operation: "rotate", source: "pointer",
+                screenPosition: [x, 350], viewport
+            });
+            expect(target.origin).toBe("feature");
+            expect(target.position[2]).toBeCloseTo(height, 7);
+            expect(viewport.project(target.position)[0]).toBeCloseTo(x, 3);
+        }
     });
 
     it("does not move the navigation pivot or start a hover pick while dragging", () => {
@@ -1042,47 +952,33 @@ describe("Deck rendered-feature picking", () => {
         expect(target?.origin).toBe("feature");
     });
 
-    it("reconstructs a GPU vector anchor at its physical altitude instead of biased render depth", () => {
+    it("uses the sampled device pixel when the pick radius reaches a nearby edge", () => {
         const view = create3DView();
         const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 65,
-            bearing: 30
+            x: 40, y: 60, width: 1000, height: 700, longitude: 11, latitude: 48,
+            zoom: 17, pitch: 65, bearing: 30
         });
-        const cursor: [number, number] = [620, 390];
-        const expected = viewport.unproject(cursor, { targetZ: 120 });
-        const biasedCoordinate = viewport.unproject([cursor[0], cursor[1], 0.1]);
+        const cursor = [620, 390];
+        const expected = viewport.unproject([623.25, 391.75], {targetZ: 120});
+        // Deck returns the requested CSS ray with depth sampled on the nearby
+        // physical pixel. The framebuffer uses a bottom-left origin and 2x DPR.
+        const coordinate = viewport.unproject([...cursor, viewport.project(expected)[2]]);
         const layer = {
-            id: "gpu-vector",
-            props: {
-                navigationAnchorEligible: true,
-                navigationAltitudeResolver: vi.fn(() => 120),
-                subsetPickResolver: subsetPickResolver("map/tile")
-            }
+            id: "gpu-vector", props: {navigationAnchorEligible: true},
+            context: {device: {canvasContext: {getDrawingBufferSize: () => [2400, 1800]}}}
         };
-        (view as unknown as { deck: unknown }).deck = {
+        (view as unknown as {deck: unknown}).deck = {
             pickMultipleObjects: vi.fn(() => [{
-                layer,
-                index: 47,
-                object: { globalPickIndex: 47 },
-                coordinate: biasedCoordinate,
-                viewport,
-                x: cursor[0],
-                y: cursor[1]
+                layer, index: 47, viewport, coordinate, pixelRatio: 2,
+                devicePixel: [1326, 896]
             }])
         };
 
-        const target = view.pickNavigationTarget({ x: cursor[0], y: cursor[1] });
-
-        expect(layer.props.navigationAltitudeResolver).toHaveBeenCalledWith(47);
-        expect(target?.position[0]).toBeCloseTo(expected[0], 8);
-        expect(target?.position[1]).toBeCloseTo(expected[1], 8);
-        expect(target?.position[2]).toBeCloseTo(120, 8);
-        expect(target?.position[2]).not.toBeCloseTo(Number(biasedCoordinate[2]), 3);
+        const target = view.pickNavigationTarget({x: viewport.x + cursor[0], y: viewport.y + cursor[1]});
+        const hit = viewport.project(target!.position);
+        expect(hit[0]).toBeCloseTo(623.25, 2);
+        expect(hit[1]).toBeCloseTo(391.75, 2);
+        expect(target!.position[2]).toBeCloseTo(120, 1);
     });
 
     it("accepts an eligible physical surface without a logical feature identity", () => {

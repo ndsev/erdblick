@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import {
+    GPU_PICK_RECORD_BYTES,
     GPU_RENDER_PACKET_ABI_VERSION,
     GPU_RENDER_PACKET_HEADER_BYTES,
     GPU_RENDER_PACKET_MAX_BYTES,
@@ -72,8 +73,7 @@ function ownedPacket(): Uint8Array {
     view.setUint32(272, 2, true);
     view.setUint32(280, 0, true);
     view.setUint32(284, 0, true);
-    view.setUint32(304, 0xffffffff, true);
-    view.setUint32(308, 0, true);
+    view.setUint32(300, 0xffffffff, true);
     return bytes;
 }
 
@@ -84,10 +84,10 @@ describe("GpuRenderPacketView", () => {
         // must stay separate. Local pick indices continue across fragments.
         const rows = [[0, 8, 0], [1, 4, 2], [1, 4, 1], [1, 4, 2], [1, 8, 0], [2, 4, 2]];
         if (!ordered) rows.push(rows.shift()!);
-        const bytes = new Uint8Array(rows.length * 32);
+        const bytes = new Uint8Array(rows.length * GPU_PICK_RECORD_BYTES);
         const view = new DataView(bytes.buffer);
         rows.forEach(([channel, entry, role], index) => {
-            const offset = index * 32;
+            const offset = index * GPU_PICK_RECORD_BYTES;
             view.setUint32(offset + 4, 100 + index, true);
             view.setUint32(offset + 8, channel, true);
             view.setUint32(offset + 12, entry, true);

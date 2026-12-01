@@ -543,7 +543,6 @@ void TileSubsetLayerRenderer::resetForNextTile()
     vertexCount_ = 0U;
     bridgePickResults_.clear();
     pickRefs_.clear();
-    pickNavigationAltitudes_.clear();
     pickIndices_.clear();
     runtimeIssues_.clear();
     runtimeIssueIndices_.clear();
@@ -937,7 +936,6 @@ void TileSubsetLayerRenderer::run()
             .channelOrdinal = pick.channelOrdinal,
             .entryOrdinal = pick.entryOrdinal,
             .endpointRole = pick.endpointRole,
-            .navigationAltitude = pickNavigationAltitudes_[index],
         });
     }
     for (auto const& issue : runtimeIssues_) {
@@ -1535,7 +1533,6 @@ void TileSubsetLayerRenderer::renderShapePoint(
         auto const position = projectWgsPoint(transformPoint(entry->position(), rule, rule.offset()));
         auto const zIndex = resolvedZIndex(rule, pointEval);
         if (tangent) {
-            recordPickNavigationAltitude(pick, std::span{&position, size_t{1}});
             gpuPacketBuilder_.appendPoint({
                 .position = position, .radius = rule.pointTangent().length,
                 .style = gpuRecordStyle(rule, pointEval, *color, zIndex, pick),
@@ -3173,8 +3170,6 @@ uint32_t TileSubsetLayerRenderer::pickIndex(
     auto const index = static_cast<uint32_t>(pickRefs_.size());
     bridgePickResults_.emplace(index, resultFactory());
     pickRefs_.push_back(key);
-    pickNavigationAltitudes_.push_back(
-        std::numeric_limits<float>::quiet_NaN());
     pickIndices_.emplace(key, index);
     return index;
 }
@@ -3185,25 +3180,7 @@ uint32_t TileSubsetLayerRenderer::entryPickIndex(
 {
     auto const index = static_cast<uint32_t>(pickRefs_.size());
     pickRefs_.push_back({channelOrdinal, entryOrdinal, 0U});
-    pickNavigationAltitudes_.push_back(
-        std::numeric_limits<float>::quiet_NaN());
     return index;
-}
-
-void TileSubsetLayerRenderer::recordPickNavigationAltitude(
-    uint32_t pick,
-    std::span<mapget::Point const> points)
-{
-    if (pick == kUnselectable || pick >= pickNavigationAltitudes_.size() ||
-        points.empty() || std::isfinite(pickNavigationAltitudes_[pick]))
-    {
-        return;
-    }
-    auto const altitude = coordinateOriginWgs_.z +
-        points[points.size() / 2U].z;
-    if (std::isfinite(altitude)) {
-        pickNavigationAltitudes_[pick] = static_cast<float>(altitude);
-    }
 }
 
 TileSubsetLayerRenderer::PickResult
@@ -3360,7 +3337,6 @@ void TileSubsetLayerRenderer::appendPoint(
     double zIndex,
     uint32_t pick)
 {
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     auto const radius = std::max(
         0.0f,
         rule.width(evalFun) * 0.5f);
@@ -3384,7 +3360,6 @@ void TileSubsetLayerRenderer::appendPointRing(
     double zIndex,
     uint32_t pick)
 {
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     gpuPacketBuilder_.appendPoint(
         GpuPointRecordData{
             .position = point,
@@ -3421,7 +3396,6 @@ void TileSubsetLayerRenderer::appendIcon(
     if (scale <= 0.0F) {
         return;
     }
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     gpuPacketBuilder_.appendIcon(
         GpuIconRecordData{
             .position = point,
@@ -3453,7 +3427,6 @@ void TileSubsetLayerRenderer::appendSurface(
     if (points.size() < 3) {
         return;
     }
-    recordPickNavigationAltitude(pick, points);
     gpuPacketBuilder_.appendSurface(
         points,
         ringStarts,
@@ -3476,9 +3449,6 @@ void TileSubsetLayerRenderer::appendMesh(
     if (points.size() < 3U) {
         return;
     }
-    recordPickNavigationAltitude(
-        pick,
-        std::span<mapget::Point const>{points}.first(3U));
     gpuPacketBuilder_.appendTriangleMesh(
         points,
         gpuRecordStyle(rule, evalFun, color, zIndex, pick),
@@ -3526,7 +3496,6 @@ GpuPathRecordHandle TileSubsetLayerRenderer::appendPath(
     {
         renderedPoints = simplifyPath(points);
     }
-    recordPickNavigationAltitude(pick, renderedPoints);
     auto const gpuHandle = gpuPacketBuilder_.appendPath(
         GpuPathRecordData{
             .points = renderedPoints,
@@ -3778,7 +3747,7 @@ void TileSubsetLayerRenderer::appendGltf(
         projectWgsPoint({origin.x, origin.y + size.y, origin.z + size.z}),
         projectWgsPoint({origin.x + size.x, origin.y + size.y, origin.z + size.z}),
     }};
-    recordPickNavigationAltitude(pick, projected);
+    gpuPacketBuilder_.markNonVectorPick(pick);
     static constexpr std::array<std::array<size_t, 3>, 12> triangles{{
         {0, 1, 3}, {0, 3, 2},
         {4, 6, 7}, {4, 7, 5},
@@ -3821,7 +3790,6 @@ void TileSubsetLayerRenderer::appendLabel(
             return;
         }
     }
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     auto const absolutePosition = unprojectLocalPoint(point);
     auto labelFlags = static_cast<uint32_t>(GpuLabelFlag::None);
     if (rule.billboard().value_or(true)) {

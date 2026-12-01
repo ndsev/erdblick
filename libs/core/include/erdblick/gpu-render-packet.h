@@ -12,7 +12,7 @@ namespace erdblick
 {
 
 /** Binary ABI version understood by the persistent GPU renderer. */
-inline constexpr uint16_t kGpuRenderPacketAbiVersion = 19U;
+inline constexpr uint16_t kGpuRenderPacketAbiVersion = 20U;
 
 /** Little-endian integer whose bytes spell `ERGP`. */
 inline constexpr uint32_t kGpuRenderPacketMagic = 0x50475245U;
@@ -169,13 +169,15 @@ struct GpuPickRecord {
     uint32_t channelOrdinal = 0U;
     uint32_t entryOrdinal = 0U;
     uint32_t endpointRole = 0U;
-    float navigationAltitude = std::numeric_limits<float>::quiet_NaN();
 
     /** Contribution-local slot of the highest emitted z-index, or uint32 max. */
     uint32_t presentationZIndexSlot = std::numeric_limits<uint32_t>::max();
 
     /** One-based surface-before-vector pass used only when z-index values tie. */
-    uint32_t presentationPrimitiveOrder = 0U;
+    uint8_t presentationPrimitiveOrder = 0U;
+
+    /** A label or glTF proxy can be interactive even without a vector primitive. */
+    bool hasNonVectorPresentation = false;
 };
 
 /** Logical text datum retained by the shared Deck TextLayer host. */

@@ -95,6 +95,7 @@ export class DeckPicking {
     /** Invalidates samples before the gesture recognizer starts a camera interaction. */
     pointerDown(): void {
         this.hoverPickGeneration += 1;
+        this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
         this.pendingHoverDetailPosition = null;
         this.cancelHoverPickScheduling();
@@ -184,6 +185,9 @@ export class DeckPicking {
     private hoverPickInFlight = false;
 
     private hoverPickGeneration = 0;
+
+    /** A moving pointer identified a surface whose height requires a depth readback. */
+    private hoverNeedsSurfaceDepth = false;
 
     private topHoverFeatureIds: TileFeatureId[] = [];
 
@@ -515,6 +519,7 @@ export class DeckPicking {
     /** Clears hover work and highlights that belong to the previously installed deck view. */
     clearHoverPickingState(updateInspection = true): void {
         this.hoverPickGeneration += 1;
+        this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
         this.pendingHoverDetailPosition = null;
         this.latestHoverPosition = null;
@@ -624,15 +629,13 @@ export class DeckPicking {
             if (!this.allowPitchAndBearing) {
                 return;
             }
-            this.publishNavigationTarget(
-                (topPick
-                    ? navigationTargetFromPickingInfo({
-                        ...topPick,
-                        x: position.x,
-                        y: position.y
-                    }, radius)
-                    : null) ?? this.groundNavigationTarget(position)
-            );
+            const target = topPick
+                ? navigationTargetFromPickingInfo(topPick, radius)
+                : this.groundNavigationTarget(position);
+            // Point and path snap coordinates are available immediately. A mesh
+            // needs a depth sample, which the idle pass takes once motion stops.
+            this.hoverNeedsSurfaceDepth = Boolean(topPick && !target);
+            this.publishNavigationTarget(target);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover anchor picking failed.", error);
@@ -714,16 +717,21 @@ export class DeckPicking {
                 ? this.topHoverFeatureIds
                 : [];
             this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
-            if (this.allowPitchAndBearing && featureIds.length) {
-                for (const item of picked) {
-                    const target = navigationTargetFromPickingInfo(
-                        { ...item, x: position.x, y: position.y },
-                        radius
-                    );
-                    if (target) {
-                        this.publishNavigationTarget(target);
-                        break;
-                    }
+            if (this.allowPitchAndBearing && this.hoverNeedsSurfaceDepth) {
+                // A rectangular identity query has no per-pixel depth. Read the
+                // same top surface a gesture would acquire, at the cursor.
+                const surface = await deck.pickObjectAsync({
+                    x: position.x,
+                    y: position.y,
+                    radius,
+                    layerIds: this.navigationPickLayerIds(),
+                    unproject3D: true
+                });
+                if (deck === this.deck && generation === this.hoverPickGeneration &&
+                    this.deckCanvasPointerInside && !this.isCameraInteracting &&
+                    this.isHoverSampleLocal(position, radius)) {
+                    const target = surface && navigationTargetFromPickingInfo(surface, radius, true);
+                    this.publishNavigationTarget(target ?? this.groundNavigationTarget(position));
                 }
             }
         } catch (error) {

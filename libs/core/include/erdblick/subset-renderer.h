@@ -429,11 +429,6 @@ private:
         uint32_t channelOrdinal,
         uint32_t entryOrdinal);
 
-    /** Retain one representative physical height independently of render-depth bias. */
-    void recordPickNavigationAltitude(
-        uint32_t pickIndex,
-        std::span<mapget::Point const> points);
-
     /** Build a semantic attribute/validity pick payload. */
     [[nodiscard]] static PickResult pickResult(
         mapget::model_ptr<mapget::AttributeValidityEntry> const& entry,
@@ -621,7 +616,6 @@ private:
     FeatureStyleRule const& drawingRule(FeatureStyleRule const&, BoundEvalFun const&);
     std::unordered_map<uint32_t, PickResult> bridgePickResults_;
     std::vector<PickRef> pickRefs_;
-    std::vector<float> pickNavigationAltitudes_;
     std::unordered_map<PickRef, uint32_t, PickRefHash> pickIndices_;
     std::vector<RuntimeIssue> runtimeIssues_;
     std::unordered_map<std::string, size_t> runtimeIssueIndices_;

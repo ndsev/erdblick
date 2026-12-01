@@ -19,6 +19,17 @@ test.beforeAll(async () => {
     bundle = result.outputFiles[0].text;
 });
 
+test('a single sloped surface supplies the local rotation height at each pixel', async ({page}) => {
+    await page.setContent('<html><body></body></html>');
+    await page.addScriptTag({content: bundle});
+    const hits = await page.evaluate(() => window.pathComparison.pickInclinedSurface());
+    expect(hits[0].id).toBe(hits[1].id);
+    expect(hits[1].height - hits[0].height).toBeGreaterThan(30);
+    for (const hit of hits) {
+        expect(Math.abs(hit.height - hit.expected)).toBeLessThan(0.02);
+    }
+});
+
 test('pixel paths, icons and labels keep their sizes throughout zoom and tilt', async ({page}, testInfo) => {
     await page.setContent('<html><body></body></html>');
     await page.addScriptTag({content: bundle});

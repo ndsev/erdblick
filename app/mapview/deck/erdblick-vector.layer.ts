@@ -291,7 +291,6 @@ export type ErdblickVectorLayerProps = LayerProps & {
   sharedDisabledPickIndices?: Set<number>;
   drillPickEligible?: boolean;
   navigationAnchorEligible?: boolean;
-  navigationAltitudeResolver?: (globalPickIndex: number) => number | undefined;
   markerAnchorEligible?: boolean;
   renderMode?: ErdblickVectorRenderMode;
   minimumStyleOrder?: number;
@@ -1287,8 +1286,6 @@ export function createErdblickVectorLayers(
       pickable: true,
       drillPickEligible: true,
       navigationAnchorEligible: true,
-      navigationAltitudeResolver: (globalPickIndex) =>
-        scene.navigationAltitude(globalPickIndex),
       markerAnchorEligible: true,
     });
   return [

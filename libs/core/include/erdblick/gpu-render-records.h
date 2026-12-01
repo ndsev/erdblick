@@ -253,6 +253,9 @@ public:
      */
     void appendPick(GpuPickRecord pick);
 
+    /** Mark a pick drawn by a separate Deck layer, such as a label or glTF proxy. */
+    void markNonVectorPick(uint32_t localPickIndex);
+
     /** Add one logical label owned by its current contribution. */
     void appendLabel(GpuLabelRecord label);
 

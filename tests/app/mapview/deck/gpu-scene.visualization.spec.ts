@@ -13,6 +13,7 @@ import {
 } from "../../../../app/mapview/deck/gpu-scene.visualization";
 import { gpuSceneShaderModule } from "../../../../app/mapview/deck/erdblick-vector.shaders";
 import {
+    GPU_PICK_RECORD_BYTES,
     GPU_RENDER_PACKET_ABI_VERSION,
     GPU_RENDER_PACKET_HEADER_BYTES,
     GpuLabelFlag,
@@ -23,7 +24,6 @@ import {
 const STREAM_BYTES = 48;
 const CONTRIBUTION_BYTES = 56;
 const SPAN_BYTES = 16;
-const PICK_BYTES = 32;
 const LABEL_BYTES = 176;
 const POINT_BYTES = 40;
 
@@ -169,7 +169,6 @@ interface PacketOptions {
   label?: string;
   materialKey?: bigint;
   materialFlags?: number;
-  navigationAltitude?: number;
   /** A second authored style channel labels the same semantic target as the marker. */
   separateLabelPick?: boolean;
   pointByte?: number;
@@ -208,7 +207,7 @@ function pointPacket(
   let cursor = spanOffset + SPAN_BYTES;
   const pickOffset = cursor;
   const pickCount = options.featureId ? (options.separateLabelPick && options.label ? 2 : 1) : 0;
-  cursor += pickCount * PICK_BYTES;
+  cursor = align(cursor + pickCount * GPU_PICK_RECORD_BYTES);
   const memberOffset = cursor;
   const labelOffset = cursor;
   const labelCount = labelBytes.length ? 1 : 0;
@@ -284,23 +283,17 @@ function pointPacket(
   view.setUint32(spanOffset + 8, 1, true);
 
   for (let pick = 0; pick < pickCount; ++pick) {
-    const offset = pickOffset + pick * PICK_BYTES;
+    const offset = pickOffset + pick * GPU_PICK_RECORD_BYTES;
     view.setUint32(offset, 0, true);
     view.setUint32(offset + 4, pick, true);
     view.setUint32(offset + 8, pick, true);
     view.setUint32(offset + 12, 0, true);
     view.setUint32(offset + 16, 0, true);
-    view.setFloat32(
-      offset + 20,
-      options.navigationAltitude ?? 0,
-      true,
-    );
-    view.setUint32(offset + 24, 0, true);
-    view.setUint32(
-      offset + 28,
-      options.presentationPrimitiveOrder ?? 3,
-      true,
-    );
+    const labelPick = Boolean(options.label) && pick === pickCount - 1;
+    const order = pick > 0 ? 0 : (options.presentationPrimitiveOrder ?? 3);
+    view.setUint32(offset + 20, order === 0 ? 0xffffffff : 0, true);
+    view.setUint8(offset + 24, order);
+    view.setUint8(offset + 25, Number(labelPick));
   }
   if (labelCount) {
     view.setUint32(labelOffset, 0, true);
@@ -1925,7 +1918,7 @@ describe("GpuScene contribution lifecycle", () => {
     scene.applyPacket(
       pointPacket(reservation, {
         featureId: target.featureId,
-        navigationAltitude: Number.NaN,
+        presentationPrimitiveOrder: 0,
       }),
       reservation,
     );

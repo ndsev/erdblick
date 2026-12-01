@@ -89,9 +89,9 @@ public:
         uint32_t channelOrdinal = 0U;
         uint32_t entryOrdinal = 0U;
         uint32_t endpointRole = 0U;
-        float navigationAltitude = 0.0F;
         uint32_t presentationZIndexSlot = 0U;
-        uint32_t presentationPrimitiveOrder = 0U;
+        uint8_t presentationPrimitiveOrder = 0U;
+        bool hasNonVectorPresentation = false;
     };
 
     struct Issue {
@@ -224,16 +224,16 @@ public:
         std::vector<Pick> result;
         result.reserve(count);
         for (uint32_t index = 0U; index < count; ++index) {
-            auto const record = table + index * 32U;
+            auto const record = table + index * 28U;
             result.push_back({
                 .contributionIndex = read<uint32_t>(record),
                 .localPickIndex = read<uint32_t>(record + 4U),
                 .channelOrdinal = read<uint32_t>(record + 8U),
                 .entryOrdinal = read<uint32_t>(record + 12U),
                 .endpointRole = read<uint32_t>(record + 16U),
-                .navigationAltitude = read<float>(record + 20U),
-                .presentationZIndexSlot = read<uint32_t>(record + 24U),
-                .presentationPrimitiveOrder = read<uint32_t>(record + 28U),
+                .presentationZIndexSlot = read<uint32_t>(record + 20U),
+                .presentationPrimitiveOrder = read<uint8_t>(record + 24U),
+                .hasNonVectorPresentation = read<uint8_t>(record + 25U) != 0U,
             });
         }
         return result;
@@ -630,6 +630,7 @@ rules:
     auto const picks = packet.picks();
     REQUIRE(picks.size() == 4);
     for (auto const& pick : picks) {
+        CHECK(pick.hasNonVectorPresentation == (pick.localPickIndex >= 2U));
         auto const resolved = layer.resolvePick(pick.channelOrdinal, pick.entryOrdinal, pick.endpointRole);
         REQUIRE(resolved.at("scope") == "shapepoint");
         CHECK(resolved.at("sourceId") == sourceId);
@@ -796,6 +797,8 @@ rules:
     auto const picks = packet.picks();
     REQUIRE(labelPick < picks.size());
     auto const& pick = picks[labelPick];
+    CHECK(pick.presentationPrimitiveOrder == 0U);
+    CHECK(pick.hasNonVectorPresentation);
     auto vertex = subset.resolvePick(pick.channelOrdinal, pick.entryOrdinal, pick.endpointRole);
     CHECK(vertex.at("featureId") == "Road.8");
     CHECK(vertex.at("geometryOrdinal") == 1);
@@ -1153,7 +1156,6 @@ rules:
     REQUIRE(picks[0].channelOrdinal == 0U);
     REQUIRE(picks[0].entryOrdinal == 0U);
     REQUIRE(picks[0].endpointRole == 0U);
-    REQUIRE(picks[0].navigationAltitude == 0.0F);
     REQUIRE(packet.issues().empty());
 
     TileSubsetLayer pickLayer(subset);

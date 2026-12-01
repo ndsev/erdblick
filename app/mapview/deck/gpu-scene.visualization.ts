@@ -222,7 +222,6 @@ interface ScenePickRecord {
 
   /** Exact persisted targets which resolve to this canonical merged scene row. */
   interactionAliases?: Set<string>;
-  navigationAltitude?: number;
 }
 
 interface OwnedPackedPick {
@@ -1157,17 +1156,6 @@ export class GpuScene {
     }
   }
 
-  /** Return the representative physical altitude of one rendered pick. */
-  navigationAltitude(globalPickIndex: number): number | undefined {
-    const cached = this.picks.get(globalPickIndex)?.navigationAltitude;
-    if (cached !== undefined) {
-      return cached;
-    }
-    const altitude =
-      this.ownedPackedPick(globalPickIndex)?.record.navigationAltitude;
-    return Number.isFinite(altitude) ? altitude : undefined;
-  }
-
   /** Return the authored z-index and fixed primitive pass of one rendered pick. */
   pickOrder(
     globalPickIndex: number,
@@ -1264,7 +1252,6 @@ export class GpuScene {
       globalPickIndex,
       installed,
       installed.resolvePick(record),
-      record.navigationAltitude,
     );
   }
 
@@ -1314,7 +1301,6 @@ export class GpuScene {
     globalPickIndex: number,
     installed: InstalledContribution,
     resolved: ReturnType<GpuScenePickResolver>,
-    navigationAltitude: number,
   ): ScenePickRecord | undefined {
     let vertexPosition: HoveredFeature["vertexPosition"];
     if (typeof resolved === "object" && "vertexId" in resolved) {
@@ -1333,7 +1319,6 @@ export class GpuScene {
       mapTileKey: installed.mapTileKey,
       featureIds: [...new Map(identities.map(identity => [featurePickIdentityKey(identity), identity])).values()],
       ...(vertexPosition && {vertexPosition}),
-      ...(Number.isFinite(navigationAltitude) ? { navigationAltitude } : {}),
     };
     this.picks.set(globalPickIndex, selected);
     installed.resolvedPickIndices.push(globalPickIndex);
@@ -1378,13 +1363,13 @@ export class GpuScene {
     record: GpuPickRecordView,
     targetFeatureId: string,
   ): void {
-    // Filtering can admit a row whose style emits no primitive. It gets a
-    // finite navigation altitude only when a primitive is appended.
-    if (!Number.isFinite(record.navigationAltitude)) {
+    // A source row can match the filter and still draw nothing. Only emitted
+    // primitives, labels and glTF proxies can contribute a highlight.
+    if (record.presentationPrimitiveOrder === 0 && !record.hasNonVectorPresentation) {
       return;
     }
     const selected = this.picks.get(globalPickIndex) ??
-      this.cacheScenePick(globalPickIndex, installed, installed.resolvePick(record), record.navigationAltitude);
+      this.cacheScenePick(globalPickIndex, installed, installed.resolvePick(record));
     if (selected && !selected.featureIds.includes(targetFeatureId) && !selected.interactionAliases?.has(targetFeatureId)) {
       (selected.interactionAliases ??= new Set()).add(targetFeatureId);
       this.addPickIndex(selected.mapTileKey, targetFeatureId, globalPickIndex);

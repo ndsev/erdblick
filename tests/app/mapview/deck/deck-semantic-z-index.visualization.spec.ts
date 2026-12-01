@@ -110,9 +110,7 @@ describe("DeckSemanticZIndex", () => {
         };
         const service = new DeckSemanticZIndex(registry as never);
         const sharedDisabledPickIndices = new Set<number>();
-        const scene = {
-            navigationAltitude: vi.fn(() => 123)
-        };
+        const scene = {};
 
         service.bindScene(
             scene as never,
@@ -140,8 +138,6 @@ describe("DeckSemanticZIndex", () => {
             navigationAnchorEligible: true,
             markerAnchorEligible: true
         });
-        expect(pickingLayer.props.navigationAltitudeResolver(7)).toBe(123);
-        expect(scene.navigationAltitude).toHaveBeenCalledWith(7);
 
         const info = pickingLayer.getPickingInfo({
             info: {index: 19},
