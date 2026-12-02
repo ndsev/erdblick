@@ -1971,7 +1971,8 @@ NativeJsValue TileLayerParser::completeSearchQuery(
     if (options.has("scope")) {
         scope = options["scope"].as<std::string>();
     }
-    auto const pointScope = scope == "shapepoint";
+    auto const sampleScope = scope == "shapepoint-attribute";
+    auto const pointScope = scope == "shapepoint" || sampleScope;
     auto const includeFeatureScope = !pointScope && scope != "attribute";
     auto const includeAttributeScope = !pointScope && scope != "feature";
     // A feature's shorthand index already includes all owned attribute fields
@@ -2102,7 +2103,8 @@ NativeJsValue TileLayerParser::completeSearchQuery(
             // the native filter. Whole-query enum rewrites belong to feature search.
             if (pointScope) {
                 for (auto const& featureType : registry->featureTypes()) {
-                    auto root = registry->shapePointQueryType(featureType);
+                    auto root = sampleScope ? registry->shapePointAttributeQueryType(featureType)
+                                            : registry->shapePointQueryType(featureType);
                     if (root)
                         addCandidates(registry, root);
                     if (completionBudgetExhausted()) break;

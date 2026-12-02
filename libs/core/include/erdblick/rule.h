@@ -92,7 +92,8 @@ public:
         Feature,
         Relation,
         Attribute,
-        ShapePoint
+        ShapePoint,
+        ShapePointAttribute
     };
 
     /** Restricts the rule to the regular render pass or one of the highlight passes. */
@@ -186,6 +187,9 @@ public:
         // and optional name participate in selecting the matching branch.
         std::optional<mapget::GeomType> sourceGeometryType;
         std::optional<std::string_view> sourceGeometryName;
+        /** mapget has already matched this rule's point-series binding. A child
+         * can narrow its attribute selectors against the projected occurrence. */
+        FeatureStyleRule const* pointSeriesRule = nullptr;
     };
 
     /**
@@ -218,6 +222,9 @@ public:
 
     /** Return the rule's target scope. */
     [[nodiscard]] Scope scope() const;
+
+    /** Both point scopes draw at original geometry vertices and accept point-filter. */
+    [[nodiscard]] bool isShapePointScope() const { return scope_ == ShapePoint || scope_ == ShapePointAttribute; }
 
     /** Report whether this rule participates in one highlight pass. */
     [[nodiscard]] bool supportsMode(HighlightMode mode) const;
@@ -419,6 +426,9 @@ public:
 
     /** Return the original attribute-name regex transported to mapget. */
     [[nodiscard]] std::optional<std::string> const& attributeTypePattern() const;
+
+    /** Exact point-series output selected when an attribute declaration has several fields. */
+    [[nodiscard]] auto const& attributePointSeriesField() const { return attributePointSeriesField_; }
 
     /** The optional predicate evaluated on an attribute occurrence or original vertex. */
     [[nodiscard]] std::optional<std::string> const& entryFilter() const;
@@ -694,6 +704,7 @@ private:
 
     std::optional<std::regex> attributeType_;
     std::optional<std::string> attributeTypePattern_;
+    std::optional<std::string> attributePointSeriesField_;
     std::optional<std::string> entryFilter_;
     std::optional<std::regex> attributeLayerType_;
     std::optional<std::string> attributeLayerTypePattern_;

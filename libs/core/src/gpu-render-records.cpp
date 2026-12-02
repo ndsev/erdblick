@@ -781,6 +781,8 @@ void GpuRenderPacketBuilder::appendPoint(
         appendScalar(bytes, stroke->thickness);
         appendScalar(bytes, stroke->mode);
         appendScalar(bytes, stroke->unitFlags);
+        appendScalar(bytes, stroke->angleFromSourceRadians);
+        appendScalar(bytes, stroke->offsetAlongLinePixels);
     }
 
 }

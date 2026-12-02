@@ -136,6 +136,7 @@ export interface TileSubsetPickResult {
     vertexPosition?: [number, number, number];
     geometryOrdinal?: number;
     pointIndex?: number;
+    sampleLocator?: ShapePointSampleLocator;
     sourceId?: string;
     featureReference?: NamedFeatureReference;
     attributeIndex?: number;
@@ -200,4 +201,4 @@ export type TileSubsetLayerRenderWorkerOutbound =
     TileSubsetLayerRenderCatalogInstalled |
     TileSubsetLayerRenderResult |
     TileSubsetLayerRenderWorkerReady;
-import type { NamedFeatureReference } from "../../inspection/feature-identity.model";
+import type { NamedFeatureReference, ShapePointSampleLocator } from "../../inspection/feature-identity.model";

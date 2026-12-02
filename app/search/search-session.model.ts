@@ -35,7 +35,7 @@ export interface CompletionOwnerState {
 }
 
 /** Shape points are an explicit style context. Search inference considers features and attributes. */
-export type ExpressionCompletionScope = FeatureSearchScope | "shapepoint";
+export type ExpressionCompletionScope = FeatureSearchScope | "shapepoint" | "shapepoint-attribute";
 
 export interface FeatureSearchCompletionOptions {
     scope?: ExpressionCompletionScope;

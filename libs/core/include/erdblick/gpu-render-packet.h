@@ -12,7 +12,7 @@ namespace erdblick
 {
 
 /** Binary ABI version understood by the persistent GPU renderer. */
-inline constexpr uint16_t kGpuRenderPacketAbiVersion = 20U;
+inline constexpr uint16_t kGpuRenderPacketAbiVersion = 21U;
 
 /** Little-endian integer whose bytes spell `ERGP`. */
 inline constexpr uint32_t kGpuRenderPacketMagic = 0x50475245U;
@@ -65,7 +65,7 @@ inline constexpr uint16_t kGpuScreenLengthAnchorFlags =
 
 /** Fixed record strides, in bytes, for the current GPU packet ABI. */
 inline constexpr uint32_t kGpuPointRecordBytes = 40U;
-inline constexpr uint32_t kGpuTangentRecordBytes = 56U;
+inline constexpr uint32_t kGpuTangentRecordBytes = 64U;
 inline constexpr uint32_t kGpuSimplePathSegmentRecordBytes = 52U;
 inline constexpr uint32_t kGpuCompactPathSegmentRecordBytes = 76U;
 inline constexpr uint32_t kGpuDualSimplePathSegmentRecordBytes = 60U;

@@ -100,7 +100,8 @@ function channelTargets(
             target.inspectionTarget.scope === "feature" ||
             target.inspectionTarget.scope === "relation");
     }
-    if (channel.scope === "shapepoint") return targets.filter(target => target.inspectionTarget.scope === "shapepoint");
+    if (channel.scope === "shapepoint" || channel.scope === "shapepoint-attribute")
+        return targets.filter(target => target.inspectionTarget.scope === "shapepoint");
     return targets.filter(target => target.inspectionTarget.scope !== "shapepoint");
 }
 
@@ -115,7 +116,8 @@ export function hasAuthoredInteractionHighlight(
     feature: InteractionHighlightTarget
 ): boolean {
     const scope = parseFeatureInspectionTarget(feature.featureId).scope;
-    return plan.channels.some(channel => channel.scope === scope);
+    return plan.channels.some(channel => channel.scope === scope ||
+        (scope === "shapepoint" && channel.scope === "shapepoint-attribute"));
 }
 
 /** Restricts one cloned channel to the exact compatible semantic targets. */
@@ -151,10 +153,18 @@ function restrictChannel(
             channel.entryFilter,
             entryRestriction
         );
-    } else if (channel.scope === "shapepoint") {
-        const selected = remoteTargets.flatMap(({inspectionTarget: point}) => point.scope === "shapepoint"
-            ? [`($feature.id == ${JSON.stringify(point.baseFeatureId)} and $geometryOrdinal == ${point.geometryOrdinal} and $pointIndex == ${point.pointIndex})`]
-            : []);
+    } else if (channel.scope === "shapepoint" || channel.scope === "shapepoint-attribute") {
+        const selected = remoteTargets.flatMap(({inspectionTarget: point}) => {
+            if (point.scope !== "shapepoint") return [];
+            const terms = [`$feature.id == ${JSON.stringify(point.baseFeatureId)}`,
+                `$geometryOrdinal == ${point.geometryOrdinal}`, `$pointIndex == ${point.pointIndex}`];
+            const sample = point.sampleLocator;
+            if (channel.scope === "shapepoint-attribute" && sample) {
+                terms.push(`$attributeIndex == ${sample.attributeIndex}`,
+                    `$fieldName == ${JSON.stringify(sample.fieldName)}`, `$candidateIndex == ${sample.candidateIndex}`);
+            }
+            return [`(${terms.join(" and ")})`];
+        });
         channel.entryFilter = restrictExpression(channel.entryFilter, selected.join(" or "));
     } else if (channel.scope === "relation") {
         const exactRelationTargets = remoteTargets.filter(

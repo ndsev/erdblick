@@ -20,7 +20,10 @@ import {
     isFeatureInspectionSubTarget,
     parseFeatureInspectionTarget,
     stripFeatureInspectionTarget,
-    stripFeatureInspectionValidity
+    stripFeatureInspectionValidity,
+    stripShapePointSample,
+    type FeatureInspectionTarget,
+    type ShapePointSampleLocator
 } from "./feature-identity.model";
 import { InspectionPanelModel } from "./inspection.model";
 import { Column, FeatureFilterOptions, InspectionTreeComponent } from "./inspection-tree.component";
@@ -53,6 +56,7 @@ interface InspectionModelData {
     referenceHoverId?: string;
     geometryOrdinal?: number;
     pointIndex?: number;
+    sampleLocator?: ShapePointSampleLocator;
     originalPointCount?: number;
     previewGeometryOrdinal?: number;
     reopenFeature?: boolean;
@@ -397,18 +401,27 @@ export class FeaturePanelComponent implements OnDestroy {
 
     /** Marks and expands the inspection row or subtree addressed by a suffixed selected feature id. */
     private highlightSelectedInspectionTarget(nodes: TreeTableNode[]): void {
-        const selectedTargetIds = (this.selectedFeatures ?? [])
-            .map(feature => feature.featureId)
-            .filter(isFeatureInspectionSubTarget);
-        const exactTargetIds = new Set(selectedTargetIds);
-        const parentTargetIds = new Set(selectedTargetIds
-            .map(stripFeatureInspectionValidity)
-            .filter(isFeatureInspectionSubTarget));
+        // Adjacent source partitions can each own a copy of the same feature.
+        // Its vertex ordinals and attribute occurrences belong to that copy.
+        type TargetTiles = Map<string, Set<string>>;
+        const exactTargetIds: TargetTiles = new Map();
+        const parentTargetIds: TargetTiles = new Map();
+        const addTarget = (targets: TargetTiles, id: string, tile: string) => {
+            if (!isFeatureInspectionSubTarget(id)) return;
+            const tiles = targets.get(id);
+            if (tiles) tiles.add(tile);
+            else targets.set(id, new Set([tile]));
+        };
+        for (const {featureId, mapTileKey} of this.selectedFeatures ?? []) {
+            addTarget(exactTargetIds, featureId, mapTileKey);
+            addTarget(parentTargetIds, stripShapePointSample(stripFeatureInspectionValidity(featureId)), mapTileKey);
+        }
         if (!exactTargetIds.size) {
             return;
         }
 
         let selectedHighlightTarget: string | undefined;
+        let selectedTile: string | undefined;
         let selectedHighlightMode: "soft" | "strong" = "soft";
         const rowTargetsForNode = (node: TreeTableNode): string[] => {
             const data = node.data as Record<string, unknown> | undefined;
@@ -420,14 +433,15 @@ export class FeaturePanelComponent implements OnDestroy {
         };
         const findTarget = (
             node: TreeTableNode,
-            targetIds: ReadonlySet<string>
+            targetIds: TargetTiles
         ): boolean => {
             const rowTargets = rowTargetsForNode(node);
-            const matchedTarget = rowTargets.find(target => targetIds.has(target));
+            const matchedTarget = rowTargets.find(target => targetIds.get(target)?.has(node.data?.mapTileKey));
             const rowMatches = matchedTarget !== undefined;
             if (rowMatches && selectedHighlightTarget === undefined) {
                 selectedHighlightTarget = matchedTarget;
-                selectedHighlightMode = hasFeatureInspectionValidity(matchedTarget)
+                selectedTile = node.data.mapTileKey;
+                selectedHighlightMode = hasFeatureInspectionValidity(matchedTarget) || node.data?.sampleLocator
                     ? "strong"
                     : "soft";
                 // The table can restore a different set of expanded rows. Keep the
@@ -447,7 +461,7 @@ export class FeaturePanelComponent implements OnDestroy {
             return rowMatches || childMatches;
         };
 
-        const findInTree = (targetIds: ReadonlySet<string>) => {
+        const findInTree = (targetIds: TargetTiles) => {
             for (const node of nodes) {
                 findTarget(node, targetIds);
             }
@@ -468,7 +482,7 @@ export class FeaturePanelComponent implements OnDestroy {
                     data?.["strongHoverGroupId"] === selectedHighlightTarget
                     : data?.["hoverId"] === selectedHighlightTarget ||
                     data?.["softHoverGroupId"] === selectedHighlightTarget;
-                if (rowTargetMatches) {
+                if (rowTargetMatches && data?.["mapTileKey"] === selectedTile) {
                     node.data = {
                         ...(node.data ?? {}),
                         selectionHighlight: selectedHighlightMode
@@ -513,6 +527,7 @@ export class FeaturePanelComponent implements OnDestroy {
             mapTileKey: string;
             mapId?: string;
             feature?: FeatureWrapper;
+            vertex?: Extract<FeatureInspectionTarget, {scope: "shapepoint"}>;
             softHoverGroupId?: string;
             strongHoverGroupId?: string;
             vertexPosition?: [number, number, number];
@@ -632,14 +647,24 @@ export class FeaturePanelComponent implements OnDestroy {
                         sourceId: feature.featureTile.sourceId
                     };
                 }
+                let vertex = context.vertex;
                 if (data.geometryOrdinal !== undefined && data.pointIndex !== undefined && feature) {
-                    const target = formatFeatureInspectionTarget({
+                    vertex = {
                         scope: "shapepoint", baseFeatureId: stripFeatureInspectionTarget(feature.featureId),
                         geometryOrdinal: data.geometryOrdinal, pointIndex: data.pointIndex,
                         sourceId: feature.featureTile.sourceId
-                    });
+                    };
+                    const target = formatFeatureInspectionTarget(vertex);
                     node.data["hoverId"] = target;
                     node.data["pointTarget"] = target;
+                    node.data["inspectedFeatureId"] = feature.featureId;
+                    node.data["pointSelected"] = target === feature.featureId;
+                } else if (data.sampleLocator && vertex && feature) {
+                    // The native row and GPU pick carry the same source locator. Sorting
+                    // siblings or displaying equal values cannot redirect the selection.
+                    const target = formatFeatureInspectionTarget({...vertex, sampleLocator: data.sampleLocator});
+                    node.data["sampleLocator"] = data.sampleLocator;
+                    node.data["hoverId"] = target;
                     node.data["inspectedFeatureId"] = feature.featureId;
                     node.data["pointSelected"] = target === feature.featureId;
                 }
@@ -667,7 +692,10 @@ export class FeaturePanelComponent implements OnDestroy {
                 let nextStrongHoverGroupId = context.strongHoverGroupId;
                 const hoverId = node.data["hoverId"];
                 if (typeof hoverId === "string") {
-                    if (hasFeatureInspectionValidity(hoverId)) {
+                    if (data.sampleLocator && vertex) {
+                        nextSoftHoverGroupId = formatFeatureInspectionTarget(vertex);
+                        nextStrongHoverGroupId = hoverId;
+                    } else if (hasFeatureInspectionValidity(hoverId)) {
                         nextSoftHoverGroupId =
                             stripFeatureInspectionValidity(hoverId);
                         nextStrongHoverGroupId = hoverId;
@@ -679,7 +707,7 @@ export class FeaturePanelComponent implements OnDestroy {
                 // Coordinate and measurement children inherit the exact vertex they describe.
                 // A nested attribute or source reference starts its own hover group.
                 const vertexPosition = node.data["pointTarget"] ? data.value
-                    : hoverId ? undefined : context.vertexPosition;
+                    : hoverId && !data.sampleLocator ? undefined : context.vertexPosition;
                 if (vertexPosition) node.data["vertexPosition"] = vertexPosition;
                 if (nextSoftHoverGroupId) {
                     node.data["softHoverGroupId"] = nextSoftHoverGroupId;
@@ -693,6 +721,7 @@ export class FeaturePanelComponent implements OnDestroy {
                     {
                         mapTileKey: node.data["mapTileKey"],
                         feature: context.feature,
+                        vertex,
                         vertexPosition,
                         mapId: typeof node.data["mapId"] === "string" ? node.data["mapId"] : context.mapId,
                         softHoverGroupId: nextSoftHoverGroupId,

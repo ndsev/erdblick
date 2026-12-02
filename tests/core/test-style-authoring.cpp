@@ -160,6 +160,23 @@ TEST_CASE("Shape-point rule branches reject options that require an attribute or
     CHECK_FALSE(accepts("attribute-validity-geom: required"));
 }
 
+TEST_CASE("Only a top-level shape-point attribute rule can bind a point-series field",
+          "[erdblick.style-authoring][shapepoint-attribute]")
+{
+    const auto accepts = [](std::string const& rule) {
+        FeatureLayerStyle style{SharedUint8Array("name: Readings\nversion: 2\nrules:\n  - " + rule + "\n")};
+        return style.isValid();
+    };
+    CHECK(accepts("scope: shapepoint-attribute\n    attribute-type: 'CURV.*'\n"
+                  "    attribute-layer-type: '.*Adas.*'\n    geometry: line"));
+    CHECK(accepts("scope: shapepoint-attribute\n    attribute-point-series-field: curvature\n    geometry: line"));
+    CHECK_FALSE(accepts("scope: shapepoint-attribute\n    attribute-point-series-field: ''"));
+    CHECK_FALSE(accepts("scope: shapepoint\n    attribute-point-series-field: curvature"));
+    CHECK_FALSE(accepts("scope: feature\n    attribute-point-series-field: curvature"));
+    CHECK_FALSE(accepts("scope: shapepoint-attribute\n    first-of:\n"
+                        "      - attribute-point-series-field: curvature"));
+}
+
 TEST_CASE("A style can select original vertices before sending them to the renderer",
           "[erdblick.style-authoring][shapepoint]")
 {

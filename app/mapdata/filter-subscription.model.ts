@@ -19,7 +19,7 @@ export interface FilterChannelDefinition {
     channelId: string;
     /** Exact schema used to prepare this search predicate. */
     schemaId?: string;
-    scope: "feature" | "attribute" | "relation" | "shapepoint" | "auto";
+    scope: "feature" | "attribute" | "relation" | "shapepoint" | "shapepoint-attribute" | "auto";
     rewrite: boolean;
     featureTypes: string[];
     featureFields: string[];
@@ -29,6 +29,7 @@ export interface FilterChannelDefinition {
     pointCloudMaxPoints?: number;
     featureFilter?: string;
     entryFilter?: string;
+    pointSeries?: {attributeType?: string; attributeLayerType?: string; field?: string};
     group?: {
         kind: "point-grid";
         origin: [number, number, number];

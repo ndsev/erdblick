@@ -453,6 +453,47 @@ rules:
     CHECK(static_cast<bool>(simfil::compile(environment, *entryFilter, false)));
 }
 
+TEST_CASE("One point-series channel binds matching attribute layers and projects its current sample",
+          "[erdblick.style-plan][shapepoint-attribute]")
+{
+    auto parsed = style(R"yaml(
+name: Curvature and driving speed
+version: 2
+rules:
+  - scope: shapepoint-attribute
+    type: Road
+    geometry: line
+    attribute-type: CURVATURE
+    attribute-layer-type: 'AdasRoad.*'
+    point-filter: $sample.value > 0
+    point-tangent-mode: arrow
+    all-of:
+      - attribute-layer-type: AdasRoadGeometryLayer
+        point-tangent-length-expression: $sample.value * 100
+  - scope: shapepoint-attribute
+    type: Road
+    geometry: line
+    attribute-type: DRIVING_SPEED
+    attribute-point-series-field: normalSpeed
+)yaml");
+    REQUIRE(parsed.isValid());
+    auto plan = planStyleFilter(parsed, *plannerLayerInfo(), FeatureStyleRule::NoHighlight, 7);
+    REQUIRE(plan.valid);
+    REQUIRE(plan.channels.size() == 2);
+    const auto json = plan.toJsValue().at("channels");
+    CHECK(json[0].at("scope") == "shapepoint-attribute");
+    CHECK(json[0].at("pointSeries") == nlohmann::json{{"attributeType","CURVATURE"},{"attributeLayerType","AdasRoad.*"}});
+    CHECK(json[1].at("pointSeries") == nlohmann::json{{"attributeType","DRIVING_SPEED"},{"field","normalSpeed"}});
+    const auto& channel = plan.channels[0];
+    CHECK_FALSE(channel.geometryName_);
+    CHECK(channel.entryFilter_->find("$sample.value > 0") != std::string::npos);
+    // The top-level binding admits all matching owners in one pass. Only the
+    // narrower child requires a layer name back at the renderer.
+    for (auto field : {"$layer", "$heading", "$sample.value * 100"})
+        CHECK(std::ranges::count(channel.entryFields_, field) == 1);
+    CHECK(std::ranges::count(channel.entryFields_, "$name") == 0);
+}
+
 TEST_CASE(
     "Style filter planning rejects attribute point grouping",
     "[erdblick.style-plan]")

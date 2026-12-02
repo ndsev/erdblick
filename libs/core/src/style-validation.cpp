@@ -30,6 +30,7 @@ enum class RuleValidationContext {
     TopLevel,
     Branch,
     ShapePointBranch,
+    ShapePointAttributeBranch,
     RelationFeatureStyle,
     RelationFeatureBranch
 };
@@ -1561,13 +1562,18 @@ bool validateStyleRuleYamlImpl(
 
     markInvalid(validateGeometry(ruleYaml, rulePath, report, sourceRuleIndex));
     auto const scope = ruleYaml["scope"];
-    const bool pointScope = context == RuleValidationContext::ShapePointBranch ||
-        (context == RuleValidationContext::TopLevel && scope.IsDefined() && scope.IsScalar() &&
-         scope.Scalar() == "shapepoint");
+    const auto topScope = context == RuleValidationContext::TopLevel && scope.IsDefined() && scope.IsScalar()
+        ? scope.Scalar() : std::string{};
+    const bool sampleScope = context == RuleValidationContext::ShapePointAttributeBranch ||
+        topScope == "shapepoint-attribute";
+    const bool pointScope = sampleScope || context == RuleValidationContext::ShapePointBranch ||
+        topScope == "shapepoint";
     if (pointScope) {
         for (auto const& item : ruleYaml) {
             if (!item.first.IsScalar()) continue;
             auto const& property = item.first.Scalar();
+            if (sampleScope && (property == "attribute-type" || property == "attribute-layer-type" ||
+                                property == "attribute-point-series-field")) continue;
             if (property.starts_with("attribute-") || property.starts_with("relation-")) {
                 rejectRemoved(property, property + " belongs to an attribute or relation rule. "
                               "Read the measurements at this vertex through $attributes.");
@@ -1575,7 +1581,15 @@ bool validateStyleRuleYamlImpl(
         }
     }
     else {
-        rejectRemoved("point-filter", "point-filter requires scope: shapepoint.");
+        rejectRemoved("point-filter", "point-filter requires shapepoint or shapepoint-attribute scope.");
+    }
+    if (!pointScope || (sampleScope && context != RuleValidationContext::TopLevel)) {
+        rejectRemoved("attribute-point-series-field",
+                      "Select the point-series field on the top-level shapepoint-attribute rule.");
+    } else if (sampleScope && ruleYaml["attribute-point-series-field"].IsDefined()) {
+        auto const field = ruleYaml["attribute-point-series-field"];
+        if (!field.IsScalar() || field.Scalar().empty())
+            rejectRemoved("attribute-point-series-field", "Supply the exact, nonempty point-series field name.");
     }
     markInvalid(validateLodRange(ruleYaml, rulePath, report, sourceRuleIndex));
     for (auto const& [property, field] : styleAuthoringSchema().at("records").at("rule").items()) {
@@ -1961,7 +1975,7 @@ bool validateStyleRuleYamlImpl(
             rejectRemoved(key, "This property does not support a drawing expression.");
         }
         if (key.starts_with("point-tangent-") && !pointScope) {
-            rejectRemoved(key, "A tangent stroke requires scope: shapepoint.");
+            rejectRemoved(key, "A tangent stroke requires shapepoint or shapepoint-attribute scope.");
         }
     }
     markInvalid(validateExpression(ruleYaml, "filter", true, rulePath, source, report, sourceRuleIndex));
@@ -2056,6 +2070,7 @@ bool validateStyleRuleYamlImpl(
                 context == RuleValidationContext::RelationFeatureStyle ||
                 context == RuleValidationContext::RelationFeatureBranch
                     ? RuleValidationContext::RelationFeatureBranch
+                    : sampleScope ? RuleValidationContext::ShapePointAttributeBranch
                     : pointScope ? RuleValidationContext::ShapePointBranch : RuleValidationContext::Branch;
             markInvalid(validateBranchRules(
                 ruleYaml,

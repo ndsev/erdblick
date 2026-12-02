@@ -3,12 +3,23 @@
  * These value operations keep feature, vertex, attribute and validity targets consistent
  * across inspection, selection, hover and search without loading a feature.
  */
-import type {HoveredFeature} from "./inspection.model";
+import type {HoveredFeature, TileFeatureId} from "./inspection.model";
 import { z } from "zod";
 import { encodeUrlToken } from "../appstate/url-state-codec.util";
 import { identifierSchema, indexSchema } from "../action/action.model";
 
 const count = indexSchema;
+const maxSourceOrdinal = 0xffffffff;
+const sourceOrdinal = indexSchema.max(maxSourceOrdinal);
+
+/** Source ordinals distinguish even two equal readings from the same attribute. */
+const sampleLocatorSchema = z.strictObject({
+    attributeIndex: sourceOrdinal,
+    fieldName: z.string().min(1),
+    candidateIndex: sourceOrdinal
+});
+
+export type ShapePointSampleLocator = z.infer<typeof sampleLocatorSchema>;
 
 /**
  * An unresolved foreign reference names its parts independently of the source
@@ -80,9 +91,12 @@ export const featureIdentitySchema = z.union([
         ...inspectionTargetFields,
         mapTileKey: identifierSchema,
         shapePoint: z.strictObject({
-            geometryOrdinal: indexSchema.max(0xffffffff),
-            pointIndex: indexSchema.max(0xffffffff),
-            sourceId: z.string().max(4096)
+            geometryOrdinal: sourceOrdinal,
+            pointIndex: sourceOrdinal,
+            sourceId: z.string().max(4096),
+            sampleLocator: sampleLocatorSchema.optional().describe(
+                "The attribute occurrence index, field name, and candidate index from a picked point-series row. Omit to inspect the vertex."
+            )
         }).optional().describe("Datasource and original geometry and vertex ordinals on the current feature."),
         featureId: identifierSchema.describe("Full feature ID, including its feature-type prefix; copy an observed ID, not only its numeric parts.")
     }),
@@ -124,6 +138,7 @@ export type FeatureInspectionTarget =
         geometryOrdinal: number;
         pointIndex: number;
         sourceId: string;
+        sampleLocator?: ShapePointSampleLocator;
     };
 
 const COMPACT_TILE_FEATURE_ID_PREFIX = "tfid:";
@@ -187,14 +202,23 @@ export function normalizeTileFeatureId(value: TileFeatureIdLike | string | null 
  * This parses syntax only; callers validate index range and target existence.
  */
 export function parseFeatureInspectionTarget(targetId: string): FeatureInspectionTarget {
-    const point = /^(.*):shapepoint#(\d+)\.(\d+)@([^@]*)$/.exec(targetId);
+    const point = /^(.*):shapepoint#(\d+)\.(\d+)(?::sample#(\d+)\.(\d+):([^@]+))?@([^@]*)$/.exec(targetId);
     if (point) {
-        const geometryOrdinal = Number(point[2]);
-        const pointIndex = Number(point[3]);
-        if (geometryOrdinal <= 0xffffffff && pointIndex <= 0xffffffff) {
+        const [, baseFeatureId, geometry, vertex, attribute, candidate, field, source] = point;
+        const ordinals = attribute === undefined ? [geometry, vertex] : [geometry, vertex, attribute, candidate];
+        if (ordinals.every(ordinal => Number(ordinal) <= maxSourceOrdinal)) {
             try {
-                return {scope: "shapepoint", baseFeatureId: point[1], geometryOrdinal, pointIndex,
-                    sourceId: decodeURIComponent(point[4])};
+                const target: Extract<FeatureInspectionTarget, {scope: "shapepoint"}> = {
+                    scope: "shapepoint", baseFeatureId, geometryOrdinal: Number(geometry),
+                    pointIndex: Number(vertex), sourceId: decodeURIComponent(source)
+                };
+                if (field !== undefined) {
+                    target.sampleLocator = {
+                        attributeIndex: Number(attribute), fieldName: decodeURIComponent(field),
+                        candidateIndex: Number(candidate)
+                    };
+                }
+                return target;
             } catch {
                 // A feature ID can itself contain punctuation or an incomplete URL escape.
             }
@@ -235,8 +259,12 @@ export function formatFeatureInspectionTarget(
         return target.baseFeatureId;
     }
     if (target.scope === "shapepoint") {
+        const locator = target.sampleLocator;
+        const sample = locator
+            ? `:sample#${locator.attributeIndex}.${locator.candidateIndex}:${encodeUrlToken(locator.fieldName)}`
+            : "";
         return `${target.baseFeatureId}:shapepoint#${target.geometryOrdinal}.${target.pointIndex}`
-            + `@${encodeUrlToken(target.sourceId)}`;
+            + sample + `@${encodeUrlToken(target.sourceId)}`;
     }
     const entryIndex = target.scope === "attribute"
         ? target.attributeIndex
@@ -245,6 +273,28 @@ export function formatFeatureInspectionTarget(
         ? ""
         : `:validity#${target.validityIndex}`;
     return `${target.baseFeatureId}:${target.scope}#${entryIndex}${validitySuffix}`;
+}
+
+/**
+ * Persist the original vertex. A provider can reorder attribute occurrences or raw
+ * records between visits, so only the live selection carries a sample ordinal.
+ */
+export function stripShapePointSample(featureId: string): string {
+    if (!featureId.includes(":sample#")) return featureId;
+    const target = parseFeatureInspectionTarget(featureId);
+    return target.scope === "shapepoint" && target.sampleLocator
+        ? formatFeatureInspectionTarget({...target, sampleLocator: undefined}) : featureId;
+}
+
+/** Reopen the original vertex on the current source, even if several of its readings were selected. */
+export function persistedInspectionFeatures(features: TileFeatureId[]): TileFeatureId[] {
+    if (!features.some(feature => feature.featureId.includes(":sample#"))) return features;
+    const distinct = new Map<string, TileFeatureId>();
+    for (const {mapTileKey, featureId} of features) {
+        const vertex = stripShapePointSample(featureId);
+        distinct.set(JSON.stringify([mapTileKey, vertex]), {mapTileKey, featureId: vertex});
+    }
+    return [...distinct.values()];
 }
 
 /** Returns true when an ID selects a vertex, attribute, relation or validity on its host. */

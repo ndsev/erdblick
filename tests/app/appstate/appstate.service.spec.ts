@@ -784,6 +784,39 @@ describe('AppStateService', () => {
     });
 
 
+    it('keeps individual readings live and reopens their original vertex from storage and a share URL', () => {
+        const router = createRouterStub();
+        const service = new AppStateService(router as unknown as Router, messageServiceStub());
+        const inspection = stateOwners(service).inspectionState.state;
+        const mapTileKey = 'Features:ShapePoints:Lane:545555029';
+        const host = 'Lane.545555029.71:shapepoint#1.2';
+        const featureId = `${host}@survey`;
+        const samples = [0, 1].map(i => ({
+            mapTileKey,
+            featureId: `${host}:sample#1.${i}:curvature@survey`
+        }));
+        inspection.selection = [{id: 0, features: samples, locked: true, size: [30, 20], color: '#fff314', undocked: false}];
+        const params = (service as any).serializeUrlV2();
+        const stored = inspection.selectionState.serialize(false)!;
+        expect(params.sel).toBeTruthy();
+        expect(params.sel).not.toContain('sample');
+        expect(JSON.stringify(stored)).not.toContain('sample');
+        expect(inspection.selection[0].features).toEqual(samples);
+
+        const reopened = createRouterStub(params);
+        const restored = new AppStateService(reopened as unknown as Router, messageServiceStub());
+        const restoredInspection = stateOwners(restored).inspectionState.state;
+        restored.initializePersistence();
+        expect(restoredInspection.selection[0].features).toEqual([{mapTileKey, featureId}]);
+        inspection.selectionState.next([]);
+        inspection.selectionState.deserialize(String(stored['selected']));
+        expect(inspection.selection[0].features).toEqual([{mapTileKey, featureId}]);
+        service.ngOnDestroy();
+        restored.ngOnDestroy();
+        router.events.complete();
+        reopened.events.complete();
+    });
+
     it('serializes active and selected-feature layers against one URL layer order', async () => {
         const routerStub = createRouterStub();
         const service = new AppStateService(routerStub as unknown as Router, messageServiceStub());

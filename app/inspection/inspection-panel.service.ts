@@ -22,7 +22,7 @@ import type { FeatureWrapper } from "../mapdata/feature-inspection.adapter";
 import type { MapTreeNode } from "../mapdata/map-tree.controller";
 import { parseMapPartitionKey } from "../mapdata/partition.model";
 import { InfoMessageService } from "../diagnostics/info.service";
-import { displayFeatureId, stripFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
+import { displayFeatureId, persistedInspectionFeatures, stripFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
 import { boundedUnicodeString } from "../utils/unicode-string.util";
 import { AppStateService } from "../appstate/appstate.service";
 import {
@@ -747,10 +747,10 @@ export class InspectionPanelService implements AppActionContributor {
             panelId: panel.id,
             mapId: panel.features[0]?.featureTile.mapName ?? '',
             label: this.formatFeatureLabel(panel.features),
-            featureIds: panel.features.map(feature => ({
+            featureIds: persistedInspectionFeatures(panel.features.map(feature => ({
                 mapTileKey: feature.mapTileKey,
                 featureId: feature.featureId
-            }))
+            })))
         };
     }
 

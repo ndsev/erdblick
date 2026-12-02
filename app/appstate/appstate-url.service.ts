@@ -167,7 +167,7 @@ export class AppUrlStateService implements AppActionContributor {
         this.serializeLayerIndexedMapViewParam(params, "az", this.layerState.layerAutoZoomLevelState, urlLayerNames, true, value => value ? "1" : "0");
 
         const selection = encodeSelectionsV2(
-            this.inspectionState.selection,
+            this.inspectionState.persistedSelection(this.inspectionState.selection),
             urlLayerNames,
             layerEncoding.mapNames,
             DEFAULT_HIGHLIGHT_COLORS
@@ -308,7 +308,7 @@ export class AppUrlStateService implements AppActionContributor {
                     this.createMapTileKeyFromUrlComponents
                 );
                 if (panels.length || !this.looksLikeLegacySelectionParam(selectionParam)) {
-                    this.inspectionState.selectionState.next(panels);
+                    this.inspectionState.selectionState.next(this.inspectionState.persistedSelection(panels));
                 } else {
                     this.inspectionState.selectionState.next([]);
                     this.persistence.deserializeStateSafely(this.inspectionState.selectionState, { sel: selectionParam });

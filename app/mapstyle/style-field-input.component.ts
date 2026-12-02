@@ -137,7 +137,7 @@ export class StyleFieldInputComponent implements OnChanges, OnDestroy {
     private numericInputs = new Map<string, {path: StylePath; text: string; sourceValue: string; message: string}>();
 
     /** The filter selects the host feature. A marker's color, size and label read its entry. */
-    get completionScope(): "attribute" | "shapepoint" | "feature" {
+    get completionScope(): Exclude<StyleRuleScope, "relation"> {
         if (this.path.at(-1) === "filter" || this.scope === "relation") return "feature";
         return this.scope;
     }

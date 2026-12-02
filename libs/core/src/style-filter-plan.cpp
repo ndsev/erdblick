@@ -306,8 +306,15 @@ void collectFeatureTree(
  * Attribute and shape-point rules select their host with the ordinary filter.
  * Their colours, labels and other presentation fields use the terminal entry.
  */
-void collectEntryTree(FeatureStyleRule const& rule, ExpressionCollection& result)
+void collectEntryTree(FeatureStyleRule const& rule, ExpressionCollection& result,
+                      FeatureStyleRule const* pointSeriesRule = nullptr)
 {
+    if (pointSeriesRule) {
+        if (rule.attributeTypePattern() && rule.attributeTypePattern() != pointSeriesRule->attributeTypePattern())
+            result.entry.append("$name");
+        if (rule.attributeLayerTypePattern() && rule.attributeLayerTypePattern() != pointSeriesRule->attributeLayerTypePattern())
+            result.entry.append("$layer");
+    }
     for (auto const& [property, expression] : rule.expressionUses()) {
         appendExpression(
             result,
@@ -316,7 +323,7 @@ void collectEntryTree(FeatureStyleRule const& rule, ExpressionCollection& result
             false);
     }
     for (auto const& child : rule.subRules()) {
-        collectEntryTree(child, result);
+        collectEntryTree(child, result, pointSeriesRule);
     }
 }
 
@@ -486,6 +493,7 @@ std::string scopeName(mapget::FeatureLayerFilterScope scope)
     case mapget::FeatureLayerFilterScope::Attribute: return "attribute";
     case mapget::FeatureLayerFilterScope::Relation: return "relation";
     case mapget::FeatureLayerFilterScope::ShapePoint: return "shapepoint";
+    case mapget::FeatureLayerFilterScope::ShapePointAttribute: return "shapepoint-attribute";
     case mapget::FeatureLayerFilterScope::Auto: return "auto";
     }
     return "feature";
@@ -523,6 +531,14 @@ JsValue channelToJsValue(mapget::FeatureLayerFilterChannel const& channel)
     }
     if (channel.entryFilter_) {
         result.set("entryFilter", JsValue(*channel.entryFilter_));
+    }
+    if (channel.pointSeries_) {
+        auto options = JsValue::Dict();
+        auto const& series = *channel.pointSeries_;
+        if (series.attributeType_) options.set("attributeType", JsValue(*series.attributeType_));
+        if (series.attributeLayerType_) options.set("attributeLayerType", JsValue(*series.attributeLayerType_));
+        if (series.field_) options.set("field", JsValue(*series.field_));
+        result.set("pointSeries", options);
     }
     if (channel.group_) {
         result.set(
@@ -799,15 +815,23 @@ StyleFilterPlan planStyleFilter(
                 mapget::FeatureLayerPointGridGroup{glm::dvec3{0.0, 0.0, 0.0}, *group.size};
             channel.entryFields_ = expressions.entry.take();
         }
-        else if (rule.scope() == FeatureStyleRule::Attribute ||
-                 rule.scope() == FeatureStyleRule::ShapePoint) {
-            collectEntryTree(rule, expressions);
+        else if (rule.scope() == FeatureStyleRule::Attribute || rule.isShapePointScope()) {
+            const bool sampleScope = rule.scope() == FeatureStyleRule::ShapePointAttribute;
+            collectEntryTree(rule, expressions, sampleScope ? &rule : nullptr);
             if (rule.scope() == FeatureStyleRule::Attribute) {
                 channel.scope_ = mapget::FeatureLayerFilterScope::Attribute;
                 channel.entryFilter_ = eligible(rule, attributeEntryPredicate).expression;
             }
             else {
-                channel.scope_ = mapget::FeatureLayerFilterScope::ShapePoint;
+                channel.scope_ = sampleScope ? mapget::FeatureLayerFilterScope::ShapePointAttribute
+                                            : mapget::FeatureLayerFilterScope::ShapePoint;
+                if (sampleScope) {
+                    channel.pointSeries_ = mapget::FeatureLayerPointSeriesOptions{
+                        .attributeType_ = rule.attributeTypePattern(),
+                        .attributeLayerType_ = rule.attributeLayerTypePattern(),
+                        .field_ = rule.attributePointSeriesField()
+                    };
+                }
                 channel.entryFilter_ = eligible(rule, [](FeatureStyleRule const& branch) {
                     return Predicate{branch.entryFilter()};
                 }).expression;

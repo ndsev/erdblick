@@ -42,6 +42,18 @@ const plan = (...channels: FilterChannelDefinition[]): StyleFilterPlan => ({
 });
 
 describe("remote interaction highlight planning", () => {
+    it("restricts a reading highlight to its source occurrence without narrowing an ordinary vertex rule", () => {
+        const selected = target("Lane.71:shapepoint#1.2:sample#4.1:curvature@survey");
+        const sample = channel("shapepoint-attribute", {pointSeries: {attributeType: "CURVATURE"}});
+        const [request] = planRemoteInteractionHighlights(plan(channel("shapepoint"), sample), [selected]);
+        const [pointRule, readingRule] = request.plan.channels;
+        const vertex = '$feature.id == "Lane.71" and $geometryOrdinal == 1 and $pointIndex == 2';
+        expect(request.sourceId).toBe("survey");
+        expect(pointRule.entryFilter).toBe(`(${vertex})`);
+        expect(readingRule.entryFilter).toBe(`(${vertex} and $attributeIndex == 4 and $fieldName == "curvature" and $candidateIndex == 1)`);
+        expect(readingRule.pointSeries).toEqual(sample.pointSeries);
+    });
+
     it("isolates selected vertices by partition and datasource and limits each request to its geometry and vertex", () => {
         const a = target("Road.7:shapepoint#1.0@s");
         const b = target("Road.7:shapepoint#0.3@");

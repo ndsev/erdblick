@@ -323,7 +323,7 @@ Mapget schema-compiles all four lists in their real contexts. Styles do not use
 search-query normalization.
 
 <!-- mcp:
-keywords: [feature scope, attribute scope, relation scope, shapepoint, vertex, curvature, slope]
+keywords: [feature scope, attribute scope, relation scope, shapepoint, shapepoint-attribute, attribute-point-series-field, vertex, curvature, slope]
 hint: "Use shapepoint to draw or label original vertices of a named source geometry. Inspect one vertex under Geometry to see its attribute occurrences, units and contributing source records."
 -->
 ## Scopes
@@ -333,7 +333,8 @@ hint: "Use shapepoint to draw or label original vertices of a named source geome
 - `feature` (default);
 - `attribute`;
 - `relation`
-- `shapepoint` for individual vertices of the selected source geometry.
+- `shapepoint` for each original vertex of the selected source geometry.
+- `shapepoint-attribute` for each reading of a schema-declared point-series field at an original vertex.
 
 Nested `first-of`/`all-of` rules may not change scope. A single channel never
 mixes feature and attribute terminal rows.
@@ -344,7 +345,7 @@ may use branches.
 
 ### Styling and inspecting a shape point
 
-On an NDS.Live lane, the following rule colors each vertex of the ADAS line by
+On an NDS.Live lane with one curvature reading per vertex, the following rule colors each vertex of the ADAS line by
 signed curvature in inverse metres. A separate series supplies the slope label
 in percent. A missing curvature uses the grey fallback. Zero is a measurement.
 
@@ -382,6 +383,51 @@ Expand it to see the decoded value, unit, source codes and interpolation weights
 **Open source record** on a contributor jumps to its original field. Geometry
 inspection works with the style switched off. A saved selection opens the same
 geometry and vertex indices on the current feature from that datasource.
+
+### Drawing and picking individual readings
+
+A lane endpoint can carry one curvature for each incoming or outgoing lane.
+The SIMFIL expression `$attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature`
+yields those decoded values in source order, including equal values and zero.
+A color or length needs one value per drawn primitive. Use
+`scope: shapepoint-attribute` to draw and pick each reading independently.
+
+```yaml
+name: Lane endpoint curvature
+version: 2
+rules:
+  - scope: shapepoint-attribute
+    type: Lane
+    geometry: line
+    attribute-type: CURVATURE
+    attribute-layer-type: 'LaneAdasLayer.*'
+    attribute-point-series-field: curvature
+    point-filter: $sample.value != null
+    point-tangent-mode: arrow
+    point-tangent-angle-expression: $sample.value < 0 and -90 or 90
+    point-tangent-length: 16
+    color: "#ed914b"
+```
+
+`attribute-type` and `attribute-layer-type` match complete names as regular
+expressions. Both are optional. The datasource schema binds each occurrence to
+its geometry and point-series fields. You can omit `attribute-point-series-field`
+when a matched binding declares one field. With several fields, specify its exact
+name. Bindings with no point series produce no rows. If a binding is ambiguous,
+the style diagnostics list its available fields. Other bindings continue to draw.
+
+The host `filter` reads the feature. The `point-filter`, color, length and
+label expressions can read `$sample.value`, its unit and contributors, the
+owning `$attribute`, and the ordinary vertex context such as `$heading` and
+`$attributes`. `$name` and `$layer` identify the occurrence. `$fieldName`
+and `$candidateIndex` identify its reading within that occurrence.
+
+Sibling tangents are spaced along the line on screen. Clicking one opens its
+field in **Geometry** at the original vertex, even when two arrows represent
+the same number. Expand the field to see its continuation when the source
+supplies one. Each contributor links to the original record. An interpolated
+reading has one selectable glyph and retains both contributing records and
+weights. A share link reopens the vertex on the current datasource revision.
 
 ### Drawing a stroke relative to the geometry
 

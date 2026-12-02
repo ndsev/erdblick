@@ -822,6 +822,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("resolvePick", &TileSubsetLayer::resolvePick)
         .function("findPickReferences", &TileSubsetLayer::findPickReferences)
         .function("findShapePointPickReferences", &TileSubsetLayer::findShapePointPickReferences)
+        .function("findShapePointSamplePickReferences", &TileSubsetLayer::findShapePointSamplePickReferences)
         .function("toJson", &TileSubsetLayer::toJson)
         .function("copyDiagnostics", &TileSubsetLayer::copyDiagnostics);
 

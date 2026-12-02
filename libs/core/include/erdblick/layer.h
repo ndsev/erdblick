@@ -272,6 +272,12 @@ struct TileSubsetLayer
         uint32_t pointIndex,
         std::string const& sourceId) const;
 
+    /** Restrict reverse picking to one live point-series reading across active styles. */
+    NativeJsValue findShapePointSamplePickReferences(
+        std::string const& featureId, uint32_t geometryOrdinal, uint32_t pointIndex,
+        std::string const& sourceId, uint32_t attributeIndex, std::string const& fieldName,
+        uint32_t candidateIndex) const;
+
     /** Return a compact JSON representation for diagnostics and tests. */
     std::string toJson() const;
 
@@ -287,6 +293,10 @@ struct TileSubsetLayer
 
     /** Shared pointer retained for render jobs and picking lifetime. */
     mapget::TileSubsetLayer::Ptr model_;
+
+private:
+    NativeJsValue findVertexRows(std::string const& featureId, uint32_t geometryOrdinal,
+        uint32_t pointIndex, std::string const& sourceId, mapget::ShapePointSampleLocator const* sample) const;
 };
 
 } // namespace erdblick

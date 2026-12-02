@@ -95,8 +95,11 @@ public:
     };
 
     struct Issue {
+        uint32_t ruleIndex;
+        uint64_t occurrenceCount;
         std::string property;
         std::string expression;
+        std::string message;
     };
 
     /** Validate and retain one renderer packet for typed record inspection. */
@@ -394,12 +397,17 @@ public:
         for (uint32_t index = 0U; index < count; ++index) {
             auto const record = table + index * 40U;
             result.push_back({
+                .ruleIndex = read<uint32_t>(record + 4U),
+                .occurrenceCount = read<uint64_t>(record + 8U),
                 .property = string(
                     read<uint32_t>(record + 16U),
                     read<uint32_t>(record + 20U)),
                 .expression = string(
                     read<uint32_t>(record + 24U),
                     read<uint32_t>(record + 28U)),
+                .message = string(
+                    read<uint32_t>(record + 32U),
+                    read<uint32_t>(record + 36U)),
             });
         }
         return result;
@@ -918,6 +926,126 @@ rules:
     RendererPacketView silentPacket(silentRenderer);
     CHECK(silentPacket.streams(GpuPrimitiveKind::Point).empty());
     CHECK(silentPacket.picks().empty());
+}
+
+TEST_CASE("Point-series field diagnostics reach the style panel even without drawable rows",
+          "[erdblick.subset-renderer][shapepoint-attribute]")
+{
+    auto model = std::make_shared<mapget::TileSubsetLayer>(
+        mapget::TileId::fromWgs84(11, 48, 13), "Survey", "TestMap", rendererLayerInfo(),
+        std::make_shared<mapget::StringPool>("Survey"), "road", 1);
+    auto style = rendererStyle(R"yaml(
+name: Attribute series
+version: 2
+rules:
+  - type: Road
+    geometry: line
+    color: gray
+  - type: Road
+    scope: shapepoint-attribute
+    geometry: line
+    color: blue
+)yaml");
+    REQUIRE(style.isValid());
+    model->newChannel("style-rule:1", mapget::Scope::ShapePoint,
+        1U << unsigned(mapget::GeomType::Line), {});
+    model->addIssue({"style-rule:1", "pointSeries.field", mapget::Scope::ShapePoint,
+        "Select a pointSeries.field for ADAS/PROFILE: curvature, slope", 2});
+    model->addIssue({"style-rule:1", "ADAS/CURVATURE.curvature", mapget::Scope::ShapePoint,
+        "Invalid source record", 1});
+
+    TileSubsetLayer subset(model);
+    TileSubsetLayerRenderer renderer(0, subset.id(), style, int(FeatureStyleRule::NoHighlight), 7);
+    installSubset(renderer, subset);
+    renderer.run();
+    RendererPacketView packet(renderer);
+    CHECK(packet.picks().empty());
+    auto issues = packet.issues();
+    REQUIRE(issues.size() == 2);
+    CHECK(issues[0].ruleIndex == 1);
+    CHECK(issues[0].occurrenceCount == 2);
+    CHECK(issues[0].property == "attribute-point-series-field");
+    CHECK(issues[0].message.find("curvature, slope") != std::string::npos);
+    CHECK(issues[0].message.find("attribute-point-series-field") != std::string::npos);
+    CHECK(issues[1].expression == "ADAS/CURVATURE.curvature");
+    CHECK(issues[1].message == "Invalid source record");
+}
+
+TEST_CASE("Equal point-series readings keep their source picks and distinct tangent positions",
+          "[erdblick.subset-renderer][shapepoint-attribute]")
+{
+    auto strings = std::make_shared<mapget::StringPool>("Fork");
+    REQUIRE(strings->emplace("curvature"));
+    auto model = std::make_shared<mapget::TileSubsetLayer>(mapget::TileId::fromWgs84(11, 48, 13),
+        "Fork", "TestMap", rendererLayerInfo(), strings, "fork", 1);
+    model->setGeometryAnchor({11, 48, 0});
+    const mapget::MapPartitionKey key(mapget::LayerType::Features, "TestMap", "Road", model->partitionId());
+    model->setDependencies({{key, 1, "survey"}});
+    const std::array<std::string, 1> fields{"$heading"};
+    auto channel = model->newChannel("style-rule:0", mapget::Scope::ShapePoint,
+        1U << unsigned(mapget::GeomType::Line), {}, {}, fields);
+    auto host = channel->newShapePointHost(model->newFeatureId("Road", {{"roadId", int64_t{7}}}));
+    auto geometry = channel->newShapePointGeometry(host, 1, mapget::GeomType::Line, "ADAS");
+    const std::array values{projectedScalar(*model, 0.0)};
+    // Source candidate zero of occurrence 2 was filtered upstream. Occurrence 3
+    // begins again at candidate zero, at the same original position.
+    const std::array<mapget::ShapePointSampleLocator, 4> locators{{
+        {2, "curvature", 1}, {2, "curvature", 2}, {3, "curvature", 0}, {2, "curvature", 0}
+    }};
+    const std::array originalIndices{7U, 7U, 7U, 8U};
+    const std::array expectedOffsets{-12.F, 0.F, 12.F, 0.F};
+    for (size_t i = 0; i < locators.size(); ++i) {
+        channel->newShapePointEntry(geometry, originalIndices[i], {11, 48, 0}, values, {}, locators[i]);
+    }
+    TileSubsetLayer subset(model);
+    auto style = rendererStyle(R"yaml(
+name: Fork
+version: 2
+rules:
+  - scope: shapepoint-attribute
+    type: Road
+    attribute-type: CURVATURE
+    geometry: line
+    point-tangent-mode: arrow
+    point-tangent-angle: 90
+    point-tangent-length: 16
+    color: blue
+)yaml");
+    REQUIRE(style.isValid());
+    TileSubsetLayerRenderer renderer(0, subset.id(), style, int(FeatureStyleRule::NoHighlight), 7);
+    installSubset(renderer, subset);
+    renderer.run();
+    RendererPacketView packet(renderer);
+    REQUIRE(packet.issues().empty());
+    auto streams = packet.streams(GpuPrimitiveKind::Point);
+    REQUIRE(streams.size() == 1);
+    const auto& stream = streams.front();
+    REQUIRE(stream.count == 4);
+    REQUIRE(stream.stride == kGpuTangentRecordBytes);
+    auto picks = packet.picks();
+    auto rows = subset.entryRange(0, 0, 0, true);
+    REQUIRE(rows.size() == 4);
+    for (unsigned i = 0; i < stream.count; ++i) {
+        const auto record = stream.dataOffset + i * stream.stride;
+        const auto pick = picks.at(packet.read<uint32_t>(record + 32));
+        auto hit = subset.resolvePick(pick.channelOrdinal, pick.entryOrdinal, pick.endpointRole);
+        const auto vertex = originalIndices[i];
+        const auto& sample = locators[i];
+        CHECK(packet.read<float>(record + 60) == expectedOffsets[i]);
+        CHECK(hit.at("vertexPosition") == nlohmann::json::array({11, 48, 0}));
+        CHECK(hit.at("pointIndex") == vertex);
+        CHECK(hit.at("sampleLocator") == rows.at(i).at("sampleLocator"));
+        const nlohmann::json expectedLocator{
+            {"attributeIndex", sample.attributeIndex_}, {"fieldName", "curvature"}, {"candidateIndex", sample.candidateIndex_}
+        };
+        CHECK(hit.at("sampleLocator") == expectedLocator);
+        auto reverse = subset.findShapePointSamplePickReferences("Road.7", 1, vertex, "survey",
+            sample.attributeIndex_, sample.fieldName_, sample.candidateIndex_);
+        REQUIRE(reverse.size() == 1);
+        CHECK(reverse.front().at("entryOrdinal") == i);
+    }
+    CHECK(subset.findShapePointPickReferences("Road.7", 1, 7, "survey").size() == 3);
+    CHECK(subset.findShapePointSamplePickReferences("Road.7", 1, 7, "survey", 2, "curvature", 0).empty());
 }
 
 TEST_CASE(

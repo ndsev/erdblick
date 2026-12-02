@@ -24,11 +24,11 @@ nlohmann::ordered_json const& styleAuthoringSchema()
           "interaction-effects": {"kind":"record","record":"effects","group":"Interaction"}
         },
         "rule": {
-          "scope": {"kind":"enum","values":["feature","attribute","relation","shapepoint"],"group":"Common","topLevel":true,"help":"Shape-point rules draw a marker or label at each original vertex of the selected source geometry."},
+          "scope": {"kind":"enum","values":["feature","attribute","relation","shapepoint","shapepoint-attribute"],"group":"Common","topLevel":true,"help":"Choose a feature, an attribute, a relation, an original vertex, or one attribute value at that vertex."},
           "geometry": {"kind":"enum-list","values":["point","line","polygon","mesh","aabb","gltf"],"group":"Common"},
           "filter": {"kind":"expression","group":"Common","help":"Feature predicate; in relation scope, evaluated on each relation ($source, $target, $twoway)."},
           "attribute-filter": {"kind":"expression","group":"Common","help":"Attribute/validity predicate ($feature, $name, $layer, $validityIndex)."},
-          "point-filter": {"kind":"expression","group":"Common","help":"Keep original vertices matching this expression. Use $pointIndex or measurements from $attributes."},
+          "point-filter": {"kind":"expression","group":"Common","help":"Keep original vertices matching this expression. In shapepoint-attribute scope, $sample describes the current attribute value."},
           "color": {"kind":"color","group":"Common","exclusive":["color-expression","color-scale"]},
           "color-expression": {"kind":"expression","group":"Common","exclusive":["color","color-scale"]},
           "color-scale": {"kind":"record","record":"color-scale","group":"Common","exclusive":["color","color-expression"]},
@@ -46,6 +46,7 @@ nlohmann::ordered_json const& styleAuthoringSchema()
           "min-lod-expression": {"kind":"expression","group":"Matching"},
           "attribute-type": {"kind":"string","group":"Attributes","label":"Attribute type (regular expression)"},
           "attribute-layer-type": {"kind":"string","group":"Attributes","label":"Attribute layer (regular expression)"},
+          "attribute-point-series-field": {"kind":"string","group":"Attributes","topLevel":true,"label":"Point-series field","help":"Exact output field of a point-series declaration, such as normalSpeed. A declaration with one field selects it automatically."},
           "attribute-validity-geom": {"kind":"enum","values":["any","required","none"],"group":"Attributes","help":"Any accepts entries with or without validity; required keeps only entries with validity; none keeps only entries without validity. Matching validity ranges are used when available."},
           "surface-shading": {"kind":"boolean","group":"Surface and drawing order"},
           "polygon-height": {"kind":"number","group":"Surface and drawing order"},

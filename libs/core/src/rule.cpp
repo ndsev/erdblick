@@ -314,7 +314,7 @@ FeatureStyleRule::FeatureStyleRule(const FeatureStyleRule& other, bool resetNonI
         exactType_.reset();
         type_.reset();
         filter_.clear();
-        if (scope_ == ShapePoint) entryFilter_.reset();
+        if (isShapePointScope()) entryFilter_.reset();
         branchMode_ = BranchMode::None;
         subRules_.clear();
     }
@@ -354,6 +354,9 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         }
         else if (scopeStr == "shapepoint") {
             scope_ = ShapePoint;
+        }
+        else if (scopeStr == "shapepoint-attribute") {
+            scope_ = ShapePointAttribute;
         }
         else {
             std::cout << "Unsupported scope: " << scopeStr << std::endl;
@@ -732,7 +735,10 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         attributeTypePattern_ = yaml["attribute-type"].as<std::string>();
         attributeType_ = *attributeTypePattern_;
     }
-    auto entryFilter = yaml[scope_ == ShapePoint ? "point-filter" : "attribute-filter"];
+    if (yaml["attribute-point-series-field"].IsDefined()) {
+        attributePointSeriesField_ = yaml["attribute-point-series-field"].as<std::string>();
+    }
+    auto entryFilter = yaml[isShapePointScope() ? "point-filter" : "attribute-filter"];
     if (entryFilter.IsDefined()) {
         entryFilter_ = entryFilter.as<std::string>();
     }
@@ -934,25 +940,27 @@ bool FeatureStyleRule::forEachMatchingRule(
             return false;
         }
     }
-    if (attributeType_) {
-        if (!context.attributeName ||
-            !std::regex_match(
-                context.attributeName->begin(),
-                context.attributeName->end(),
-                *attributeType_))
-        {
-            return false;
-        }
-    }
-    if (attributeLayerType_) {
-        if (!context.attributeLayer ||
-            !std::regex_match(
-                context.attributeLayer->begin(),
-                context.attributeLayer->end(),
-                *attributeLayerType_))
-        {
-            return false;
-        }
+    // Attribute rows carry their names as metadata. Point-series rows have
+    // already passed the top-level selectors. Only a narrower child needs
+    // its occurrence's name or layer projected into the subset.
+    auto matchesAttribute = [&](auto const& regex, auto const& actual,
+                                std::string const& expression, bool bound) {
+        if (!regex || bound) return true;
+        if (actual) return std::regex_match(actual->begin(), actual->end(), *regex);
+        if (!context.pointSeriesRule) return false;
+        auto value = entryEvalFun.evaluate(expression);
+        if (!value.isa(simfil::ValueType::String)) return false;
+        auto const text = value.as<simfil::ValueType::String>();
+        return std::regex_match(text.begin(), text.end(), *regex);
+    };
+    static const std::string nameField = "$name";
+    static const std::string layerField = "$layer";
+    auto const* binding = context.pointSeriesRule;
+    if (!matchesAttribute(attributeType_, context.attributeName, nameField,
+                          binding && attributeTypePattern_ == binding->attributeTypePattern_) ||
+        !matchesAttribute(attributeLayerType_, context.attributeLayer, layerField,
+                          binding && attributeLayerTypePattern_ == binding->attributeLayerTypePattern_)) {
+        return false;
     }
     if (attributeValidityGeometry_ &&
         (!context.hasValidity ||
@@ -978,7 +986,7 @@ bool FeatureStyleRule::forEachMatchingRule(
     };
     auto const& hostEvalFun = featureEvalFun ? *featureEvalFun : entryEvalFun;
     if (!expressionMatches(hostEvalFun, filter_) ||
-        ((context.attributeName || scope_ == ShapePoint) && entryFilter_ &&
+        ((context.attributeName || isShapePointScope()) && entryFilter_ &&
          !expressionMatches(entryEvalFun, *entryFilter_)))
     {
         return false;
@@ -1158,7 +1166,7 @@ FeatureStyleRule::expressionUses() const
     if (needsHeading) append("point-tangent-heading", "$heading");
     append("filter", filter_);
     if (entryFilter_) {
-        append(scope_ == ShapePoint ? "point-filter" : "attribute-filter", *entryFilter_);
+        append(isShapePointScope() ? "point-filter" : "attribute-filter", *entryFilter_);
     }
     append("color-expression", colorExpression_);
     if (colorScale_) {

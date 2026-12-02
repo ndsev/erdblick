@@ -140,6 +140,12 @@ TEST_CASE("The same named geometry supplies style completions and vertex inspect
     const std::string prefix = "$attributes.Adas.GRADE.*.slo";
     auto hints = parser.completeSearchQuery(prefix, static_cast<int>(prefix.size()), {{"scope", "shapepoint"}});
     CHECK(hints.dump().find("slope") != std::string::npos);
+    const auto sampleCompletions = [&](std::string const& text) {
+        return parser.completeSearchQuery(text, static_cast<int>(text.size()),
+                                           {{"scope", "shapepoint-attribute"}}).dump();
+    };
+    CHECK(sampleCompletions("$candidateInd").find("$candidateIndex") != std::string::npos);
+    CHECK(sampleCompletions("$sample.contrib").find("contributors") != std::string::npos);
     // Ordinary feature completion between two vertex requests uses a different
     // schema pool. The enum literal must still be completed on the grade occurrence.
     parser.completeSearchQuery("i", 1, {{"scope", "feature"}});

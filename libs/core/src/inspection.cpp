@@ -1369,7 +1369,7 @@ JsValue InspectionConverter::convert(model_ptr<Feature> const& featurePtr)
             // One range shares assignment and sample indexes across all vertices of this geometry.
             // Ordinary feature types can display their coordinates without constructing any point context.
             std::optional<ShapePointRange> measuredPoints;
-            if (!measurementOwners_.empty())
+            if (!pointAttributes_.empty())
                 measuredPoints = featurePtr->shapePoints(currentExportGeometryIndex);
             convertGeometry(JsValue(currentExportGeometryIndex), geom, geometryObjectPath,
                             currentExportGeometryIndex, measuredPoints ? &*measuredPoints : nullptr);
@@ -1511,7 +1511,6 @@ void InspectionConverter::convertAttributeLayer(
     }
 
     const auto schema = feature->model().layerSchema();
-    const auto layerId = stringPool_->get(name);
     size_t layerAttributeIndex = 0;
     l->forEachAttribute([&, this](model_ptr<Attribute> const& attr)
     {
@@ -1525,11 +1524,9 @@ void InspectionConverter::convertAttributeLayer(
         auto attrScope = push(convertString(fieldId), fieldName, ValueType::Null);
         attrScope->hoverId_ = fmt::format("{}:attribute#{}", featureId_, featureAttributeIndex);
         if (schema && !schema->pointSeries(feature->typeId(), name, attr->name()).empty()) {
-            const auto owner = std::pair{layerId, stringPool_->get(attr->name())};
-            if (std::ranges::find(measurementOwners_, owner) == measurementOwners_.end())
-                measurementOwners_.push_back(owner);
+            pointAttributes_.emplace(featureAttributeIndex,
+                PointAttributeSource{&*attrScope, fmt::format("{}.{}", name, attr->name())});
         }
-        rawAttributes_.push_back(&*attrScope);
         convertSourceDataReferences(attr->sourceDataReferences(), *attrScope);
 
         auto hasFields = false;
@@ -1906,41 +1903,26 @@ void InspectionConverter::addMarkerMeasurements(InspectionNode& row, simfil::Mod
 
 void InspectionConverter::addVertexMeasurements(InspectionNode& vertex, ShapePointView const& point, bool detailed)
 {
-    auto attributes = point.queryContext()->get(stringPool_->get("$attributes"));
-    for (auto const& [layerId, nameId] : measurementOwners_) {
-        try {
-            auto layer = attributes->get(layerId);
-            auto occurrences = layer ? layer->get(nameId) : simfil::ModelNode::Ptr{};
-            if (!occurrences) continue;
-            for (uint32_t i = 0; i < occurrences->size(); ++i) {
-                auto occurrence = occurrences->at(i);
-                auto samples = occurrence->get(stringPool_->get("$samples"));
-                if (!samples || !samples->size()) continue;
-                const auto ordinal = occurrence->get(stringPool_->get("$attributeIndex"))->toJson().get<uint32_t>();
-                const auto& raw = *rawAttributes_.at(ordinal);
-                const auto owner = fmt::format("{}.{}", *stringPool_->resolve(layerId), *stringPool_->resolve(nameId));
-
-                // The keys of $samples are the datasource's declared measurement
-                // fields. Each candidate belongs to this occurrence at this vertex.
-                for (uint32_t f = 0; f < samples->size(); ++f) {
-                    auto candidates = samples->at(f);
-                    for (uint32_t c = 0; c < candidates->size(); ++c) {
-                        auto& field = vertex.children_.emplace_back();
-                        field.key_ = convertString(samples->keyAt(f));
-                        field.pointField_ = InspectionNode::PointField::Measurement;
-                        field.keyBubbles_.push_back({owner, "attribute"});
-                        readMeasurement(field, candidates->at(c), raw, detailed);
-                        if (detailed) addPointProvenance(field, occurrence, raw);
-                    }
-                }
-            }
-        } catch (mapget::PointQueryError const& error) {
+    // Filtering and inspection share the source ordering, including repeated
+    // equal values. Each row retains the locator of its own arrow and raw links.
+    point.forEachSample(
+        [&](ShapePointView::Sample const& sample) {
+            auto const& source = pointAttributes_.at(sample.locator_.attributeIndex_);
+            auto& field = vertex.children_.emplace_back();
+            field.key_ = JsValue(sample.locator_.fieldName_);
+            field.pointField_ = InspectionNode::PointField::Measurement;
+            field.sampleLocator_ = JsValue::fromSampleLocator(sample.locator_);
+            field.keyBubbles_.push_back({source.label, "attribute"});
+            readMeasurement(field, sample.candidate_, *source.row, detailed);
+            if (detailed) addPointProvenance(field, sample.occurrence_, *source.row);
+            return true;
+        }, {},
+        [&](std::string_view layer, std::string_view name, std::string_view field, PointQueryError const& error) {
             auto& diagnostic = vertex.children_.emplace_back();
-            diagnostic.key_ = JsValue(fmt::format("{}.{}", *stringPool_->resolve(layerId), *stringPool_->resolve(nameId)));
+            diagnostic.key_ = JsValue(fmt::format("{}.{}.{}", layer, name, field));
             diagnostic.value_ = JsValue(std::string(error.what()));
             diagnostic.type_ = ValueType::String;
-        }
-    }
+        }, false); // Inspection reads the candidate directly and evaluates no style expression.
 }
 
 void InspectionConverter::addPointProvenance(InspectionNode& field, simfil::ModelNode::Ptr const& occurrence,
@@ -2520,6 +2502,7 @@ JsValue InspectionConverter::InspectionNode::toJsValue(std::string_view const& m
         newDict.set("geometryOrdinal", JsValue(shapePoint_->first));
         newDict.set("pointIndex", JsValue(shapePoint_->second));
     }
+    if (sampleLocator_) newDict.set("sampleLocator", *sampleLocator_);
     if (geometryPreview_) {
         newDict.set("previewGeometryOrdinal", JsValue(geometryPreview_->ordinal));
         if (geometryPreview_->truncatedPointCount)

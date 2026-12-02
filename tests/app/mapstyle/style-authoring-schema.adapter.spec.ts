@@ -31,6 +31,32 @@ describe("native style authoring contract", () => {
         expect(fields).not.toContain("fidelity");
     });
 
+    it("offers the series binding at the rule and completes its expressions in the reading context", () => {
+        const form = new StyleRecordEditorComponent();
+        form.catalog = styleAuthoringSchema();
+        form.record = "rule";
+        form.path = ["rules", 0];
+        form.model = new StyleDocumentModel("name: Fork\nversion: 2\nrules: [{scope: shapepoint-attribute, all-of: [{}]}]");
+        const fieldKeys = () => {
+            form.ngOnChanges();
+            return form.groups.flatMap(group => group.fields.map(field => field.key));
+        };
+        expect(fieldKeys()).toEqual(expect.arrayContaining(["attribute-layer-type", "attribute-type",
+            "attribute-point-series-field", "point-filter", "point-tangent-length-expression"]));
+        expect(fieldKeys()).not.toContain("attribute-validity-geom");
+
+        const input = new StyleFieldInputComponent();
+        input.scope = form.childScope("all-of");
+        input.path = ["rules", 0, "point-filter"];
+        expect(input.completionScope).toBe("shapepoint-attribute");
+        input.path = ["rules", 0, "filter"];
+        expect(input.completionScope).toBe("feature");
+
+        form.scope = input.scope;
+        form.path = ["rules", 0, "all-of", 0];
+        expect(fieldKeys()).not.toContain("attribute-point-series-field");
+    });
+
     it("edits saved search special colors without losing ordinary stops", () => {
         const saved = convertSearchStyleRulesToYaml(
             {name: "Domain colors", defaultEnabled: true, layerIds: ["Road"]},

@@ -102,8 +102,10 @@ const POINT_LAYOUT: BufferLayout[] = [
 
 const TANGENT_LAYOUT: BufferLayout[] = [{
   ...POINT_LAYOUT[0],
-  byteStride: 56,
-  attributes: [...POINT_LAYOUT[0].attributes!, {attribute: "instanceTangent", format: "float32x4", byteOffset: 40}],
+  byteStride: 64,
+  attributes: [...POINT_LAYOUT[0].attributes!,
+    {attribute: "instanceTangent", format: "float32x4", byteOffset: 40},
+    {attribute: "instanceTangentSpread", format: "float32x2", byteOffset: 56}],
 }];
 
 const PATH_LAYOUT: BufferLayout[] = [

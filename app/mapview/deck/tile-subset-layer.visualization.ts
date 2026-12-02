@@ -9,6 +9,7 @@ import type { PointCloudRenderPolicy } from "../point-cloud-policy.model";
 import {
     formatFeatureInspectionTarget,
     parseFeatureInspectionTarget,
+    stripShapePointSample,
     type FeaturePickIdentity,
     type FeaturePickTarget
 } from "../../inspection/feature-identity.model";
@@ -76,6 +77,10 @@ interface GpuPickSubset {
         geometryOrdinal: number,
         pointIndex: number,
         sourceId: string
+    ): GpuScenePickReference[];
+    findShapePointSamplePickReferences(
+        featureId: string, geometryOrdinal: number, pointIndex: number, sourceId: string,
+        attributeIndex: number, fieldName: string, candidateIndex: number
     ): GpuScenePickReference[];
     delete(): void;
 }
@@ -156,7 +161,8 @@ export class TileSubsetLayerVisualization {
         );
         // Original-vertex markers and tangents use their own paints. This view
         // switch can affect feature, validity and relation lines on the same tile.
-        this.canDrawLineArrows = owner.filterPlan.channels.some(channel => channel.scope !== "shapepoint");
+        this.canDrawLineArrows = owner.filterPlan.channels.some(channel =>
+            channel.scope !== "shapepoint" && channel.scope !== "shapepoint-attribute");
         this.lod = lod;
         this.lineSimplificationToleranceMeters =
             lineSimplificationToleranceMeters;
@@ -859,8 +865,9 @@ export class TileSubsetLayerVisualization {
                 const ids = this.featureIdsForPickResult(pick);
                 const identities: readonly FeaturePickIdentity[] = ids === undefined ? []
                     : Array.isArray(ids) ? ids : [ids as FeaturePickIdentity];
-                return identities.some(id =>
-                    id === targetFeatureId);
+                return identities.some(id => id === targetFeatureId ||
+                    (target.scope === "shapepoint" && !target.sampleLocator &&
+                        typeof id === "string" && stripShapePointSample(id) === targetFeatureId));
             });
         }
         const target = parseFeatureInspectionTarget(targetFeatureId);
@@ -868,12 +875,11 @@ export class TileSubsetLayerVisualization {
             return [source.lastFeatureRow.reference];
         }
         if (target.scope === "shapepoint") {
-            return this.withGpuPickSubset(source, subset => subset.findShapePointPickReferences(
-                target.baseFeatureId,
-                target.geometryOrdinal,
-                target.pointIndex,
-                target.sourceId
-            )) ?? [];
+            const args = [target.baseFeatureId, target.geometryOrdinal, target.pointIndex, target.sourceId] as const;
+            const sample = target.sampleLocator;
+            return this.withGpuPickSubset(source, subset => sample
+                ? subset.findShapePointSamplePickReferences(...args, sample.attributeIndex, sample.fieldName, sample.candidateIndex)
+                : subset.findShapePointPickReferences(...args)) ?? [];
         }
         const entryIndex = target.scope === "attribute"
             ? target.attributeIndex
@@ -952,7 +958,8 @@ export class TileSubsetLayerVisualization {
                 baseFeatureId: result.featureId,
                 geometryOrdinal: result.geometryOrdinal,
                 pointIndex: result.pointIndex,
-                sourceId: result.sourceId
+                sourceId: result.sourceId,
+                sampleLocator: result.sampleLocator
             });
         }
         let featureId = result.featureId;

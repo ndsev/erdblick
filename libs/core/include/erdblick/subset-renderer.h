@@ -334,7 +334,13 @@ private:
         uint32_t channelOrdinal,
         uint32_t entryOrdinal,
         ChannelBinding const& binding,
-        mapget::model_ptr<mapget::ShapePointEntry> const& entry);
+        mapget::model_ptr<mapget::ShapePointEntry> const& entry,
+        float offsetAlongLinePixels = 0.0F);
+
+    /** Spread sibling tangent strokes along the projected source line. The subset
+     * groups readings by original vertex, across all matching attribute occurrences. */
+    void renderPointSeriesChannel(uint32_t channelOrdinal, ChannelBinding const& binding,
+        mapget::model_ptr<mapget::TileSubsetChannel> const& channel);
 
     /** Render one group entry and preserve its member-feature pick semantics. */
     void renderGroup(

@@ -7,6 +7,7 @@ import {
     isFeatureInspectionSubTarget,
     namedFeatureReferenceJson,
     parseFeatureInspectionTarget,
+    persistedInspectionFeatures,
     stripFeatureInspectionTarget,
     stripFeatureInspectionValidity,
     tileFeatureInteractionTargetsEqual
@@ -42,6 +43,25 @@ describe("tile feature interaction identity", () => {
         for (const id of ["Road.7:shapepoint#0.2@survey@extra", "Road.7:shapepoint#0.4294967296@survey"]) {
             expect(parseFeatureInspectionTarget(id)).toEqual({scope: "feature", baseFeatureId: id});
         }
+    });
+
+    it("distinguishes live readings and persists one vertex per source partition", () => {
+        const vertex = {scope: "shapepoint" as const, baseFeatureId: "Lane.71", geometryOrdinal: 1,
+            pointIndex: 2, sourceId: "survey/@~"};
+        const id = (attributeIndex: number, candidateIndex: number) => formatFeatureInspectionTarget({
+            ...vertex, sampleLocator: {attributeIndex, candidateIndex, fieldName: "curvature/@~Δ"}
+        });
+        const first = id(4, 0);
+        const second = id(4, 1);
+        expect(parseFeatureInspectionTarget(second)).toEqual({
+            ...vertex, sampleLocator: {attributeIndex: 4, candidateIndex: 1, fieldName: "curvature/@~Δ"}
+        });
+        expect(second).not.toContain("~");
+        expect(new Set([first, second, id(5, 0)]).size).toBe(3);
+        const original = formatFeatureInspectionTarget(vertex);
+        const selected = [target(first), target(second), target(first, "neighbour"), target(original)];
+        expect(persistedInspectionFeatures(selected)).toEqual([target(original), target(original, "neighbour")]);
+        expect(selected[1].featureId).toBe(second);
     });
 
     it("writes named foreign parts without losing integer precision, names or string types", () => {

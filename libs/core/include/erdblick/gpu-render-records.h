@@ -71,6 +71,8 @@ struct GpuPointTangent {
     float thickness;
     float mode;           // Numeric FeatureStyleRule::TangentMode, exactly representable as a float.
     float unitFlags;      // Bit 0 selects metres for length, bit 1 for thickness.
+    float angleFromSourceRadians = 0.0F;
+    float offsetAlongLinePixels = 0.0F; // Zero for a sole reading, signed for siblings.
 };
 
 struct GpuPointRecordData {

@@ -54,6 +54,32 @@ describe("property validity hover", () => {
 });
 
 describe("point cloud selection and export", () => {
+    it("focuses the clicked reading among equal values and keeps its source record on the same vertex", () => {
+        const panel = Object.create(FeaturePanelComponent.prototype) as any;
+        const mapTileKey = "Features:Map:Lane:42";
+        const exact = "Lane.71:shapepoint#1.2:sample#4.1:curvature@survey";
+        panel.selectedFeatures = [{featureId: exact, mapTileKey, featureTile: {sourceId: "survey", mapName: "Map"}}];
+        const reading = (candidateIndex: number) => ({
+            key: "curvature", value: 0.01008, sourceNodeId: "record-" + (3 + candidateIndex),
+            sampleLocator: {attributeIndex: 4, fieldName: "curvature", candidateIndex}
+        });
+        const position = [11.5915, 48.176, 0];
+        const [geometry] = panel.getFeatureTreeDataFromModel([[{key: "Geometry", children: [{
+            key: 2, value: position, geometryOrdinal: 1, pointIndex: 2, children: [reading(0), reading(1)]
+        }]}]]);
+        const vertex = geometry.children[0];
+        const [first, second] = vertex.children;
+        const neighbour = {data: {...second.data, mapTileKey: "Features:Map:Lane:43"}};
+        panel.highlightSelectedInspectionTarget([neighbour, geometry]);
+        expect(second.data).toMatchObject({hoverId: exact, pointSelected: true, inspectionFocus: true,
+            selectionHighlight: "strong", vertexPosition: position, sourceNodeId: "feature-0:record-4"});
+        expect(first.data).toMatchObject({pointSelected: false, vertexPosition: position, sourceNodeId: "feature-0:record-3"});
+        expect(first.data.selectionHighlight).toBeUndefined();
+        expect(neighbour.data.inspectionFocus).toBeUndefined();
+        expect(neighbour.data.selectionHighlight).toBeUndefined();
+        expect(vertex.expanded).toBe(true);
+    });
+
     it("opens the current host at the picked geometry and vertex ordinals", () => {
         const model = vi.fn(() => []);
         const component = Object.create(FeaturePanelComponent.prototype) as any;

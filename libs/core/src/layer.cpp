@@ -945,6 +945,8 @@ NativeJsValue TileSubsetLayer::entryRange(
         if (point) {
             entry.set("geometryOrdinal", JsValue(point->geometryOrdinal()));
             entry.set("pointIndex", JsValue(point->pointIndex()));
+            if (auto sample = point->sampleLocator())
+                entry.set("sampleLocator", JsValue::fromSampleLocator(*sample));
         }
         entries.push(entry);
     };
@@ -1193,6 +1195,8 @@ NativeJsValue TileSubsetLayer::resolvePick(
             result.set("scope", JsValue("shapepoint"));
             result.set("geometryOrdinal", JsValue(entry->geometryOrdinal()));
             result.set("pointIndex", JsValue(entry->pointIndex()));
+            if (auto sample = entry->sampleLocator())
+                result.set("sampleLocator", JsValue::fromSampleLocator(*sample));
             auto const position = entry->position();
             result.set("vertexPosition", JsValue::List({JsValue(position.x), JsValue(position.y), JsValue(position.z)}));
             result.set("sourceId", JsValue(source->sourceId_));
@@ -1422,6 +1426,22 @@ NativeJsValue TileSubsetLayer::findShapePointPickReferences(
     uint32_t pointIndex,
     std::string const& sourceId) const
 {
+    return findVertexRows(featureId, geometryOrdinal, pointIndex, sourceId, nullptr);
+}
+
+NativeJsValue TileSubsetLayer::findShapePointSamplePickReferences(
+    std::string const& featureId, uint32_t geometryOrdinal, uint32_t pointIndex,
+    std::string const& sourceId, uint32_t attributeIndex, std::string const& fieldName,
+    uint32_t candidateIndex) const
+{
+    mapget::ShapePointSampleLocator sample{attributeIndex, fieldName, candidateIndex};
+    return findVertexRows(featureId, geometryOrdinal, pointIndex, sourceId, &sample);
+}
+
+NativeJsValue TileSubsetLayer::findVertexRows(
+    std::string const& featureId, uint32_t geometryOrdinal, uint32_t pointIndex,
+    std::string const& sourceId, mapget::ShapePointSampleLocator const* sample) const
+{
     auto result = JsValue::List();
     auto const* source = model_->localSourceDependency();
     if (!source || source->sourceId_ != sourceId) {
@@ -1443,13 +1463,16 @@ NativeJsValue TileSubsetLayer::findShapePointPickReferences(
             if (!id || id->externalMapId() || id->toString() != featureId) {
                 return true;
             }
+            auto const locator = entry->sampleLocator();
+            if (sample && locator != *sample) return true;
             result.push(JsValue::Dict({
                 {"channelOrdinal", JsValue(currentChannel)},
                 {"entryOrdinal", JsValue(currentRow)},
                 {"endpointRole", JsValue(0U)},
             }));
-            // A single vertex occurs at most once per channel. A geometry can have many.
-            return !pointIndex;
+            // A vertex target includes every reading. An exact sample or ordinary
+            // vertex has at most one matching row in this channel.
+            return !sample && locator.has_value();
         });
         return true;
     });

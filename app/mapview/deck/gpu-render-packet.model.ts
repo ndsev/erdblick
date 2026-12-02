@@ -3,7 +3,7 @@
  * The packet model exposes typed record ranges without owning GPU resources
  * or constructing the scene that consumes them.
  */
-export const GPU_RENDER_PACKET_ABI_VERSION = 20;
+export const GPU_RENDER_PACKET_ABI_VERSION = 21;
 export const GPU_RENDER_PACKET_HEADER_BYTES = 160;
 // One oversized fragment is still admitted by itself, so this ceiling is also
 // the maximum unavoidable geometry upload burst from one admission task.
@@ -615,7 +615,7 @@ export class GpuRenderPacketView {
                     ? 84
                     : 76
                   : -1
-                : (flags & GpuMaterialFlag.PointTangent) ? 56 : expectedStrides[kind];
+                : (flags & GpuMaterialFlag.PointTangent) ? 64 : expectedStrides[kind];
       if (
         expectedStride !== recordStride ||
         recordCount * recordStride !== recordsBytes ||

@@ -147,7 +147,8 @@ export class StyleRecordEditorComponent implements OnChanges {
 
     get effectiveScope(): StyleRuleScope {
         const value = this.record === "rule" && this.path.length === 2 ? this.model.value(this.fieldPath("scope")) : this.scope;
-        return value === "attribute" || value === "relation" || value === "shapepoint" ? value : "feature";
+        return value === "attribute" || value === "relation" || value === "shapepoint" ||
+            value === "shapepoint-attribute" ? value : "feature";
     }
 
     /** Endpoint substyles run on features; other nested records retain their rule's entry context. */
@@ -166,9 +167,13 @@ export class StyleRecordEditorComponent implements OnChanges {
             if (!present && definition.topLevel && this.path.length !== 2) continue;
             // Keep an invalid authored field editable so the user can remove it.
             // A new point rule offers the controls that evaluate at each vertex.
-            if (!present && this.effectiveScope === "shapepoint" &&
-                (key.startsWith("attribute-") || key.startsWith("relation-"))) continue;
-            if (!present && key === "point-filter" && this.effectiveScope !== "shapepoint") continue;
+            const sampleScope = this.effectiveScope === "shapepoint-attribute";
+            const pointScope = this.effectiveScope === "shapepoint" || sampleScope;
+            if (!present && pointScope && (key.startsWith("attribute-") || key.startsWith("relation-"))) {
+                if (!sampleScope || !["attribute-type", "attribute-layer-type", "attribute-point-series-field"].includes(key)) continue;
+            }
+            if (!present && key === "point-filter" && !pointScope) continue;
+            if (!present && key === "attribute-point-series-field" && !sampleScope) continue;
             if (!present && this.record === "rule" && this.path.length === 2
                 && this.model.value(this.fieldPath("scope")) === "relation"
                 && (key === "all-of" || key === "first-of")) continue;

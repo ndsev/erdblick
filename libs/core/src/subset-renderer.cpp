@@ -397,11 +397,12 @@ double resolvedZIndex(
 /** Convert the original line bearing and style offset to one GPU instance.
  * A disabled stroke or an isolated vertex has no oriented drawing or pick. */
 std::optional<GpuPointTangent> projectedTangent(
-    FeatureStyleRule::PointTangent const& stroke, BoundEvalFun const& pointEval)
+    FeatureStyleRule::PointTangent const& stroke, BoundEvalFun const& pointEval, float offsetAlongLinePixels)
 {
     if (stroke.mode == FeatureStyleRule::TangentMode::None || stroke.length <= 0 || stroke.thickness <= 0)
         return {};
-    auto heading = pointEval.evaluate("$heading");
+    static const std::string headingField = "$heading";
+    auto heading = pointEval.evaluate(headingField);
     double degrees;
     if (heading.isa(simfil::ValueType::Float))
         degrees = heading.as<simfil::ValueType::Float>();
@@ -416,7 +417,9 @@ std::optional<GpuPointTangent> projectedTangent(
         .headingRadians = static_cast<float>(glm::radians(std::remainder(degrees + stroke.angle, 360.))),
         .thickness = stroke.thickness,
         .mode = static_cast<float>(stroke.mode),
-        .unitFlags = static_cast<float>(flags)
+        .unitFlags = static_cast<float>(flags),
+        .angleFromSourceRadians = static_cast<float>(glm::radians(std::remainder(double(stroke.angle), 360.))),
+        .offsetAlongLinePixels = offsetAlongLinePixels
     };
 }
 
@@ -894,6 +897,10 @@ void TileSubsetLayerRenderer::run()
                         });
                     break;
                 case mapget::Scope::ShapePoint:
+                    if (binding.rules.front()->scope() == FeatureStyleRule::ShapePointAttribute) {
+                        renderPointSeriesChannel(currentChannelOrdinal, binding, channel);
+                        break;
+                    }
                     channel->forEachShapePointEntry([&](auto const& entry) {
                         renderShapePoint(currentChannelOrdinal, entryOrdinal++, binding, entry);
                         return true;
@@ -937,6 +944,26 @@ void TileSubsetLayerRenderer::run()
             .entryOrdinal = pick.entryOrdinal,
             .endpointRole = pick.endpointRole,
         });
+    }
+    // Field binding and sample resolution happen on the server. An ambiguous
+    // binding can produce no rows at all, so report its issue independently of
+    // geometry emission. The channel ties it back to the authored style rule.
+    for (auto const& issue : subset_->issues()) {
+        for (auto const* rule : rulesForChannel(issue.channelId_)) {
+            if (rule->scope() != FeatureStyleRule::ShapePointAttribute)
+                continue;
+            bool const ambiguousField = issue.expression_ == "pointSeries.field";
+            gpuPacketBuilder_.appendRuntimeIssue({
+                .contributionIndex = 0U,
+                .ruleIndex = rule->index(),
+                .occurrenceCount = issue.occurrenceCount_,
+                .property = ambiguousField ? "attribute-point-series-field" : "scope",
+                .expression = ambiguousField ? std::string{} : issue.expression_,
+                .message = ambiguousField
+                    ? issue.message_ + ". Set attribute-point-series-field on this rule."
+                    : issue.message_,
+            });
+        }
     }
     for (auto const& issue : runtimeIssues_) {
         gpuPacketBuilder_.appendRuntimeIssue({
@@ -1488,11 +1515,35 @@ void TileSubsetLayerRenderer::renderAttribute(
         &hostEval);
 }
 
+void TileSubsetLayerRenderer::renderPointSeriesChannel(
+    uint32_t channelOrdinal, ChannelBinding const& binding,
+    mapget::model_ptr<mapget::TileSubsetChannel> const& channel)
+{
+    // Keep an equal reading pickable even when its neighbour has exactly the same
+    // colour, length and heading. Source and pick coordinates remain at the vertex.
+    constexpr float spacingPixels = 12.0F;
+    const auto count = channel->entryCount();
+    for (uint32_t first = 0; first < count;) {
+        auto vertex = channel->shapePointEntryAt(first);
+        uint32_t end = first + 1;
+        while (end < count && vertex->sameVertex(*channel->shapePointEntryAt(end))) ++end;
+
+        const float middle = static_cast<float>(end - first - 1) * 0.5F;
+        for (auto index = first; index < end; ++index) {
+            const float offset = (static_cast<float>(index - first) - middle) * spacingPixels;
+            renderShapePoint(channelOrdinal, index, binding,
+                             index == first ? vertex : channel->shapePointEntryAt(index), offset);
+        }
+        first = end;
+    }
+}
+
 void TileSubsetLayerRenderer::renderShapePoint(
     uint32_t channelOrdinal,
     uint32_t entryOrdinal,
     ChannelBinding const& binding,
-    mapget::model_ptr<mapget::ShapePointEntry> const& entry)
+    mapget::model_ptr<mapget::ShapePointEntry> const& entry,
+    float offsetAlongLinePixels)
 {
     auto const featureId = entry->featureId();
     if (!featureId) {
@@ -1508,6 +1559,8 @@ void TileSubsetLayerRenderer::renderShapePoint(
         .featureType = featureId->typeId(),
         .sourceGeometryType = entry->sourceGeometryType(),
         .sourceGeometryName = geometryName,
+        .pointSeriesRule = binding.rules.front()->scope() == FeatureStyleRule::ShapePointAttribute
+            ? binding.rules.front() : nullptr,
     };
     ProjectedEvalState hostState;
     ProjectedEvalState pointState;
@@ -1521,7 +1574,7 @@ void TileSubsetLayerRenderer::renderShapePoint(
         auto const color = rule.color(pointEval);
         auto const label = rule.hasLabel() ? rule.labelText(pointEval) : std::string{};
         auto const tangent = color && rule.usesPointTangent()
-            ? projectedTangent(rule.pointTangent(), pointEval) : std::nullopt;
+            ? projectedTangent(rule.pointTangent(), pointEval, offsetAlongLinePixels) : std::nullopt;
         auto const drawMarker = color && !rule.usesPointTangent();
         if (!tangent && !drawMarker && label.empty()) {
             return;

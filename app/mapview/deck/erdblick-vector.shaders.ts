@@ -758,6 +758,7 @@ in uint instanceZIndex;
 in vec4 instanceColor;
 in uvec4 instanceMetadata;
 in vec4 instanceTangent;
+in vec2 instanceTangentSpread;
 out vec4 vColor;
 out vec2 vStroke;
 flat out vec4 vDimensions;
@@ -793,7 +794,15 @@ void main(void) {
   geometry.position = commonPosition;
   geometry.uv = positions.xy;
   gl_Position = clip;
-  gl_Position.xy += gpuScene_pixelSizeToNdc(direction * (x-origin) + normal * vStroke.y) * clip.w;
+  vec2 displacement = direction * (x-origin) + normal * vStroke.y;
+  if (instanceTangentSpread.y != 0.0) {
+    // Recover the source line from the stroke's projected east/north basis.
+    // Every reading at this vertex uses the same axis, including opposite bends.
+    float angle = instanceTangentSpread.x;
+    vec2 sourceLine = cos(angle) * a + sin(angle) * b;
+    displacement += sourceLine / max(length(sourceLine), 0.00000001) * instanceTangentSpread.y;
+  }
+  gl_Position.xy += gpuScene_pixelSizeToNdc(displacement) * clip.w;
   gpuScene_applyDepthBias(gl_Position, instanceZIndex, contribution);
   DECKGL_FILTER_GL_POSITION(gl_Position, geometry);
   vColor = vec4(instanceColor.rgb, instanceColor.a * layer.opacity);

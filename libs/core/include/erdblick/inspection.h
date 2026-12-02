@@ -72,6 +72,8 @@ public:
         std::string nodeId_;
         /** Only original Geometry coordinates can open a vertex. Synthetic validity points have no selector. */
         std::optional<std::pair<uint32_t, uint32_t>> shapePoint_;
+        /** Present on a decoded attribute value under its original vertex. */
+        std::optional<JsValue> sampleLocator_;
         /** Only these direct vertex children contribute a coordinate or a decoded reading to its summary. */
         enum class PointField : uint8_t { None, Coordinate, Measurement };
         PointField pointField_ = PointField::None;
@@ -306,12 +308,11 @@ public:
 
     std::string featureId_;
     std::optional<std::pair<uint32_t, uint32_t>> selectedPoint_;
-    // Only attached attributes with a point-series declaration can supply a vertex measurement.
-    // Several occurrences of one name share the same indexed lookup in the point context.
-    std::vector<std::pair<simfil::StringId, simfil::StringId>> measurementOwners_;
-    // A contributor links to the ordinary attribute tree in this very feature.
-    // Fill link IDs after finalizeTree assigns IDs to both ends.
-    std::vector<InspectionNode*> rawAttributes_;
+    /** Index the raw inspection rows of actual point-series owners by their original
+     * occurrence ordinal. Contributor paths start at this row; IDs are assigned
+     * after both the raw tree and the vertex rows have been constructed. */
+    struct PointAttributeSource { InspectionNode* row; std::string label; };
+    std::unordered_map<uint32_t, PointAttributeSource> pointAttributes_;
     std::vector<std::pair<InspectionNode*, InspectionNode const*>> sourceLinks_;
     /** Add one field per resolved sample from the attached point-series declarations. */
     void addVertexMeasurements(InspectionNode& vertex, mapget::ShapePointView const& point, bool detailed);
