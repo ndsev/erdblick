@@ -2564,7 +2564,9 @@ JsValue InspectionConverter::InspectionNode::toJsValue(std::string_view const& m
         }
         newDict.set("valueBubbles", bubbles);
     }
-    if (isArrayValue(type_) && (!children_.empty() || value_.type() == JsValue::Type::Null)) {
+    // A vertex expands into coordinates and measurements. Counting those fields
+    // would give a single map position a different badge as measurements change.
+    if (!shapePoint_ && isArrayValue(type_) && (!children_.empty() || value_.type() == JsValue::Type::Null)) {
         newDict.set("valueCount", JsValue(std::to_string(children_.size())));
     }
     if (!sourceDataRefs_.empty()) {
