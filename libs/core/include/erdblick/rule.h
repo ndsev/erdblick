@@ -430,6 +430,9 @@ public:
     /** Exact point-series output selected when an attribute declaration has several fields. */
     [[nodiscard]] auto const& attributePointSeriesField() const { return attributePointSeriesField_; }
 
+    /** Boolean style option that moves this point rule from viewport coverage to selected hosts. */
+    [[nodiscard]] auto const& selectedFeatureOption() const { return selectedFeatureOption_; }
+
     /** The optional predicate evaluated on an attribute occurrence or original vertex. */
     [[nodiscard]] std::optional<std::string> const& entryFilter() const;
 
@@ -705,6 +708,7 @@ private:
     std::optional<std::regex> attributeType_;
     std::optional<std::string> attributeTypePattern_;
     std::optional<std::string> attributePointSeriesField_;
+    std::optional<std::string> selectedFeatureOption_;
     std::optional<std::string> entryFilter_;
     std::optional<std::regex> attributeLayerType_;
     std::optional<std::string> attributeLayerTypePattern_;

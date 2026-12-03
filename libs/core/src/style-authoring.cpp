@@ -29,6 +29,7 @@ nlohmann::ordered_json const& styleAuthoringSchema()
           "filter": {"kind":"expression","group":"Common","help":"Feature predicate; in relation scope, evaluated on each relation ($source, $target, $twoway)."},
           "attribute-filter": {"kind":"expression","group":"Common","help":"Attribute/validity predicate ($feature, $name, $layer, $validityIndex)."},
           "point-filter": {"kind":"expression","group":"Common","help":"Keep original vertices matching this expression. In shapepoint-attribute scope, $sample describes the current attribute value."},
+          "selected-feature-option": {"kind":"string","group":"Matching","topLevel":true,"help":"Boolean option that restricts this point rule to features under inspection. The same rule draws every eligible vertex of each selected feature."},
           "color": {"kind":"color","group":"Common","exclusive":["color-expression","color-scale"]},
           "color-expression": {"kind":"expression","group":"Common","exclusive":["color","color-scale"]},
           "color-scale": {"kind":"record","record":"color-scale","group":"Common","exclusive":["color","color-expression"]},

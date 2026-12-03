@@ -5,7 +5,9 @@ import type { StyleFilterPlan } from "../../../app/mapdata/styled-mapget-layer.m
 import {
     hasAuthoredInteractionHighlight,
     interactionTargetKey,
+    planSelectedFeaturePoints,
     planRemoteInteractionHighlights,
+    stylePlanForCoverage,
     type InteractionHighlightTarget
 } from "../../../app/mapview/interaction-highlight-plan.util";
 import {tilePartition} from "../../../app/mapdata/partition.model";
@@ -42,6 +44,38 @@ const plan = (...channels: FilterChannelDefinition[]): StyleFilterPlan => ({
 });
 
 describe("remote interaction highlight planning", () => {
+    it("routes selected-only rules out of viewport coverage while independent point rules stay visible", () => {
+        const road = channel("feature");
+        const bend = channel("shapepoint-attribute");
+        const bar = channel("shapepoint");
+        const speed = channel("shapepoint", {channelId: "speed"});
+        const authored = {...plan(road, bend, bar, speed),
+            selectedFeatureOptions: {[bend.channelId]: "selectedOnly", [bar.channelId]: "selectedOnly"}};
+
+        expect(stylePlanForCoverage(authored, {}, "viewport").channels).toEqual(authored.channels);
+        expect(stylePlanForCoverage(authored, {selectedOnly: false}, "selected-feature").channels).toEqual([]);
+        expect(stylePlanForCoverage(authored, {selectedOnly: true}, "viewport")).toEqual(plan(road, speed));
+        expect(stylePlanForCoverage(authored, {selectedOnly: true}, "selected-feature")).toEqual(plan(bend, bar));
+    });
+
+    it("keeps all vertices of selected hosts, partitions by source tile and coalesces repeated picks", () => {
+        const authored = plan(channel("shapepoint-attribute", {featureFilter: "on", entryFilter: "$sample.value != null"}));
+        const plans = planSelectedFeaturePoints(authored, [
+            target("Lane.2:shapepoint#1.2:sample#4.1:curvature@survey"),
+            target("Lane.1"), target("Lane.2"), target("Lane.1", 43),
+            target("Lane.3:attribute#1"), target("Lane.4:relation#2"),
+            target("Lane.5:shapepoint#1.2@other")
+        ], "survey");
+        expect(plans.map(p => p.partitions)).toEqual([[tilePartition(42)], [tilePartition(43)]]);
+        expect(plans.map(p => p.plan.channels[0].featureFilter)).toEqual([
+            '(on) and (id == "Lane.1" or id == "Lane.2")', '(on) and (id == "Lane.1")'
+        ]);
+        for (const p of plans) {
+            expect(p.sourceId).toBe("survey");
+            expect(p.plan.channels[0].entryFilter).toBe("$sample.value != null");
+        }
+        expect(planSelectedFeaturePoints(authored, [], "survey")).toEqual([]);
+    });
     it("restricts a reading highlight to its source occurrence without narrowing an ordinary vertex rule", () => {
         const selected = target("Lane.71:shapepoint#1.2:sample#4.1:curvature@survey");
         const sample = channel("shapepoint-attribute", {pointSeries: {attributeType: "CURVATURE"}});

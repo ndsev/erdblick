@@ -9,6 +9,7 @@ import type { MapTileStreamFilterStatusPayload } from "./map-tile-stream.protoco
 export type PresentationKind =
     | "regular"
     | "search"
+    | "selected-feature"
     | "hover"
     | "selection"
     | "hover-details";
@@ -30,6 +31,8 @@ export interface StyleFilterPlan {
     valid: boolean;
     channels: FilterChannelDefinition[];
     issues: StyleFilterPlanIssue[];
+    /** Viewer-side routing from a point channel to its Boolean stylesheet option. */
+    selectedFeatureOptions?: Record<string, string>;
 }
 
 export type StyledMapgetLayerEvent =

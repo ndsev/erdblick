@@ -929,6 +929,11 @@ StyleFilterPlan planStyleFilter(
             continue;
         }
 
+        if (highlightMode == FeatureStyleRule::NoHighlight && rule.selectedFeatureOption()) {
+            // Each point rule owns one channel. Changing its coverage must preserve its
+            // channel ID, projection slots and pick identity in the ordinary renderer.
+            plan.selectedFeatureOptions.emplace(channel.channelId_, *rule.selectedFeatureOption());
+        }
         appendChannel(plan, std::move(channel), rule.index());
     }
 
@@ -948,11 +953,18 @@ NativeJsValue StyleFilterPlan::toJsValue() const
             {"message", JsValue(issue.message)},
         }));
     }
-    return *JsValue::Dict({
+    auto result = JsValue::Dict({
         {"valid", JsValue(valid)},
         {"channels", channelList},
         {"issues", issueList},
     });
+    if (!selectedFeatureOptions.empty()) {
+        auto switches = JsValue::Dict();
+        for (auto const& [channelId, option] : selectedFeatureOptions)
+            switches.set(channelId, JsValue(option));
+        result.set("selectedFeatureOptions", switches);
+    }
+    return *result;
 }
 
 }  // namespace erdblick

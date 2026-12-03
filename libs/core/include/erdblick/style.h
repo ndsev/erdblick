@@ -51,6 +51,8 @@ struct FeatureStyleOption
     NativeJsValue defaultValue_;
     std::string description_;
     bool internal_ = false;
+    /** Set by validated point rules, so an inactive style never needs a selection plan. */
+    bool selectsFeatures_ = false;
 
     /** Convert a persisted string value into the option's typed runtime representation. */
     template <class LambdaT>

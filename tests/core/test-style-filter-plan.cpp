@@ -61,6 +61,38 @@ rules:
     REQUIRE(parsed.isValid());
 }
 
+TEST_CASE("A point rule can follow the selection while keeping its ordinary render channel", "[erdblick.style-plan]")
+{
+    auto parsed = style(R"yaml(
+name: Selected vertices
+version: 2
+options:
+  - {id: selectedOnly, label: Selected only, type: bool, default: false}
+  - {id: thickness, label: Width, type: string, default: thin}
+rules:
+  - {type: Road, geometry: line}
+  - {type: Road, scope: shapepoint, geometry: line, selected-feature-option: selectedOnly}
+  - {type: Road, scope: shapepoint-attribute, geometry: line, selected-feature-option: selectedOnly}
+  - {type: Road, scope: shapepoint, geometry: line, selected-feature-option: misspelled}
+  - {type: Road, scope: shapepoint, geometry: line, selected-feature-option: thickness}
+  - {type: Road, scope: shapepoint, mode: hover, geometry: line, selected-feature-option: selectedOnly}
+  - {type: Road, scope: feature, geometry: line, selected-feature-option: selectedOnly}
+)yaml");
+    CAPTURE(parsed.validationReport().dump());
+    REQUIRE(parsed.isValid());
+    CHECK(parsed.rules().size() == 3);
+    REQUIRE(parsed.options().size() == 2);
+    CHECK(parsed.options().front().selectsFeatures_);
+    CHECK_FALSE(parsed.options().back().selectsFeatures_);
+    auto plan = planStyleFilter(parsed, *plannerLayerInfo(), FeatureStyleRule::NoHighlight, 7);
+    REQUIRE(plan.valid);
+    REQUIRE(plan.channels.size() == 3);
+    CHECK(plan.selectedFeatureOptions.size() == 2);
+    CHECK(plan.selectedFeatureOptions.at(plan.channels[1].channelId_) == "selectedOnly");
+    CHECK(plan.selectedFeatureOptions.at(plan.channels[2].channelId_) == "selectedOnly");
+    CHECK_FALSE(plan.selectedFeatureOptions.contains(plan.channels[0].channelId_));
+}
+
 TEST_CASE(
     "Style fidelity is parsed only as canonical LOD range shorthand",
     "[erdblick.style-plan][lod]")

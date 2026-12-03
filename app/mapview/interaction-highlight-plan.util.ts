@@ -52,6 +52,57 @@ function restrictExpression(
         : restriction;
 }
 
+/** Split ordinary point rules by their per-view coverage switch before opening either subscription. */
+export function stylePlanForCoverage(
+    plan: StyleFilterPlan,
+    bindings: Readonly<Record<string, unknown>>,
+    coverage: "viewport" | "selected-feature"
+): StyleFilterPlan {
+    if (!plan.selectedFeatureOptions) {
+        return coverage === "viewport" ? plan : {...plan, channels: []};
+    }
+    const {selectedFeatureOptions, ...requestPlan} = plan;
+    return {...requestPlan, channels: plan.channels.filter(channel => {
+        const option = selectedFeatureOptions[channel.channelId];
+        const followsSelection = option !== undefined && bindings[option] === true;
+        return followsSelection === (coverage === "selected-feature");
+    })};
+}
+
+/**
+ * Draw all eligible vertices of each selected host. A vertex or one of its readings
+ * identifies the same host as a feature pick. Keep IDs paired with their source
+ * partition so two tiles containing the same canonical ID cannot select each other.
+ */
+export function planSelectedFeaturePoints(
+    plan: StyleFilterPlan,
+    features: readonly InteractionHighlightTarget[],
+    sourceId: string
+): RemoteInteractionHighlightPlan[] {
+    if (!plan.channels.length) return [];
+    const hostsByPartition = new Map<string, {partition: PartitionId; hosts: Set<string>}>();
+    for (const feature of features) {
+        const target = parseFeatureInspectionTarget(feature.featureId);
+        if (target.scope !== "feature" && !(target.scope === "shapepoint" && target.sourceId === sourceId)) continue;
+        const key = partitionKey(feature.partition);
+        let group = hostsByPartition.get(key);
+        if (!group) {
+            group = {partition: feature.partition, hosts: new Set()};
+            hostsByPartition.set(key, group);
+        }
+        group.hosts.add(target.baseFeatureId);
+    }
+    return [...hostsByPartition.values()].map(({partition, hosts}) => {
+        const predicate = [...hosts].sort().map(id => `id == ${JSON.stringify(id)}`).join(" or ");
+        // Mapget checks featureFilter before constructing any point/attribute context.
+        // Its roots parameter addresses relation traversal, so it cannot scope these channels.
+        const channels = plan.channels.map(channel => ({
+            ...channel, featureFilter: restrictExpression(channel.featureFilter, predicate)
+        }));
+        return {plan: {...plan, channels}, partitions: [partition], sourceId, roots: []};
+    });
+}
+
 /** Builds an entry restriction for one exact attribute target. */
 function attributeEntryRestriction(
     target: ResolvedInteractionTarget & {

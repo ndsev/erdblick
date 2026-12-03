@@ -738,6 +738,9 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
     if (yaml["attribute-point-series-field"].IsDefined()) {
         attributePointSeriesField_ = yaml["attribute-point-series-field"].as<std::string>();
     }
+    if (auto option = yaml["selected-feature-option"]) {
+        selectedFeatureOption_ = option.as<std::string>();
+    }
     auto entryFilter = yaml[isShapePointScope() ? "point-filter" : "attribute-filter"];
     if (entryFilter.IsDefined()) {
         entryFilter_ = entryFilter.as<std::string>();

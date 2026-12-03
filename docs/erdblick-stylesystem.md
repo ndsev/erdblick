@@ -384,6 +384,19 @@ Expand it to see the decoded value, unit, source codes and interpolation weights
 inspection works with the style switched off. A saved selection opens the same
 geometry and vertex indices on the current feature from that datasource.
 
+To limit a point rule to features under inspection, set `selected-feature-option`
+to the ID of a Boolean stylesheet option. When it is on, the viewer requests
+the selected hosts in their source partitions and applies the rule at full
+detail. Selecting a vertex or one of its readings draws the eligible points
+along the same feature. Closing its inspection releases that coverage.
+When the switch is off, the rule follows the usual viewport and LOD.
+
+For example, a rule with `selected-feature-option: selectedOnly` and
+`filter: showCurvature or selectedOnly` can be used in both places. A preset
+that enables curvature everywhere sets `showCurvature` to true and
+`selectedOnly` to false. Omit `selectedOnly` from other presets to preserve
+the user's choice.
+
 ### Drawing and picking individual readings
 
 A lane endpoint can carry one curvature for each incoming or outgoing lane.

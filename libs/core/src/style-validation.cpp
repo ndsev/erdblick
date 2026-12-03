@@ -1568,6 +1568,12 @@ bool validateStyleRuleYamlImpl(
         topScope == "shapepoint-attribute";
     const bool pointScope = sampleScope || context == RuleValidationContext::ShapePointBranch ||
         topScope == "shapepoint";
+    if (auto option = ruleYaml["selected-feature-option"]) {
+        if (context != RuleValidationContext::TopLevel || !pointScope || !option.IsScalar()) {
+            rejectRemoved("selected-feature-option",
+                          "Name a Boolean option on a top-level shapepoint or shapepoint-attribute rule.");
+        }
+    }
     if (pointScope) {
         for (auto const& item : ruleYaml) {
             if (!item.first.IsScalar()) continue;

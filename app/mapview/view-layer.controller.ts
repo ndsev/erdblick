@@ -9,6 +9,7 @@ import type {
 } from "../inspection/inspection-selection.service";
 import type { InspectionPanelModel, TileFeatureId } from "../inspection/inspection.model";
 import { coreLib } from "../integrations/wasm.adapter";
+import type {HighlightMode} from "../../build/libs/core/erdblick-core";
 import type { FilterTileState } from "../mapdata/filter-tile-state.model";
 import type { HoverDetailService } from "../mapdata/hover-detail.service";
 import type { MapDataService } from "../mapdata/mapdata.service";
@@ -49,7 +50,9 @@ import {
 import {
     hasAuthoredInteractionHighlight,
     interactionTargetKey,
-    planRemoteInteractionHighlights
+    planRemoteInteractionHighlights,
+    planSelectedFeaturePoints,
+    stylePlanForCoverage
 } from "./interaction-highlight-plan.util";
 import {
     MapViewService,
@@ -601,13 +604,16 @@ export class ViewLayerController {
                     level,
                     style.featureLayerStyle
                 );
-                const plan = this.mapInfo.planStyleFilter(
+                const rawPlan = this.mapInfo.planStyleFilter(
                     style.featureLayerStyle,
                     mapgetLayer.mapId,
                     mapgetLayer.layerId,
                     coreLib.HighlightMode.NO_HIGHLIGHT.value,
                     plannedLod
                 ) as StyleFilterPlan;
+                if (!rawPlan.channels.length) continue;
+                const options = this.styleBindings(mapgetLayer, style);
+                const plan = stylePlanForCoverage(rawPlan, options, "viewport");
                 // One preference controls both server and worker sampling. An authored
                 // quota must not silently discard more points than the user selected.
                 const pointCloud = this.renderService.pointCloudPolicy;
@@ -625,12 +631,6 @@ export class ViewLayerController {
                     style,
                     planSignature
                 );
-                const options = this.mapInfo.maps.getLayerStyleOptions(
-                    this.viewIndex,
-                    mapgetLayer.mapId,
-                    mapgetLayer.layerId,
-                    style.id
-                ) ?? {};
                 if (vertices) {
                     const byLayer = this.geometrySelectors.get(style) ?? new WeakMap();
                     this.geometrySelectors.set(style, byLayer);
@@ -656,10 +656,7 @@ export class ViewLayerController {
                     plannedLod,
                     plan,
                     planSignature,
-                    replacementSlot: this.regularReplacementSlot(
-                        mapgetLayer,
-                        style
-                    )
+                    replacementSlot: this.regularReplacementSlot(mapgetLayer, style, options)
                 });
             }
             if (vertices) {
@@ -788,6 +785,7 @@ export class ViewLayerController {
                 }
             }
             owned.layer.styleOrder = next.styleOrder;
+            owned.replacementSlot = next.replacementSlot;
             owned.replacementPartitionKeys =
                 new Set(next.priorityPartitions.map(partitionKey));
             owned.layer.setOptions(next.options);
@@ -984,12 +982,36 @@ export class ViewLayerController {
         return sipHash64Hex(JSON.stringify(plan));
     }
 
-    /** Build the stable handover slot shared by successive style incarnations. */
+    /** Read this view's bindings, including the scope default before the layer options have loaded. */
+    private styleBindings(mapgetLayer: MapgetLayer, style: ErdblickStyle): Record<string, boolean | number | string> {
+        const bindings = this.mapInfo.maps.getLayerStyleOptions(
+            this.viewIndex, mapgetLayer.mapId, mapgetLayer.layerId, style.id
+        ) ?? {};
+        for (const option of style.options) {
+            if (option.selectsFeatures && bindings[option.id] === undefined)
+                bindings[option.id] = option.defaultValue;
+        }
+        return bindings;
+    }
+
+    /**
+     * Successive levels of detail can share their last available tiles while loading.
+     * Switching point coverage must retire the old viewport glyphs immediately, even
+     * when another style or level of detail previously left tiles waiting for a replacement.
+     */
     private regularReplacementSlot(
         mapgetLayer: MapgetLayer,
-        style: ErdblickStyle
+        style: ErdblickStyle,
+        bindings?: Readonly<Record<string, unknown>>
     ): string {
-        return `${mapgetLayer.key}/regular/${style.id}`;
+        let slot = `${mapgetLayer.key}/regular/${style.id}`;
+        if (bindings) {
+            for (const option of style.options) {
+                if (option.selectsFeatures && bindings[option.id] === true)
+                    slot += `/selected/${encodeURIComponent(option.id)}`;
+            }
+        }
+        return slot;
     }
 
     /**
@@ -1058,11 +1080,11 @@ export class ViewLayerController {
         const selectedTargets = this.inspection.selectionIdsTopic.getValue()
             .flatMap(panel => panel.features);
         const groups: Array<{
-            kind: "selection" | "hover";
+            kind: "selection" | "hover" | "selected-feature";
             id: string;
             color?: string;
             features: TileFeatureId[];
-            mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT;
+            mode: HighlightMode;
         }> = [
                 ...this.inspection.selectionIdsTopic.getValue().map(
                     (panel: InspectionPanelModel<TileFeatureId>) => ({
@@ -1073,6 +1095,14 @@ export class ViewLayerController {
                         mode: coreLib.HighlightMode.SELECTION_HIGHLIGHT
                     })
                 ),
+                {
+                    // Several panels may inspect different vertices of the same host.
+                    // They share one set of ordinary, independently pickable point glyphs.
+                    kind: "selected-feature",
+                    id: "hosts",
+                    features: selectedTargets,
+                    mode: coreLib.HighlightMode.NO_HIGHLIGHT
+                },
                 {
                     kind: "hover",
                     id: "current",
@@ -1089,8 +1119,8 @@ export class ViewLayerController {
         const desired = new Map<string, {
             mapgetLayer: MapgetLayer;
             style: ErdblickStyle;
-            mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT;
-            presentationKind: "selection" | "hover";
+            mode: HighlightMode;
+            presentationKind: "selection" | "hover" | "selected-feature";
             presentationId: string;
             options: Record<string, boolean | number | string>;
             plan: StyleFilterPlan;
@@ -1134,23 +1164,20 @@ export class ViewLayerController {
                     styleIndex < orderedStyles.length;
                     ++styleIndex) {
                     const style = orderedStyles[styleIndex];
+                    const selectedHost = group.kind === "selected-feature";
+                    // Most styles have no selected-host rules. Skip their WASM plans,
+                    // option hashes and presence scans on ordinary selection changes.
+                    if (selectedHost && !style.options.some(option => option.selectsFeatures)) continue;
                     if (!this.hasInteractionLayerAffinity(
                         style,
                         mapgetLayer.layerId
                     )) {
                         continue;
                     }
-                    const options = {
-                        ...(this.mapInfo.maps.getLayerStyleOptions(
-                            this.viewIndex,
-                            mapgetLayer.mapId,
-                            mapgetLayer.layerId,
-                            style.id
-                        ) ?? {})
-                    };
-                    if (group.color) {
-                        options["selectableFeatureHighlightColor"] = group.color;
-                    }
+                    const bindings = this.styleBindings(mapgetLayer, style);
+                    if (selectedHost && !style.options.some(option =>
+                        option.selectsFeatures && bindings[option.id] === true)) continue;
+                    const options = group.color ? {...bindings, selectableFeatureHighlightColor: group.color} : bindings;
                     const remoteAllowed = group.kind !== "hover" ||
                         this.inspection.remoteHoverHighlightAllowed;
                     const targetLevel = features[0].partition.kind === "tile"
@@ -1162,7 +1189,9 @@ export class ViewLayerController {
                             mapgetLayer.mapId,
                             mapgetLayer.layerId
                         );
-                    const plannedLod = this.viewState.styleLod(
+                    // Selection work is bounded by the chosen hosts. Even with many tiles
+                    // on screen, use the detail level at which individual vertices are drawn.
+                    const plannedLod = selectedHost ? MAX_STYLE_LOD : this.viewState.styleLod(
                         this.viewIndex,
                         targetLevel,
                         style.featureLayerStyle
@@ -1170,7 +1199,7 @@ export class ViewLayerController {
                     const optionsSignature = sipHash64Hex(
                         JSON.stringify(options)
                     );
-                    const effect = this.interactionEffect(
+                    const effect = selectedHost ? null : this.interactionEffect(
                         style,
                         group.mode,
                         options,
@@ -1199,11 +1228,10 @@ export class ViewLayerController {
                             plannedLod
                         );
                         if (rawPlan) {
-                            remotePlans = planRemoteInteractionHighlights(
-                                rawPlan,
-                                features,
-                                { localTargetKeys }
-                            );
+                            remotePlans = selectedHost
+                                ? planSelectedFeaturePoints(stylePlanForCoverage(rawPlan, options, "selected-feature"),
+                                    features, mapgetLayer.sourceId)
+                                : planRemoteInteractionHighlights(rawPlan, features, {localTargetKeys});
                         }
                     }
                     if (effect) {
@@ -1307,7 +1335,7 @@ export class ViewLayerController {
 
         for (const [key, owned] of [...this.styledLayers]) {
             const kind = owned.layer.identity.presentationKind;
-            if (kind !== "selection" && kind !== "hover") {
+            if (kind !== "selection" && kind !== "hover" && kind !== "selected-feature") {
                 continue;
             }
             const next = desired.get(key);
@@ -1411,7 +1439,7 @@ export class ViewLayerController {
     private interactionFilterPlan(
         style: ErdblickStyle,
         mapgetLayer: MapgetLayer,
-        mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT,
+        mode: HighlightMode,
         lod: number
     ): StyleFilterPlan | null {
         let byContext = this.interactionFilterPlanCache.get(style);
@@ -1447,7 +1475,7 @@ export class ViewLayerController {
     /** Memoizes one expression-free interaction material per style option state. */
     private interactionEffect(
         style: ErdblickStyle,
-        mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT,
+        mode: HighlightMode,
         options: Readonly<Record<string, boolean | number | string>>,
         optionsSignature: string
     ): DeckInteractionEffect | null {

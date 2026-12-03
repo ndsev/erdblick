@@ -76,7 +76,7 @@ describe("ViewLayerController", () => {
             {mapTileKey: "tile", featureId: "Lane.2:relation#3"}
         ];
         const mapgetLayer = {key: "Map/Lane", mapId: "Map", layerId: "Lane"};
-        const style = {id: "DrivePaths", source: "style", sourceRef: {}};
+        const style = {id: "DrivePaths", source: "style", sourceRef: {}, options: []};
         controller.viewIndex = 0;
         controller.inspection = {
             selectionIdsTopic: {getValue: () => [{id: 1, features}]},
@@ -217,6 +217,23 @@ describe("ViewLayerController", () => {
             {visible: true}
         ]);
         expect(controller.lastInteractionViewportSignature).toBe("hover");
+    });
+
+    it("only keeps viewport tiles as a loading fallback within the same selected-feature scope", () => {
+        const controller = Object.create(ViewLayerController.prototype) as any;
+        const layer = {key: "Munich/Lane"};
+        const style = {id: "Lanes", options: [
+            {id: "selected", selectsFeatures: true, defaultValue: true}, {id: "color"}
+        ]};
+        controller.mapInfo = {maps: {getLayerStyleOptions: vi.fn(() => undefined)}};
+        const initial = controller.styleBindings(layer, style);
+        expect(initial).toEqual({selected: true});
+        const selected = controller.regularReplacementSlot(layer, style, initial);
+        expect(controller.regularReplacementSlot(layer, style, {...initial, color: "red"})).toBe(selected);
+        controller.mapInfo.maps.getLayerStyleOptions.mockReturnValue({selected: false});
+        const viewport = controller.styleBindings(layer, style);
+        expect(viewport).toEqual({selected: false});
+        expect(controller.regularReplacementSlot(layer, style, viewport)).not.toBe(selected);
     });
 
     it("does not scan replacement coverage when no fallback exists", () => {
