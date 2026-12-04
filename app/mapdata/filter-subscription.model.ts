@@ -3,8 +3,10 @@
  * These contracts describe a presentation subscription independently of its
  * network client; the transport service supplies delivery and release callbacks.
  */
+import type {SpatialExtentPolicy} from "./spatial-extent.model";
 import type { MapTileStreamFilterStatusPayload } from "./map-tile-stream.protocol";
 import {
+    parsePartition,
     partitionJson,
     partitionKey,
     partitionsEqual,
@@ -49,6 +51,7 @@ export interface FilterSubscriptionDefinition {
     sourceId?: string;
     channels: FilterChannelDefinition[];
     bindings?: Record<string, FilterBindingValue>;
+    spatialExtentPolicy?: SpatialExtentPolicy;
 }
 
 /** Mutable output demand for one filter definition. Order is significant. */
@@ -144,6 +147,7 @@ function cloneDefinition(definition: FilterSubscriptionDefinition): FilterSubscr
         layerId: definition.layerId,
         ...(definition.sourceId ? {sourceId: definition.sourceId} : {}),
         channels: structuredClone(definition.channels),
+        ...(definition.spatialExtentPolicy ? {spatialExtentPolicy: structuredClone(definition.spatialExtentPolicy)} : {}),
         bindings: {...(definition.bindings ?? {})}
     };
 }
@@ -545,7 +549,16 @@ export class FilterSubscriptionRef {
             status.generation !== this.generationValue) {
             return;
         }
+        const excluded = (status.excludedPartitions ?? []).map(parsePartition);
+        for (const partition of excluded) {
+            const key = partitionKey(partition);
+            this.pendingPartitionKeys.delete(key);
+            this.acceptedValueVersionsByPartition.delete(key);
+            this.expiredWhileSuspended.delete(key);
+        }
+        if (excluded.length) this.owner.cancelFilterPartitionExpiries?.(this, excluded);
         this.callbacks.onStatus?.(status);
+        if (excluded.length) this.owner.updateFilterSubscription(this, false);
     }
 
     /** Internal transport error boundary for malformed or failed deliveries. */

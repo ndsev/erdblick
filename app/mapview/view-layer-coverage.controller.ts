@@ -3,6 +3,7 @@
  * visible-tile array. Object layers discover members asynchronously at the
  * datasource’s association level, with expiry and retry scoped to this view.
  */
+import type {SpatialRequestContext} from "../mapdata/spatial-extent.model";
 import type {MapgetLayer} from "../mapdata/mapget-layer.model";
 import type {MapTileStreamService} from "../mapdata/map-tile-stream.service";
 import {tilePartition, type PartitionId} from "../mapdata/partition.model";
@@ -19,7 +20,7 @@ export class ViewLayerCoverage {
     private disposed = false;
 
     constructor(
-        private readonly visibleTiles: (level: number) => readonly number[],
+        private readonly visibleTiles: (layer: MapgetLayer, level: number) => readonly number[],
         private readonly discover: MapTileStreamService["discoverObjectPartitions"],
         private readonly scheduleReconcile: () => void
     ) {}
@@ -55,14 +56,14 @@ export class ViewLayerCoverage {
      * coverage and retries after one second.
      */
     objectPartitionsForViewport(
-        layer: MapgetLayer
+        layer: MapgetLayer, context: SpatialRequestContext
     ): readonly PartitionId[] {
         const level = layer.tileAssociationLevel;
         if (level === null) {
             return [];
         }
-        const discoveryTileIds = this.visibleTiles(level);
-        const signature = discoveryTileIds.join(",");
+        const discoveryTileIds = this.visibleTiles(layer, level);
+        const signature = context.revision + ":" + discoveryTileIds.join(",");
         const state = this.objectCoverageByLayer.get(layer) ?? {
             discoverySignature: "", requestVersion: 0, partitions: [], timer: null
         };
@@ -76,7 +77,11 @@ export class ViewLayerCoverage {
             clearTimeout(state.timer);
             state.timer = null;
         }
-        void this.discover(layer, discoveryTileIds)
+        if (!discoveryTileIds.length) {
+            state.partitions = [];
+            return state.partitions;
+        }
+        void this.discover(layer, discoveryTileIds, context)
             .then(coverage => {
                 if (this.disposed || state.requestVersion !== requestVersion ||
                     state.discoverySignature !== signature) {

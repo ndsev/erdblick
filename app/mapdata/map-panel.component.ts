@@ -1,3 +1,5 @@
+import type {SpatialExtentBounds} from "./spatial-extent.model";
+import {SpatialExtentFocus} from "./spatial-extent-focus.presentation";
 import {stylePickerColor} from "../mapstyle/style-color.util";
 import { Component, OnDestroy, output, ViewChild } from "@angular/core";
 import { MenuItem, TreeNode } from "primeng/api";
@@ -330,7 +332,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                        emptyFilterMessage="No matching metadata"
                                                        scrollHeight="min(24rem, calc(100vh - 10rem))"
                                                        [ngModel]="null"
-                                                       (onChange)="inspectMetadataLayer($event.value, metadataPopover)">
+                                                       (onChange)="inspectMetadataLayer($event.value, metadataPopover, index)">
                                                 <ng-template let-option pTemplate="item">
                                                     <span class="metadata-layer-option"
                                                           [title]="option.label">{{ option.label }}</span>
@@ -389,14 +391,34 @@ const MAP_FILTER_DELAY_MS = 300;
                                                               [disabled]="dataSourceStatus(node.info) !== 'ready'"
                                                               [attr.aria-label]="'Map preset for ' + node.id"/>
                                                 }
-                                                <p-button onEnterClick (click)="focus($event, index, mapCoverage(node.id))"
+                                                <p-button onEnterClick (click)="focusMap($event, index, node.id)"
                                                           label="" pTooltip="Focus on map" tooltipPosition="bottom"
                                                           [style]="{'padding-left': '0', 'padding-right': '0'}"
                                                           tabindex="0"
-                                                          *ngIf="mapCoverage(node.id).length">
+                                                          *ngIf="node.canFocus">
                                                     <span class="material-symbols-outlined"
                                                           style="font-size: 1.2em; margin: 0 auto;">center_focus_strong</span>
                                                         </p-button>
+                                                <p-button data-testid="map-spatial-settings" onEnterClick (click)="$event.stopPropagation(); extentSettings.toggle($event)"
+                                                          pTooltip="Map configuration" tooltipPosition="bottom" [ariaLabel]="'Map configuration for ' + node.id"
+                                                          [style]="{'padding-left': '0', 'padding-right': '0'}">
+                                                    <span class="material-symbols-outlined" style="font-size: 1.2em; margin: 0 auto;">settings</span>
+                                                </p-button>
+                                                <p-popover #extentSettings [baseZIndex]="30000">
+                                                    <div data-testid="map-spatial-options" style="display: flex; flex-direction: column; gap: 0.75rem; max-width: 22rem" (click)="$event.stopPropagation()">
+                                                        <label style="display: flex; align-items: center; gap: 0.5rem">
+                                                            <p-checkbox [binary]="true" [ngModel]="mapService.spatialExtentSettings(index, node.id).limitToSpatialExtent"
+                                                                (ngModelChange)="mapService.setSpatialExtentSettings(index, node.id, {limitToSpatialExtent: $event})"
+                                                                ariaLabel="Limit Data to Spatial Extent"/>Limit Data to Spatial Extent
+                                                        </label>
+                                                        <label style="display: flex; align-items: center; gap: 0.5rem">
+                                                            <p-checkbox [binary]="true" [ngModel]="mapService.spatialExtentSettings(index, node.id).showSpatialExtent"
+                                                                (ngModelChange)="mapService.setSpatialExtentSettings(index, node.id, {showSpatialExtent: $event})"
+                                                                ariaLabel="Show Spatial Extent"/>Show Spatial Extent
+                                                        </label>
+                                                        <small *ngIf="node.hasIncompleteSpatialExtent">Some layers have unknown or incomplete coverage. Their requests remain unrestricted; any displayed extent may be partial.</small>
+                                                    </div>
+                                                </p-popover>
                                                         <p-button onEnterClick (click)="metadataPopover.toggle($event)" label=""
                                                                   pTooltip="{{!metadataLayerOptions.get(node.id)?.length ? 'No metadata available' : 'Request service metadata'}}"
                                                                   tooltipPosition="bottom"
@@ -434,8 +456,8 @@ const MAP_FILTER_DELAY_MS = 300;
                                                 </span>
                                             </div>
                                             <div class="tree-node-controls">
-                                                <p-button onEnterClick *ngIf="node.info.coverage.length"
-                                                          (click)="focus($event, index, node.info.coverage)"
+                                                <p-button onEnterClick *ngIf="node.canFocus"
+                                                          (click)="focusLayer($event, index, node.mapId, node.id)"
                                                           label="" pTooltip="Focus on layer" tooltipPosition="bottom"
                                                           [style]="{'padding-left': '0', 'padding-right': '0'}"
                                                           tabindex="0">
@@ -615,6 +637,8 @@ export class MapPanelComponent implements OnDestroy {
         distinctUntilChanged()
     );
     private readonly stylePresetProjectionChanges = new BehaviorSubject(0);
+    private readonly spatialFocus = new SpatialExtentFocus((mapId, layerId, level) =>
+        this.mapService.tileLayerParser.coverageDisplayBounds(mapId, layerId, -1, level) as SpatialExtentBounds[]);
     readonly mapTreeView$: Observable<MapPanelTreeView> = combineLatest([
         // A catalog refresh replaces the tree after this panel may already be
         // open. Observe the replacement's completed option updates, rather than
@@ -628,7 +652,9 @@ export class MapPanelComponent implements OnDestroy {
             numViews: this.viewSettings.numViews,
             ids: this.viewSettings.viewIds,
             layerPresets: this.layerState.layerPresetSelectionState.appState.value,
-            mapPresets: this.layerState.mapPresetSelectionState.appState.value
+            mapPresets: this.layerState.mapPresetSelectionState.appState.value,
+            levels: this.layerState.layerZoomLevelState.appState.value,
+            autoLevels: this.layerState.layerAutoZoomLevelState.appState.value,
         }), deepEquals),
         this.stylePresetProjectionChanges,
         this.mapService.layerStateChanged.pipe(
@@ -640,7 +666,8 @@ export class MapPanelComponent implements OnDestroy {
             size: mapTree.size,
             nodesByView: Array.from(
                 { length: numViews },
-                (_, viewIndex) => filterMapTreeNodes(mapTree.nodes, filterText, viewIndex))
+                (_, viewIndex) => this.projectSpatialExtentNodes(
+                    filterMapTreeNodes(mapTree.nodes, filterText, viewIndex), viewIndex))
         }))
     );
 
@@ -695,6 +722,11 @@ export class MapPanelComponent implements OnDestroy {
         public readonly inspectionState: InspectionPanelService,
         public readonly viewSettings: MapViewState) {
         this.keyboardService.registerShortcut('m', this.toggleLayerDialog.bind(this), true);
+
+        this.subscriptions.push(
+            this.mapService.dataSourceInfoChanged.subscribe(mapIds => this.spatialFocus.invalidateMaps(mapIds)),
+            this.viewSettings.viewIdsState.subscribe(viewIds => this.spatialFocus.retainViews(viewIds))
+        );
 
         this.subscriptions.push(
             // Replace metadata menus from the current catalog so removed maps disappear.
@@ -985,51 +1017,56 @@ export class MapPanelComponent implements OnDestroy {
         this.setMapsPanelVisible(!this.layerDialogVisible);
     }
 
-    /**
-     * Moves the target view camera to the coverage bounds represented by one tree node.
-     * Fits nonempty coverage using individual tile boxes and each range's two endpoint boxes.
-     */
-    focus(event: any, viewIndex: number, coverages: (number | CoverageRectItem)[]) {
-        event.stopPropagation();
-        let tileIds = coverages.map(coverage => {
-            return coverage.hasOwnProperty("min") && coverage.hasOwnProperty("max") ?
-                [Number((coverage as CoverageRectItem).min), Number((coverage as CoverageRectItem).max)] :
-                [Number(coverage as number)]
-        }).flat();
-        let targetRect: Rectangle | null = null;
-        for (const tileId of tileIds) {
-            const tileIdRect = Rectangle.fromDegrees(...coreLib.getTileBox(tileId));
-            if (targetRect) {
-                Rectangle.union(tileIdRect, targetRect, targetRect);
-            } else {
-                targetRect = tileIdRect;
+    /** Publish scalar controls without geometry reads, including layers hidden by the tree filter. */
+    private projectSpatialExtentNodes(nodes: MapTreeViewNode[], viewIndex: number, mapId = ""): MapTreeViewNode[] {
+        for (const node of nodes) {
+            const owner = node.type === "Map" ? node.id : mapId;
+            if (node.type === "Map") {
+                node.hasIncompleteSpatialExtent = this.mapService.hasIncompleteSpatialExtent(owner);
+                const source = this.mapService.maps.maps.get(owner);
+                node.canFocus = !!source && Object.keys(source.info.layers).some(layerId =>
+                    this.focusLayerLevel(owner, layerId, viewIndex) !== null);
+            } else if (node.type === "Features") {
+                node.canFocus = this.focusLayerLevel(owner, node.id, viewIndex) !== null;
             }
+            if (node.children) this.projectSpatialExtentNodes(node.children, viewIndex, owner);
         }
-        this.viewSettings.focusedView = viewIndex;
-        this.viewState.moveToRectangleTopic.next(
-            {
-                targetView: viewIndex,
-                rectangle: {
-                    west: GeoMath.toDegrees(targetRect!.west),
-                    south: GeoMath.toDegrees(targetRect!.south),
-                    east: GeoMath.toDegrees(targetRect!.east),
-                    north: GeoMath.toDegrees(targetRect!.north),
-                }
-            }
-        );
+        return nodes;
     }
 
-    /** Collects full map coverage from the canonical tree, independent of the filtered presentation. */
-    mapCoverage(mapId: string): (number | CoverageRectItem)[] {
-        const mapNode = this.mapService.maps.maps.get(mapId);
-        if (!mapNode) {
-            return [];
-        }
-        const coverage: (number | CoverageRectItem)[] = [];
-        for (const child of mapNode.children) {
-            coverage.push(...child.info.coverage);
-        }
-        return coverage;
+    /** Resolve an eligible layer using accepted scalar metadata and the current display level. */
+    private focusLayerLevel(mapId: string, layerId: string, viewIndex: number): number | null {
+        const layer = this.mapService.mapgetLayer(mapId, layerId);
+        if (!layer || layer.info.serviceMetadata || !this.mapService.spatialExtentSummary(mapId, layerId)?.hasBounds) return null;
+        const level = layer.partitionKind === "object" ? layer.tileAssociationLevel :
+            this.viewState.getEffectiveMapLayerLevel(viewIndex, mapId, layerId);
+        return level !== null && Number.isInteger(level) && level >= 0 && level <= 15 ? level : null;
+    }
+
+    /** Map focus includes hidden layers independently of overlay visibility. */
+    focusMap(event: Event, viewIndex: number, mapId: string): void {
+        this.focusSpatialExtent(event, viewIndex, mapId);
+    }
+
+    /** Read full region bounds only when the user activates this layer's Focus control. */
+    focusLayer(event: Event, viewIndex: number, mapId: string, layerId: string): void {
+        this.focusSpatialExtent(event, viewIndex, mapId, layerId);
+    }
+
+    /** Cache the final envelope by logical view, metadata generation and current layer levels. */
+    private focusSpatialExtent(event: Event, viewIndex: number, mapId: string, layerId?: string): void {
+        event.stopPropagation();
+        const source = this.mapService.maps.maps.get(mapId);
+        if (!source || !this.viewSettings.viewIds[viewIndex]) return;
+        const layers = (layerId === undefined ? Object.keys(source.info.layers) : [layerId]).flatMap(id => {
+            const level = this.focusLayerLevel(mapId, id, viewIndex);
+            return level === null ? [] : [{layerId: id, level}];
+        });
+        const rectangle = this.spatialFocus.rectangle({viewId: this.viewSettings.viewIdAt(viewIndex), mapId, layerId,
+            generation: this.mapService.mapMetadataGeneration(mapId), layers});
+        if (!rectangle) return;
+        this.viewSettings.focusedView = viewIndex;
+        this.viewState.moveToRectangleTopic.next({targetView: viewIndex, rectangle});
     }
 
     /** Writes the current background-layer selection and opacity for one view back into app state. */
@@ -1075,6 +1112,7 @@ export class MapPanelComponent implements OnDestroy {
     /** Release the document listener and state observers when the panel is removed. */
     ngOnDestroy(): void {
         this.dismissViewPopover();
+        this.spatialFocus.clear();
         for (const subscription of this.subscriptions) subscription.unsubscribe();
     }
 
@@ -1114,13 +1152,13 @@ export class MapPanelComponent implements OnDestroy {
     }
 
     /** Opens the selected tile-zero metadata layer and closes its picker. */
-    inspectMetadataLayer(option: MetadataLayerOption | null, popover: Popover): void {
+    inspectMetadataLayer(option: MetadataLayerOption | null, popover: Popover, viewIndex: number): void {
         if (!option) {
             return;
         }
         this.inspectionState.setSelection({
             mapTileKey: option.mapTileKey
-        } as SelectedSourceData);
+        } as SelectedSourceData, undefined, false, false, this.viewSettings.viewIdAt(viewIndex));
         popover.hide();
     }
 

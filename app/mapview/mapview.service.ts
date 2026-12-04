@@ -431,6 +431,23 @@ export class MapViewService implements AppActionContributor {
         return this.ensureVisibleSearchTileIdsForLevel(viewIndex, level);
     }
 
+    /** Intersect full view coverage before applying the layer's request capacity. */
+    visibleLayerTileIds(viewIndex: number, mapId: string, layerId: string, level: number, search = false): number[] {
+        const state = this.viewVisualizationState[viewIndex];
+        if (!state) return [];
+        const limit = search ? MapViewService.SEARCH_COVERAGE_TILE_LIMIT :
+            Math.floor(this.state.tilesLoadLimit / Math.max(1, this.state.numViews));
+        const context = this.mapInfo.spatialRequestContext(viewIndex);
+        const key = JSON.stringify([mapId, layerId, level, search]);
+        const signature = JSON.stringify([state.viewport, limit, context.revision]);
+        const cached = state.layerTileSelections.get(key);
+        if (cached?.signature === signature) return cached.tiles;
+        const tiles = this.mapInfo.tileLayerParser.selectCoverageTileIds(mapId, layerId, state.viewport,
+            level, limit, context.policy.maps[mapId] ?? context.policy.defaultLimit) as number[];
+        state.layerTileSelections.set(key, {signature, tiles, membership: new Set(tiles)});
+        return tiles;
+    }
+
     /** Chooses the automatic source level used by searches without an explicit level selection. */
     autoSearchTileLevel(viewIndex: number, mapId: string, layerId: string): number | null {
         return this.autoSelectedMapLayerLevel(viewIndex, mapId, layerId, null);
@@ -480,10 +497,19 @@ export class MapViewService implements AppActionContributor {
         return Math.min(normalizedLevel, coarsenedLevel + (preferOneLevelFiner ? 1 : 0));
     }
 
+    /** Reuse a hashed footprint for per-feature presentation and search checks. */
+    private containsLayerTile(viewIndex: number, mapId: string, layerId: string, level: number,
+                              tileId: number, search: boolean): boolean {
+        this.visibleLayerTileIds(viewIndex, mapId, layerId, level, search);
+        return this.viewVisualizationState[viewIndex]?.layerTileSelections
+            .get(JSON.stringify([mapId, layerId, level, search]))?.membership.has(tileId) ?? false;
+    }
+
     /** Returns whether a feature tile id is currently inside one view's visible tile set and layer state. */
     showsFeatureTileInView(viewIndex: number, mapId: string, layerId: string, tileId: number): boolean {
         const viewState = this.viewVisualizationState[viewIndex];
-        if (!viewState || !viewState.visibleTileIds.has(tileId)) {
+        if (!viewState || !this.containsLayerTile(viewIndex, mapId, layerId,
+                this.getEffectiveMapLayerLevel(viewIndex, mapId, layerId), tileId, false)) {
             return false;
         }
         return this.mapInfo.maps.getMapLayerVisibility(viewIndex, mapId, layerId)
@@ -491,9 +517,9 @@ export class MapViewService implements AppActionContributor {
     }
 
     /** Returns whether a search-result source tile is in view, without consulting Map Panel visibility. */
-    showsFeatureSearchTileInView(viewIndex: number, _mapId: string, _layerId: string, tileId: number): boolean {
+    showsFeatureSearchTileInView(viewIndex: number, mapId: string, layerId: string, tileId: number): boolean {
         const level = Number(coreLib.getTileLevel(tileId));
-        return this.visibleSearchTileIdSetForLevel(viewIndex, level).has(tileId);
+        return this.containsLayerTile(viewIndex, mapId, layerId, level, tileId, true);
     }
 
     /** Materializes and caches viewport tile ids for one level when regular feature rendering did not need it yet. */

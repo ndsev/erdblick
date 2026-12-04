@@ -40,13 +40,14 @@ function createDock(bridgeFirst: boolean) {
     });
     const bridge = new InspectionSelectionService(
         persistence,
+        owners.data,
         { loadFeatures: () => loaded, parseMapPartitionKeySafe: () => ["Map", "Layer", {kind: "tile", id: 1}] } as never,
         {} as never,
         { registerShortcut: vi.fn() } as never,
         { showWarning: vi.fn() } as never,
         { run: (callback: () => unknown) => callback() } as never,
         owners.inspectionState,
-        owners.viewSettings, owners.data
+        owners.viewSettings
     );
     if (bridgeFirst) bridge.initialize();
 

@@ -37,11 +37,12 @@ function createHarness(
     };
     const service = new InspectionSelectionService(
         persistence,
+        owners.data,
         tileStream as never,
         {} as never,
         { registerShortcut: vi.fn() } as never,
         infoMessageService,
-        { run: (callback: () => unknown) => callback() } as never, stateService, owners.viewSettings, owners.data
+        { run: (callback: () => unknown) => callback() } as never, stateService, owners.viewSettings
     );
     return {
         service,

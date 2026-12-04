@@ -86,14 +86,16 @@ function setup() {
     const stream = {
         actionClientId$: new BehaviorSubject<string | null>(null), actionControlReceived: new Subject<{ payload: unknown; receivedAt: number }>(),
         sendActionControl: vi.fn(() => true),
+        permitsFeatureKey: vi.fn(() => true),
+        captureSpatialRequestContext: (viewId?: string) => maps.spatialRequestContextForViewId(viewId),
         parseMapPartitionKeySafe: vi.fn((key: string) => key.startsWith('Features:') || key.startsWith('SourceData:') ? ['map', 'layer', { kind: 'tile', id: 1 }] : null),
         locateFeature: vi.fn<() => Promise<Array<{ mapTileKey: string; featureId: string }>>>(() => Promise.resolve([])),
         loadFeatures: vi.fn(() => Promise.resolve([])), isTileStreamConnected: vi.fn(() => true), tilePipelinePaused: false,
         getPendingFrameQueueSize: vi.fn(() => 0), getDownstreamBytesPerSecond: vi.fn(() => 100), getTileStreamTransportCompressionStats: vi.fn(() => ({})),
         resolveFeatureIdentities: MapTileStreamService.prototype.resolveFeatureIdentities
     };
-    const inspections = Object.assign(new InspectionSelectionService(state, stream as never, views,
-        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings, owners.data), {
+    const inspections = Object.assign(new InspectionSelectionService(state, maps, stream as never, views,
+        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings), {
         inspectFeatureIds: vi.fn((features, lock) => {
             const panelId = owners.inspectionState.setSelection(features);
             if (lock && panelId !== undefined) owners.inspectionState.setInspectionPanelLockedState(panelId, true);
