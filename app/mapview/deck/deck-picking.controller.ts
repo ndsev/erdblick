@@ -305,25 +305,53 @@ export class DeckPicking {
         radius: number,
         maxObjects: number
     ): Promise<RenderedFeaturePickResult> {
-        if (!this.deck) {
+        const deck = this.deck;
+        if (!deck) {
             return { topFeatureIds: [], featureIds: [] };
         }
-        const pickedObjects = this.deck.pickMultipleObjects({
+        const layerIds = this.drillPickLayerIds();
+        const pickedObjects = deck.pickMultipleObjects({
             x: screenPos.x,
             y: screenPos.y,
             radius,
             depth: maxObjects,
-            layerIds: this.drillPickLayerIds(),
+            layerIds,
             unproject3D: false
         });
-        // Later drill passes remove the covering geometry. When this reveals a
-        // hidden vertex, retain the first pass's actual surface as the primary
-        // hit. Otherwise style sorting can promote the vertex's line over a bridge.
-        const visiblePicks = this.gpuScene?.showOccludedVertices === false
-            ? pickedObjects.filter((pick, index) =>
-                index === 0 || this.renderedPickOrder(pick)?.styleOrder !== VIEW_VERTEX_STYLE_ORDER)
-            : pickedObjects;
-        return this.featurePickResultFromPickingInfos(visiblePicks, maxObjects, visiblePicks.length < pickedObjects.length);
+        const scene = this.gpuScene;
+        if (scene?.showOccludedVertices === false) {
+            // A later drill pass can reveal either a vertex under the bridge or
+            // a second exposed handle beside the pointer. The original, unpeeled
+            // pixels in the click radius distinguish them.
+            const hidden = new Set(pickedObjects.slice(1).filter(pick =>
+                this.renderedPickOrder(pick)?.styleOrder === VIEW_VERTEX_STYLE_ORDER));
+            if (hidden.size) {
+                if (radius > 0) {
+                    const exposed = await this.visiblePicksNear(deck, screenPos, radius, layerIds);
+                    if (deck !== this.deck || scene !== this.gpuScene) return {topFeatureIds: [], featureIds: []};
+                    const exposedVertices = new Set(exposed.filter(pick =>
+                        this.renderedPickOrder(pick)?.styleOrder === VIEW_VERTEX_STYLE_ORDER).map(pick => pick.index));
+                    for (const pick of hidden) if (exposedVertices.has(pick.index)) hidden.delete(pick);
+                }
+                // Keep the actual front surface as the primary hit. The remaining
+                // exposed handles are still available in the drill-pick menu.
+                return this.featurePickResultFromPickingInfos(pickedObjects.filter(pick => !hidden.has(pick)), maxObjects, true);
+            }
+        }
+        return this.featurePickResultFromPickingInfos(pickedObjects, maxObjects);
+    }
+
+    /** Read the visible objects in a canvas-clipped area without peeling away the front surface. */
+    private visiblePicksNear(deck: DeckPickingSurface, position: {x: number; y: number}, radius: number,
+                             layerIds: string[], maxObjects?: number): Promise<PickingInfo[]> {
+        const canvas = deck.getCanvas();
+        const x = Math.max(0, position.x - radius);
+        const y = Math.max(0, position.y - radius);
+        const right = Math.min(canvas?.clientWidth ?? Infinity, position.x + radius + 1);
+        const bottom = Math.min(canvas?.clientHeight ?? Infinity, position.y + radius + 1);
+        return layerIds.length && right > x && bottom > y
+            ? deck.pickObjectsAsync({x, y, width: right - x, height: bottom - y, layerIds, maxObjects})
+            : Promise.resolve([]);
     }
 
     /** Returns the current top-level layer ids explicitly marked as ordinary feature representations. */
@@ -688,26 +716,10 @@ export class DeckPicking {
         }
         const generation = this.hoverPickGeneration;
         const radius = Math.max(0, Math.trunc(this.options().radius));
-        const canvas = deck.getCanvas();
-        const left = Math.max(0, position.x - radius);
-        const top = Math.max(0, position.y - radius);
-        const right = Math.min(canvas?.clientWidth ?? position.x + radius + 1,
-            position.x + radius + 1);
-        const bottom = Math.min(canvas?.clientHeight ?? position.y + radius + 1,
-            position.y + radius + 1);
         const drillLayerIds = this.drillPickLayerIds();
         this.hoverPickInFlight = true;
         try {
-            const picked = drillLayerIds.length && right > left && bottom > top
-                ? await deck.pickObjectsAsync({
-                    x: left,
-                    y: top,
-                    width: right - left,
-                    height: bottom - top,
-                    layerIds: drillLayerIds,
-                    maxObjects: DeckPicking.HOVER_PICK_MAX_OBJECTS
-                })
-                : [];
+            const picked = await this.visiblePicksNear(deck, position, radius, drillLayerIds, DeckPicking.HOVER_PICK_MAX_OBJECTS);
             if (deck !== this.deck || generation !== this.hoverPickGeneration ||
                 !this.deckCanvasPointerInside || this.isCameraInteracting ||
                 !this.isHoverSampleLocal(position, radius)) {

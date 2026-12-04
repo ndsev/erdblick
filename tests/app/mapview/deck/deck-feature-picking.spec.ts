@@ -236,12 +236,12 @@ describe("Deck rendered-feature picking", () => {
 
     it("keeps the bridge as the first hit when drilling reveals a hidden vertex and its line", async () => {
         const view = createView() as any;
-        const ids = ["Bridge", "Line", "Vertex"];
+        const ids = ["Bridge", "Line", "Hidden vertex", "Adjacent exposed vertex"];
         view.gpuScene = {
             showOccludedVertices: false,
             pickOrder: (index: number) => ({
-                styleOrder: index === 2 ? VIEW_VERTEX_STYLE_ORDER : 20,
-                zIndex: index === 2 ? 1000000 : 0,
+                styleOrder: index >= 2 ? VIEW_VERTEX_STYLE_ORDER : 20,
+                zIndex: index >= 2 ? 1000000 : 0,
                 primitiveOrder: index
             }),
             resolvePick: (index: number) => [{mapTileKey: "tile", featureId: ids[index]}]
@@ -249,13 +249,17 @@ describe("Deck rendered-feature picking", () => {
         const layer = new ErdblickVectorLayer({
             id: "gpu-scene", data: [], scene: view.gpuScene, flattenZ: false, drillPickEligible: true
         });
+        const hits = ids.map((_, index) => ({layer, index, object: {globalPickIndex: index}}));
         view.deck = {
             props: {layers: [layer]},
-            pickMultipleObjects: () => ids.map((_, index) => ({layer, index, object: {globalPickIndex: index}}))
+            getCanvas: () => ({clientWidth: 800, clientHeight: 600}),
+            pickMultipleObjects: () => hits,
+            pickObjectsAsync: async () => [hits[0], hits[3]]
         };
-        const picks = await view.drillPickFeatures({x: 30, y: 40}, 1, 3);
+        const picks = await view.drillPickFeatures({x: 30, y: 40}, 1, 4);
         expect(picks.topFeatureIds).toEqual([{mapTileKey: "tile", featureId: "Bridge"}]);
-        expect(picks.featureIds.map((pick: TileFeatureId) => pick.featureId)).toEqual(["Bridge", "Line"]);
+        expect(picks.featureIds.map((pick: TileFeatureId) => pick.featureId))
+            .toEqual(["Bridge", "Adjacent exposed vertex", "Line"]);
     });
 
     it("selects only the top unique feature on primary click", async () => {
