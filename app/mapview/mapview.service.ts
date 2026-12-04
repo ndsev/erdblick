@@ -823,12 +823,13 @@ export class MapViewService implements AppActionContributor {
             {
                 name: "app.preferences.rendering",
                 description:
-                    "Rendering quality, tile budget and worker count (0=automatic). Only tile budget is included in URLs.",
+                    "Map symbol size across views, rendering quality, tile budget and worker count (0=automatic). Only the tile budget is included in URLs.",
                 selectorSchema: z.strictObject({}),
                 valueSchema: z.strictObject({
                     antialiasing: z.boolean(),
                     semanticCompositing: z.boolean(),
                     contactShading: z.boolean(),
+                    symbolScale: z.number().min(0.5).max(2.5).optional(),
                     tileLimit: z.number().int().min(1).max(1000000),
                     renderWorkers: z.number().int().min(0).max(32)
                 }),
@@ -1267,6 +1268,7 @@ export class MapViewService implements AppActionContributor {
         antialiasing: boolean;
         semanticCompositing: boolean;
         contactShading: boolean;
+        symbolScale?: number;
         tileLimit: number;
         renderWorkers: number;
     }): void {
@@ -1274,6 +1276,7 @@ export class MapViewService implements AppActionContributor {
             this.state.deckAntialiasingEnabled = value.antialiasing;
             this.state.semanticCompositingEnabled = value.semanticCompositing;
             this.state.contactShadingEnabled = value.contactShading;
+            if (value.symbolScale !== undefined) this.state.mapSymbolScaleState.next(value.symbolScale);
             this.state.tilesLoadLimit = value.tileLimit;
             this.state.tileSubsetRenderWorkerCount = value.renderWorkers;
         });

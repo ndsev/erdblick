@@ -214,6 +214,15 @@ const MAP_FILTER_DELAY_MS = 300;
                                                                 [ngModel]="viewSettings.digitizationDirectionState.getValue(index)"
                                                                 (ngModelChange)="viewSettings.digitizationDirectionState.next(index, $event)"/>
                                             </div>
+                                            <div class="tile-grid-toggle-row">
+                                                <label [for]="'symbol-scale-' + index">Map symbol scale (all views)</label>
+                                                <output [attr.for]="'symbol-scale-' + index">{{ viewSettings.mapSymbolScaleState.value * 100 | number:'1.0-0' }}%</output>
+                                            </div>
+                                            <input #symbolScale type="range" min="50" max="250" step="5"
+                                                   [id]="'symbol-scale-' + index"
+                                                   [value]="viewSettings.mapSymbolScaleState.value * 100"
+                                                   [attr.aria-valuetext]="(viewSettings.mapSymbolScaleState.value * 100 | number:'1.0-0') + '%'"
+                                                   (input)="viewSettings.mapSymbolScaleState.next(symbolScale.valueAsNumber / 100)"/>
                                         </div>
                                     </p-popover>
                                     <p-popover #tileGridPopover [baseZIndex]="30000" (onHide)="viewPopoverHidden(tileGridPopover)">

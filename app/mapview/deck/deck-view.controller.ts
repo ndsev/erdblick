@@ -4,6 +4,7 @@
  * controller coordinates camera behavior, overlays and renderer resource cleanup.
  */
 import { GeolocationState } from "../../geolocation/geolocation.state";
+import {MapSymbolProjection} from "./map-symbol-scale.visualization";
 import { vertexHoverLayer, VERTEX_HOVER_LAYER_ID } from "./deck-vertex-hover.layer";
 import { DeckBackground } from "./deck-background.presentation";
 import { DeckLocationOverlay } from "./deck-location-overlay.presentation";
@@ -187,6 +188,7 @@ export abstract class DeckMapView implements IRenderView {
         new DeckInteractionOutline(this.layerRegistry);
     protected readonly semanticZIndex =
         new DeckSemanticZIndex(this.layerRegistry);
+    private readonly mapSymbolScale = new MapSymbolProjection();
     private readonly screenOverlayService = new DeckScreenOverlayService();
     private gpuScene: GpuScene | null = null;
     private gpuVectorLayers: readonly ErdblickVectorLayer[] = [];
@@ -517,6 +519,7 @@ export abstract class DeckMapView implements IRenderView {
             }
         };
         this.deck = new DeckGlDeck(deckProps);
+        this.deck.userData["mapSymbolProjection"] = this.mapSymbolScale;
         this.layerRegistry.setDeck(this.deck);
 
         // Deck creates its luma device asynchronously even when an existing
@@ -1404,6 +1407,13 @@ export abstract class DeckMapView implements IRenderView {
      * Most subscriptions only schedule overlay work so rapid bursts collapse into one frame.
      */
     private setupSubscriptions(): void {
+        this.subscriptions.push(this.viewSettings.mapSymbolScaleState.pipe(distinctUntilChanged()).subscribe(factor => {
+            this.mapSymbolScale.setScale(factor);
+            this.interactionOutline.symbolScale = factor;
+            this.tileOverlay.scheduleUpdate();
+            this.updateNavigationPivotOverlay();
+            this.requestRender("Map symbol scale changed");
+        }));
         this.subscriptions.push(combineLatest([
             this.inspectionSelection.geometryPreview,
             this.inspectionSelection.hoverIdsTopic,
@@ -1701,7 +1711,8 @@ export abstract class DeckMapView implements IRenderView {
                 origin: origin ?? "unknown"
             },
             viewport,
-            this.activeNavigationPivot ? "active" : "hover"
+            this.activeNavigationPivot ? "active" : "hover",
+            this.viewSettings.mapSymbolScaleState.value
         );
     }
 
@@ -2188,6 +2199,7 @@ export abstract class DeckMapView implements IRenderView {
             autoLevel: this.mapInfo.maps.getViewTileGridAutoLevel(this._viewIndex),
             lineColor: tileGridRgba(this.mapInfo.maps.getViewTileGridColor(this._viewIndex),
                 this.mapInfo.maps.getViewTileGridOpacity(this._viewIndex)),
+            symbolScale: this.viewSettings.mapSymbolScaleState.value,
             altitude: this.zoomToAltitude(this.viewState.zoom, 0),
             tileLimit: this.tileLimitPerView()
         };

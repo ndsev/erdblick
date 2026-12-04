@@ -290,7 +290,7 @@ presets:
       - {optionId: showLaneTopology, value: true}
 ```
 
-In the Maps & Styles header, open the arrow beside **Vertices**. **Digitization direction** gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`.
+In the Maps & Styles header, open the arrow beside **Vertices**. **Digitization direction** gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`. The same menu contains **Map symbol scale (all views)**. This browser preference scales pixel widths, symbols, labels and their pick shapes together. A tangent with a physical length and a pixel width keeps its metre length as the width changes.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the

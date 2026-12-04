@@ -7,6 +7,7 @@ import {
     vi
 } from "vitest";
 import {vertexHoverLayer} from "../../../../app/mapview/deck/deck-vertex-hover.layer";
+import {MapSymbolScaleExtension} from "../../../../app/mapview/deck/map-symbol-scale.visualization";
 import {TextLayer} from "@deck.gl/layers";
 
 import {
@@ -189,9 +190,10 @@ describe("GpuTextLayerHost", () => {
             wordBreak: "break-all",
             maxWidth: 14
         });
-        // Physical labels keep their perspective; the screen-size correction
-        // applies only to labels authored in CSS pixels.
-        expect(layer.props.extensions).toEqual([]);
+        // A metric label still has pixel offsets. Only pixel-sized labels get
+        // the additional perspective correction in ScreenSpaceSizeExtension.
+        expect(layer.props.extensions).toHaveLength(1);
+        expect(layer.props.extensions[0].constructor).toBe(MapSymbolScaleExtension);
         expect(props.getSize(props.data[0])).toBe(18);
         expect(props.getAngle(props.data[0])).toBe(12);
         expect(props.getTextAnchor(props.data[0])).toBe("start");

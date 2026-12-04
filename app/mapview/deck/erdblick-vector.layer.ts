@@ -58,6 +58,7 @@ import {
     SURFACE_VERTEX_SHADER
 } from "./erdblick-vector.shaders";
 import { gpuIconAtlas } from "./gpu-icon-atlas.visualization";
+import {MapSymbolScaleExtension} from "./map-symbol-scale.visualization";
 import { INTERACTION_STYLE_ORDER_BASE, VIEW_VERTEX_STYLE_ORDER } from "./tile-subset-interaction.model";
 
 const DEPTH_PARAMETERS: RenderPipelineParameters = {
@@ -677,7 +678,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
 
   /** Retain a view-wide drill-pick suppression set across fixed render-pass shells. */
   constructor(props: ErdblickVectorLayerProps) {
-    super(props);
+    super({...props, extensions: MapSymbolScaleExtension.withScaling(props.extensions)});
     this.disabledPickIndices =
       props.sharedDisabledPickIndices ?? new Set<number>();
   }
@@ -1038,7 +1039,7 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
 
   /** Bind a mask-pass configuration without taking ownership of scene buffers. */
   constructor(props: ErdblickVectorMaskLayerProps) {
-    super(props);
+    super({...props, extensions: MapSymbolScaleExtension.withScaling(props.extensions)});
     this.configuration = props.configuration;
   }
 

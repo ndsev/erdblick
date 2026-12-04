@@ -34,7 +34,7 @@ describe("Deck overlay schedules", () => {
                 camPosLon: 11.6, camPosLat: 48.2, orientation: 0
             },
             mode: "nds", level: 13, autoLevel: false,
-            lineColor: [255, 255, 255, 255], altitude: 1000, tileLimit: 512,
+            lineColor: [255, 255, 255, 255], symbolScale: 1, altitude: 1000, tileLimit: 512,
             layers: [{mapId: "Munich", layerId: "Road", level: 13}]
         };
         const publish = vi.spyOn(registry, "upsert");
@@ -103,7 +103,7 @@ describe("Deck overlay schedules", () => {
         const overlay = new DeckTileOverlay(registry, () => ({
             viewport: {west: 11.6, south: 48.2, width: 0.01, height: 0.01,
                 camPosLon: 11.6, camPosLat: 48.2, orientation: 0},
-            mode: "xyz", level: 13, autoLevel: false, lineColor: [255, 255, 255, 255],
+            mode: "xyz", level: 13, autoLevel: false, lineColor: [255, 255, 255, 255], symbolScale: 1,
             altitude: 1000, tileLimit: 512, layers: [{mapId: "Munich", layerId: "Road", level: 13}]
         }), tile => tile === 17 ? "empty" : "error");
 

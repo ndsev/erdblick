@@ -65,6 +65,7 @@ export interface DeckTileOverlayFrame {
     level: number;
     autoLevel: boolean;
     lineColor: [number, number, number, number];
+    symbolScale: number;
     altitude: number;
     tileLimit: number;
     layers: readonly (VisibleLayerRef & {level: number})[];
@@ -76,13 +77,12 @@ export class DeckTileOverlay {
     private static readonly TILE_GRID_LAYER_KEY = "builtin/tile-grid";
     private static readonly TILE_STATE_LAYER_KEY = "builtin/tile-state";
     private static readonly TILE_OUTLINE_LAYER_KEY = "builtin/tile-outline";
-    private static readonly TILE_GRID_LINE_WIDTH_PX = 1.0;
     private static readonly TILE_GRID_MAX_VISIBLE_CELLS = 16 * 1024;
     private static readonly TILE_GRID_DATA_REFRESH_DEBOUNCE_MS = 250;
     private static readonly TILE_STATE_ERROR_COLOR: [number, number, number, number] = [225, 45, 45, 105];
     private static readonly TILE_STATE_EMPTY_COLOR: [number, number, number, number] = [122, 126, 133, 64];
 
-    private gridLine: (PublishedGridArea & {layerKey: string; color: number[]}) | null = null;
+    private gridLine: (PublishedGridArea & {layerKey: string; color: number[]; symbolScale: number}) | null = null;
     private readonly stateRasters = new Map<string, PublishedGridArea & {cells: Uint8Array}>();
     private tileGridOverlayUpdateRaf: number | null = null;
     private tileGridOverlayDataRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -179,12 +179,12 @@ export class DeckTileOverlay {
 
     /** Deck projects the existing grid as the camera moves. Replace it when the cells or paint change. */
     private updateTileGridLayer(level: number, viewport: Viewport): void {
-        const {mode, lineColor} = this.frame!;
+        const {mode, lineColor, symbolScale} = this.frame!;
         const extent = tileGridExtentForLevel(level, viewport, mode);
         const layerKey = `${DeckTileOverlay.TILE_GRID_LAYER_KEY}/${level}`;
         const previous = this.gridLine;
         if (previous?.layerKey === layerKey && sameGridArea(previous, mode, extent) &&
-            lineColor.every((channel, i) => channel === previous.color[i])) {
+            symbolScale === previous.symbolScale && lineColor.every((channel, i) => channel === previous.color[i])) {
             return;
         }
         const overlayGeometry = this.tileGridOverlayGeometry(level, extent);
@@ -206,14 +206,14 @@ export class DeckTileOverlay {
             subdivisionX: overlayGeometry.subdivisionX,
             subdivisionY: overlayGeometry.subdivisionY,
             lineColor: this.frame!.lineColor,
-            lineWidthPixels: DeckTileOverlay.TILE_GRID_LINE_WIDTH_PX,
+            lineWidthPixels: symbolScale,
             parameters: DECK_OVERLAY_PARAMETERS
         });
         this.layerRegistry.upsert(layerKey, layer, 325);
         if (previous && previous.layerKey !== layerKey) {
             this.layerRegistry.remove(previous.layerKey);
         }
-        this.gridLine = {mode, extent, layerKey, color: [...lineColor]};
+        this.gridLine = {mode, extent, layerKey, symbolScale, color: [...lineColor]};
     }
 
     /** Rebuilds the raster tile-state overlays that color error/empty cells behind the grid lines. */

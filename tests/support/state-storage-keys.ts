@@ -22,6 +22,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "dialogLayouts",
     "digitizationDirection",
     "showOccludedVertices",
+    "mapSymbolScale",
     "distributionVersions",
     "dockActiveTabState",
     "dockAutoCollapse",

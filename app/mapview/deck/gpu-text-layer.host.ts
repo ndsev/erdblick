@@ -1,3 +1,4 @@
+import {MapSymbolScaleExtension} from "./map-symbol-scale.visualization";
 import {
     COORDINATE_SYSTEM,
     CompositeLayer,
@@ -139,9 +140,9 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 wordBreak: bucket.wordBreak,
                 maxWidth: bucket.maxWidth,
                 extensions: [
-                    ...(bucket.billboard && bucket.sizeUnits === "pixels"
-                        ? [new ScreenSpaceSizeExtension()]
-                        : []),
+                    bucket.billboard && bucket.sizeUnits === "pixels"
+                        ? new ScreenSpaceSizeExtension()
+                        : new MapSymbolScaleExtension(),
                     ...(bucket.depthTest
                         ? [new DeckZIndexExtension()]
                         : []),

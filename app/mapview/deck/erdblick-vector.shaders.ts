@@ -831,8 +831,11 @@ void main(void) {
     halfWidth = wing;
   }
   float edge = halfWidth - abs(vStroke.y);
-  if (edge < -0.5) discard;
-  fragColor = vec4(vColor.rgb, vColor.a * smoothstep(-0.5, 0.5, edge));
+  // Measure the edge transition in framebuffer pixels. A wider logical pixel
+  // must not soften or thin a tangent drawn at a fixed width in metres.
+  float halfPixel = max(0.5 * fwidth(edge), 0.00001);
+  if (edge < -halfPixel) discard;
+  fragColor = vec4(vColor.rgb, vColor.a * smoothstep(-halfPixel, halfPixel, edge));
   DECKGL_FILTER_COLOR(fragColor, geometry);
 }
 `;

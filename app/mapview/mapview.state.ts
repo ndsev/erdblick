@@ -327,6 +327,11 @@ export class MapViewState {
         {name: "showOccludedVertices", defaultValue: true, schema: Boolish, urlParamName: "vo"}, () => this.viewIds
     );
 
+    /** Display preference for this browser. Shared links keep the recipient's own screen scale. */
+    readonly mapSymbolScaleState = this.persistence.registerState<number>({
+        name: "mapSymbolScale", defaultValue: 1, schema: z.coerce.number().min(0.5).max(2.5)
+    });
+
     readonly digitizationDirectionState = this.persistence.registerPerViewState<boolean>(
         {name: "digitizationDirection", defaultValue: false, schema: Boolish, urlParamName: "dd"}, () => this.viewIds
     );
@@ -965,6 +970,7 @@ export class MapViewState {
             antialiasing: this.deckAntialiasingEnabled,
             semanticCompositing: this.semanticCompositingEnabled,
             contactShading: this.contactShadingEnabled,
+            symbolScale: this.mapSymbolScaleState.value,
             tileLimit: this.tilesLoadLimit,
             renderWorkers: this.tileSubsetRenderWorkerCount
         };

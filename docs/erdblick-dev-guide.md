@@ -556,7 +556,7 @@ into the trusted static catalog; mapget does not run Node.
 | `view.styleOption` | Read/write | One applicable public style option, validated against its declared type |
 | `view.layerPreset`, `view.mapPreset` | Read/write | Existing preset selections; `null` clears the association, not its option values |
 | `app.focusedView`, `app.viewSync`, `app.marker` | Read/write | Focus, ordinary synchronization and coordinate marker |
-| `app.preferences.rendering` | Read/write | AA, semantic compositing, contact shading, tile budget, render workers |
+| `app.preferences.rendering` | Read/write | AA, semantic compositing, contact shading, map symbol scale, tile budget, render workers |
 | `app.preferences.connection` | Read/write | Tile-pull compression |
 | `app.preferences.navigation` | Read/write | Zoom step and feature-fit clearance |
 | `app.preferences.inspection` | Read/write | Panel budget, drill-pick radius, expansion and value presentation |
