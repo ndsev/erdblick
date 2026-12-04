@@ -1,6 +1,7 @@
 import type { FullConfig } from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { createInterface } from 'node:readline';
 import v8ToIstanbul = require('v8-to-istanbul');
 import { createCoverageMap, type CoverageMap } from 'istanbul-lib-coverage';
 import { createContext } from 'istanbul-lib-report';
@@ -429,18 +430,26 @@ function writeV8CoverageHtmlReport(summary: Summary, covDir: string): void {
  *
  * @param filePath Path to the NDJSON file.
  */
-function loadNdjson<T>(filePath: string): T[] {
+async function loadNdjson<T>(filePath: string): Promise<T[]> {
     if (!fs.existsSync(filePath)) {
         // No coverage file for this kind; treat as empty.
         return [];
     }
 
-    const content = fs.readFileSync(filePath, 'utf8');
-    return content
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-        .map((line) => JSON.parse(line) as T);
+    // One QHD browser suite can collect more source text than V8 permits in a
+    // single string. A line holds one script or stylesheet coverage record.
+    const records: T[] = [];
+    const input = fs.createReadStream(filePath, {encoding: 'utf8'});
+    const lines = createInterface({input, crlfDelay: Infinity});
+    try {
+        for await (const line of lines) {
+            if (line.trim()) records.push(JSON.parse(line) as T);
+        }
+    } finally {
+        lines.close();
+        input.destroy();
+    }
+    return records;
 }
 
 /**
@@ -620,10 +629,10 @@ async function writeV8CoverageSummary(): Promise<void> {
         ? path.resolve(process.env['EB_PLAYWRIGHT_COVERAGE_DIR'])
         : path.join(repoRoot, 'coverage', 'playwright');
 
-    const jsEntries = loadNdjson<V8JSCoverageEntry>(
+    const jsEntries = await loadNdjson<V8JSCoverageEntry>(
         path.join(covDir, 'v8-js-coverage.ndjson')
     );
-    const cssEntries = loadNdjson<V8CSSCoverageEntry>(
+    const cssEntries = await loadNdjson<V8CSSCoverageEntry>(
         path.join(covDir, 'v8-css-coverage.ndjson')
     );
 
