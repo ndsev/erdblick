@@ -116,6 +116,8 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                             </div>
                         </div>
                         <p-divider></p-divider>
+                        <map-symbol-scale inputId="preferences-map-symbol-scale"/>
+                        <p-divider></p-divider>
                         <div class="slider-container">
                             <label for="feature-zoom-clearance-input">
                                 3D Feature Zoom Clearance (m)

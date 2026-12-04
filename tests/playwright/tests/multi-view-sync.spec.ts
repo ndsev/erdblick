@@ -30,7 +30,7 @@ test.describe('Multi-view synchronisation', () => {
         await expect(leftLayerNode).toBeVisible();
         await expect(rightLayerNode).toBeVisible();
 
-        const leftTileGridButton = leftTab.getByTestId('tile-grid-button-0');
+        const leftTileGridButton = leftTab.getByTestId('tile-grid-menu-button-0');
         await expect(leftTileGridButton).toBeVisible();
         await leftTileGridButton.click();
         const leftTileGridPopover = page.getByTestId('tile-grid-popover-0');
@@ -44,8 +44,8 @@ test.describe('Multi-view synchronisation', () => {
         await expect(leftTileGridEnabled).not.toBeChecked();
         await page.keyboard.press('Escape');
 
-        const leftBackgroundButton = leftTab.getByTestId('background-button-0');
-        const rightBackgroundButton = rightTab.getByTestId('background-button-1');
+        const leftBackgroundButton = leftTab.getByTestId('background-menu-button-0');
+        const rightBackgroundButton = rightTab.getByTestId('background-menu-button-1');
         await expect(leftBackgroundButton).toBeVisible();
         await expect(rightBackgroundButton).toBeVisible();
         await leftBackgroundButton.click();

@@ -166,17 +166,7 @@
   }
 }
 
-.geometry-display-buttons {
-  display: inline-flex;
-
-  > button:first-child { border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius); }
-  > .geometry-display-menu { width: 1.15rem; border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0; }
-  .pi { font-size: 0.65rem; }
-}
-
-.geometry-display-popover,
-.tile-grid-popover,
-.background-settings-popover {
+.map-header-options {
   display: flex;
   flex-direction: column;
   gap: 0.75em;
@@ -184,11 +174,10 @@
   padding: 0.25em;
 }
 
-.tile-grid-toggle-row,
+.map-header-switch-row,
 .tile-grid-mode-row,
 .tile-grid-level-row,
 .tile-grid-appearance-row,
-.background-toggle-row,
 .background-opacity-row,
 .background-details {
   display: flex;
@@ -196,10 +185,9 @@
   gap: 0.75em;
 }
 
-.tile-grid-toggle-row,
+.map-header-switch-row,
 .tile-grid-mode-row,
-.tile-grid-level-row,
-.background-toggle-row {
+.tile-grid-level-row {
   justify-content: space-between;
 }
 
@@ -279,7 +267,7 @@
   gap: 0.3em;
 }
 
-.background-settings-popover {
+.map-header-options[data-control="background"] {
   width: 16rem;
 
   .background-layer-select {

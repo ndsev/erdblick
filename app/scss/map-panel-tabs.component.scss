@@ -84,6 +84,24 @@
       width: 1.75em !important;
       height: 1.75em !important;
     }
+
+    map-header-toggle {
+      display: inline-flex;
+
+      button { padding: 0; }
+
+      .map-header-primary {
+        border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius);
+        .material-symbols-outlined { font-size: 1.2em; }
+      }
+
+      .map-header-chevron {
+        width: 1.1em !important;
+        border-left: 1px solid var(--p-content-background);
+        border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0;
+        .pi { font-size: 0.6em; }
+      }
+    }
   }
 
   .p-accordioncontent-content {
