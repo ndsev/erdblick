@@ -27,7 +27,8 @@ void main() {
 export function vertexHoverLayer(
     positions: Float64Array,
     individual: boolean,
-    flat: boolean
+    flat: boolean,
+    showOccludedVertices = true
 ): ScatterplotLayer {
     // The coordinate buffer belongs to the inspected source and may be shared by
     // multiple views. Project height onto the map only in the flat view.
@@ -45,7 +46,7 @@ export function vertexHoverLayer(
         billboard: true,
         antialiasing: false,
         pickable: false,
-        parameters: DECK_OVERLAY_PARAMETERS,
+        parameters: showOccludedVertices ? DECK_OVERLAY_PARAMETERS : {...DECK_OVERLAY_PARAMETERS, depthCompare: "less-equal"},
         extensions: [new ScreenSpaceSizeExtension()]
     });
 }

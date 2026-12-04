@@ -7,6 +7,7 @@ import type { TileFeatureId } from "../../../../app/inspection/inspection.model"
 import { DeckMapView2D } from "../../../../app/mapview/deck/deck-view2d.controller";
 import { DeckMapView3D } from "../../../../app/mapview/deck/deck-view3d.controller";
 import { ErdblickVectorLayer } from "../../../../app/mapview/deck/erdblick-vector.layer";
+import { VIEW_VERTEX_STYLE_ORDER } from "../../../../app/mapview/deck/tile-subset-interaction.model";
 import {
     DECK_MAP_FAR_Z_MULTIPLIER,
     DECK_MAP_FOV_DEGREES,
@@ -231,6 +232,30 @@ describe("Deck rendered-feature picking", () => {
             { mapTileKey: "map/tile", featureId: "feature-1" },
             { mapTileKey: "map/tile", featureId: "feature-0" }
         ]);
+    });
+
+    it("keeps the bridge as the first hit when drilling reveals a hidden vertex and its line", async () => {
+        const view = createView() as any;
+        const ids = ["Bridge", "Line", "Vertex"];
+        view.gpuScene = {
+            showOccludedVertices: false,
+            pickOrder: (index: number) => ({
+                styleOrder: index === 2 ? VIEW_VERTEX_STYLE_ORDER : 20,
+                zIndex: index === 2 ? 1000000 : 0,
+                primitiveOrder: index
+            }),
+            resolvePick: (index: number) => [{mapTileKey: "tile", featureId: ids[index]}]
+        };
+        const layer = new ErdblickVectorLayer({
+            id: "gpu-scene", data: [], scene: view.gpuScene, flattenZ: false, drillPickEligible: true
+        });
+        view.deck = {
+            props: {layers: [layer]},
+            pickMultipleObjects: () => ids.map((_, index) => ({layer, index, object: {globalPickIndex: index}}))
+        };
+        const picks = await view.drillPickFeatures({x: 30, y: 40}, 1, 3);
+        expect(picks.topFeatureIds).toEqual([{mapTileKey: "tile", featureId: "Bridge"}]);
+        expect(picks.featureIds.map((pick: TileFeatureId) => pick.featureId)).toEqual(["Bridge", "Line"]);
     });
 
     it("selects only the top unique feature on primary click", async () => {

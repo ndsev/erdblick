@@ -493,6 +493,9 @@ class FloatLookupTable {
  * on the main thread.
  */
 export class GpuScene {
+  /** Per-view policy for generic vertex marks, applied equally to screen and pick passes. */
+  showOccludedVertices = true;
+
   private static nextGeneration = 0;
 
   readonly generation = ++GpuScene.nextGeneration;
@@ -1159,7 +1162,7 @@ export class GpuScene {
   /** Return the authored z-index and fixed primitive pass of one rendered pick. */
   pickOrder(
     globalPickIndex: number,
-  ): { zIndex: number; primitiveOrder: number } | undefined {
+  ): { zIndex: number; primitiveOrder: number; styleOrder: number } | undefined {
     const owned = this.ownedPackedPick(globalPickIndex);
     if (!owned) {
       return undefined;
@@ -1178,6 +1181,7 @@ export class GpuScene {
     return {
       zIndex: Number.isFinite(zIndex) ? (zIndex === 0 ? 0 : zIndex) : 0,
       primitiveOrder: record.presentationPrimitiveOrder,
+      styleOrder: installed.styleOrder,
     };
   }
 

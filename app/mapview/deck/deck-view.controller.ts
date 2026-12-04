@@ -556,6 +556,7 @@ export abstract class DeckMapView implements IRenderView {
             reason => this.requestGpuSceneRender(reason),
             error => this.invalidateGpuScene(error)
         );
+        this.gpuScene.showOccludedVertices = this.viewSettings.showOccludedVerticesState.getValue(this._viewIndex);
         this.gpuVectorDisabledPickIndices.clear();
         if (semanticCompositingEnabled) {
             this.semanticZIndex.bindScene(
@@ -1405,15 +1406,20 @@ export abstract class DeckMapView implements IRenderView {
     private setupSubscriptions(): void {
         this.subscriptions.push(combineLatest([
             this.inspectionSelection.geometryPreview,
-            this.inspectionSelection.hoverIdsTopic
-        ]).subscribe(([geometry, hovered]) => {
+            this.inspectionSelection.hoverIdsTopic,
+            this.stateService.observe(() => this.viewSettings.showOccludedVerticesState.getValue(this._viewIndex))
+        ]).subscribe(([geometry, hovered, seeThrough]) => {
+            if (this.gpuScene && this.gpuScene.showOccludedVertices !== seeThrough) {
+                this.gpuScene.showOccludedVertices = seeThrough;
+                this.requestRender("Vertex occlusion changed");
+            }
             const vertex = hovered[0]?.vertexPosition;
             const positions = geometry?.length ? geometry : vertex && new Float64Array(vertex);
             if (!positions) {
                 this.layerRegistry.remove(VERTEX_HOVER_LAYER_ID);
                 return;
             }
-            const layer = vertexHoverLayer(positions, !geometry?.length, this.sceneMode === SceneMode.SCENE2D);
+            const layer = vertexHoverLayer(positions, !geometry?.length, this.sceneMode === SceneMode.SCENE2D, seeThrough);
             this.layerRegistry.upsert(VERTEX_HOVER_LAYER_ID, layer, 10000);
         }));
 

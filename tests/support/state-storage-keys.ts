@@ -21,6 +21,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "diagnosticsLogFilter",
     "dialogLayouts",
     "digitizationDirection",
+    "showOccludedVertices",
     "distributionVersions",
     "dockActiveTabState",
     "dockAutoCollapse",

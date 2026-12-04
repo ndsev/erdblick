@@ -286,7 +286,9 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
 
 /** Labels and crisp vertex handles share the final draw above the shaded map. */
 export function isDeckScreenOverlayLayer(layer: Layer): boolean {
-    return layer.id === VERTEX_HOVER_LAYER_ID || layer instanceof GpuTextLayerHost || layer instanceof TextLayer;
+    // A depth-tested preview must draw into the scene while the bridge/terrain depth is present.
+    if (layer.id === VERTEX_HOVER_LAYER_ID) return layer.props.parameters?.depthCompare === "always";
+    return layer instanceof GpuTextLayerHost || layer instanceof TextLayer;
 }
 
 /**

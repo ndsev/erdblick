@@ -290,7 +290,7 @@ presets:
       - {optionId: showLaneTopology, value: true}
 ```
 
-The **Digitization direction** switch gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`.
+In the Maps & Styles header, open the arrow beside **Vertices**. **Digitization direction** gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the
@@ -1037,9 +1037,10 @@ not select geometry, evaluate SIMFIL, or traverse relations.
 
 Original vertices have a built-in hover marker. Pointing at a vertex on the map
 or in the inspection tree draws one solid yellow square at its source coordinate.
-Hovering the geometry row draws neutral filled squares for its vertices. Both use
-the final overlay pass, so a style's hover tint, halo and stripes apply only to
-other hovered objects. A selected vertex still uses the panel's selection style.
+Hovering the geometry row draws neutral filled squares for its vertices. With **Show occluded vertices** enabled, the final overlay
+pass draws these marks through surfaces. Turn it off to depth-test the marks
+against the map and pick the exposed surface. Vertex previews keep their crisp
+square shape in both modes. A selected vertex still uses the panel's selection style.
 
 Existing `mode: hover|selection` rules remain the semantic materializer for
 data absent from active subsets—for example an attribute-panel validity or a

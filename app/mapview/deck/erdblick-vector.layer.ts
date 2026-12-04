@@ -58,7 +58,7 @@ import {
     SURFACE_VERTEX_SHADER
 } from "./erdblick-vector.shaders";
 import { gpuIconAtlas } from "./gpu-icon-atlas.visualization";
-import { INTERACTION_STYLE_ORDER_BASE } from "./tile-subset-interaction.model";
+import { INTERACTION_STYLE_ORDER_BASE, VIEW_VERTEX_STYLE_ORDER } from "./tile-subset-interaction.model";
 
 const DEPTH_PARAMETERS: RenderPipelineParameters = {
   depthCompare: "less-equal",
@@ -410,13 +410,16 @@ function materialParameters(
 class VectorMaterialModel extends Model {
   private readonly depthPolicy: RenderPipelineParameters | undefined;
 
-  constructor(device: Device, props: ModelProps) {
+  constructor(device: Device, props: ModelProps, private readonly vertexScene?: GpuScene) {
     super(device, props);
     this.depthPolicy = props.parameters;
   }
 
   override setParameters(parameters: RenderPipelineParameters): void {
-    const depth = this.depthPolicy;
+    // Generic marks must never write depth over other marks or their source geometry.
+    const depth = this.vertexScene
+      ? this.vertexScene.showOccludedVertices ? NO_DEPTH_PARAMETERS : MASK_DEPTH_PARAMETERS
+      : this.depthPolicy;
     if (depth?.depthCompare !== undefined && depth.depthWriteEnabled !== undefined &&
         (parameters.depthCompare !== depth.depthCompare || parameters.depthWriteEnabled !== depth.depthWriteEnabled)) {
       super.setParameters({...parameters, depthCompare: depth.depthCompare, depthWriteEnabled: depth.depthWriteEnabled});
@@ -981,7 +984,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
           ? materialParameters(source.flags)
           : this.props.parameters,
       colorAttachmentFormats: ["rgba8unorm"],
-    });
+    }, source.styleOrder === VIEW_VERTEX_STYLE_ORDER ? this.props.scene : undefined);
   }
 
   /** Dispose all model pipelines while leaving scene-owned instance buffers intact. */

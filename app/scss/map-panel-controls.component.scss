@@ -166,6 +166,15 @@
   }
 }
 
+.geometry-display-buttons {
+  display: inline-flex;
+
+  > button:first-child { border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius); }
+  > .geometry-display-menu { width: 1.15rem; border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0; }
+  .pi { font-size: 0.65rem; }
+}
+
+.geometry-display-popover,
 .tile-grid-popover,
 .background-settings-popover {
   display: flex;

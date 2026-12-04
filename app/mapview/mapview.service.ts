@@ -909,9 +909,9 @@ export class MapViewService implements AppActionContributor {
         actions.registerControl(
             {
                 name: "view.geometryDisplay",
-                description: "Show original vertices and use forward arrows for lines with no arrow setting in this view.",
+                description: "Show original vertices, control their visibility behind surfaces, and add forward arrows to unmarked lines in this view.",
                 selectorSchema: z.strictObject({viewId: viewIdSchema}),
-                valueSchema: z.strictObject({vertices: z.boolean(), digitizationDirection: z.boolean()}),
+                valueSchema: z.strictObject({vertices: z.boolean(), digitizationDirection: z.boolean(), showOccludedVertices: z.boolean().optional()}),
                 readable: true,
                 writable: true,
                 synchronization: "none",
@@ -922,6 +922,7 @@ export class MapViewService implements AppActionContributor {
                     const index = this.requireViewIndex(viewId);
                     return {
                         vertices: this.state.verticesState.getValue(index),
+                        showOccludedVertices: this.state.showOccludedVerticesState.getValue(index),
                         digitizationDirection: this.state.digitizationDirectionState.getValue(index)
                     };
                 },
@@ -929,6 +930,9 @@ export class MapViewService implements AppActionContributor {
                     const index = this.requireViewIndex(viewId);
                     this.stateService.transaction(() => {
                         this.state.verticesState.next(index, value.vertices);
+                        if (value.showOccludedVertices !== undefined) {
+                            this.state.showOccludedVerticesState.next(index, value.showOccludedVertices);
+                        }
                         this.state.digitizationDirectionState.next(index, value.digitizationDirection);
                     });
                 }

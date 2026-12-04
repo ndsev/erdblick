@@ -527,6 +527,7 @@ describe("GpuScene contribution lifecycle", () => {
     scene.finishRender(reservation);
 
     expect(scene.pickOrder(0)).toEqual({
+      styleOrder: 0,
       zIndex: 12.5,
       primitiveOrder: 2,
     });

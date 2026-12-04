@@ -16,6 +16,7 @@ import type { FeaturePickTarget } from "../../inspection/feature-identity.model"
 import { hoverTargetsEqual } from "../../mapdata/feature-inspection.adapter";
 import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-view.model";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
+import {VIEW_VERTEX_STYLE_ORDER} from "./tile-subset-interaction.model";
 import { GpuScene } from "./gpu-scene.visualization";
 import { GpuTextLayerHost } from "./gpu-text-layer.host";
 import {
@@ -35,7 +36,7 @@ export type DeckPickingSurface = Pick<DeckGlDeck<DeckMercatorView | DeckFirstPer
 /** Live renderer resources are read lazily so replacement invalidates pending samples. */
 export interface DeckPickingContext {
     deck(): DeckPickingSurface | null;
-    scene(): Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick"> | null;
+    scene(): Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick" | "showOccludedVertices"> | null;
     viewport(): WebMercatorViewport | null;
     cachedFeaturePicks(targets: FeaturePickTarget[]): TileFeatureId[];
     resolveFeaturePicks(targets: FeaturePickTarget[]): Promise<TileFeatureId[]>;
@@ -315,9 +316,14 @@ export class DeckPicking {
             layerIds: this.drillPickLayerIds(),
             unproject3D: false
         });
-        return this.featurePickResultFromPickingInfos(
-            pickedObjects,
-            maxObjects);
+        // Later drill passes remove the covering geometry. When this reveals a
+        // hidden vertex, retain the first pass's actual surface as the primary
+        // hit. Otherwise style sorting can promote the vertex's line over a bridge.
+        const visiblePicks = this.gpuScene?.showOccludedVertices === false
+            ? pickedObjects.filter((pick, index) =>
+                index === 0 || this.renderedPickOrder(pick)?.styleOrder !== VIEW_VERTEX_STYLE_ORDER)
+            : pickedObjects;
+        return this.featurePickResultFromPickingInfos(visiblePicks, maxObjects, visiblePicks.length < pickedObjects.length);
     }
 
     /** Returns the current top-level layer ids explicitly marked as ordinary feature representations. */
@@ -361,7 +367,8 @@ export class DeckPicking {
     /** Orders picks, preserving the first render object's atomic feature group while flattening all hits. */
     private async featurePickResultFromPickingInfos(
         pickedObjects: PickingInfo[],
-        maxFeatures = Number.POSITIVE_INFINITY
+        maxFeatures = Number.POSITIVE_INFINITY,
+        keepFrontSurface = false
     ): Promise<RenderedFeaturePickResult> {
         let topFeatureIds: TileFeatureId[] = [];
         const featureIds: TileFeatureId[] = [];
@@ -369,7 +376,7 @@ export class DeckPicking {
         const candidates = pickedObjects.map((picked, index) => ({
             picked,
             index,
-            order: this.renderedPickOrder(picked)
+            order: keepFrontSurface && index === 0 ? undefined : this.renderedPickOrder(picked)
         }));
         const orderedVectorPicks = candidates
             .filter(candidate => candidate.order !== undefined)
@@ -418,7 +425,7 @@ export class DeckPicking {
     /** Resolve ordering metadata for one GPU vector picking result. */
     private renderedPickOrder(
         picked: PickingInfo
-    ): { zIndex: number; primitiveOrder: number } | undefined {
+    ): ReturnType<GpuScene["pickOrder"]> {
         const globalPickIndex = Number(
             (picked.object as { globalPickIndex?: unknown } | undefined)
                 ?.globalPickIndex ?? picked.index

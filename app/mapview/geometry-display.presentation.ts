@@ -12,8 +12,8 @@ export function createGeometryDisplayStyle(): ErdblickStyle {
         name, version: 2,
         rules: [{
             scope: "shapepoint", geometry: ["point", "line", "polygon", "mesh"],
-            // The caps of a thick vertical line can cover its far vertex in a pitched view.
-            // Draw these inspection handles above the feature they identify.
+            // See-through by default. The view switches this material’s depth policy live
+            // so changing occlusion reuses the same source vertices and pick identities.
             "point-shape": "square-outline", width: VERTEX_HANDLE_WIDTH,
             color: "#" + VERTEX_HANDLE_COLOR.map(channel => channel.toString(16).padStart(2, "0")).join(""),
             billboard: true, "depth-test": false, "z-index": 1000000

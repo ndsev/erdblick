@@ -1,5 +1,5 @@
 import {stylePickerColor} from "../mapstyle/style-color.util";
-import { Component, ViewChild } from "@angular/core";
+import { Component, OnDestroy, ViewChild } from "@angular/core";
 import { MenuItem, TreeNode } from "primeng/api";
 import { Menu } from "primeng/menu";
 import { Popover } from "primeng/popover";
@@ -149,18 +149,26 @@ const MAP_FILTER_DELAY_MS = 300;
                                             {{ syncedOptions[index] ? "sync" : "sync_disabled" }}
                                         </span>
                                     </p-button>
-                                    @for (overlay of geometryControls; track overlay.label) {
-                                        <button type="button" class="map-controls-button p-button"
-                                                [attr.aria-label]="overlay.label"
+                                    <div class="geometry-display-buttons">
+                                        <button type="button" class="map-controls-button p-button" aria-label="Vertices"
+                                                [attr.aria-pressed]="viewSettings.verticesState.getValue(index)"
+                                                [class.p-button-success]="viewSettings.verticesState.getValue(index)"
+                                                pTooltip="Vertices" tooltipPosition="bottom"
                                                 (mousedown)="$event.stopPropagation()" (keydown)="$event.stopPropagation()"
-                                                [attr.aria-pressed]="overlay.state.getValue(index)"
-                                                [class.p-button-success]="overlay.state.getValue(index)"
-                                                [pTooltip]="overlay.label" tooltipPosition="bottom"
-                                                (click)="$event.stopPropagation(); overlay.state.next(index, !overlay.state.getValue(index))">
-                                            <span class="material-symbols-outlined">{{ overlay.icon }}</span>
+                                                (click)="$event.stopPropagation(); viewSettings.verticesState.next(index, !viewSettings.verticesState.getValue(index))">
+                                            <span class="material-symbols-outlined">polyline</span>
                                         </button>
-                                    }
-                                    <p-button onEnterClick (click)="toggleTileGridPopover($event, tileGridPopover)"
+                                        <button type="button" class="map-controls-button p-button geometry-display-menu"
+                                                aria-label="Geometry display options" aria-haspopup="dialog"
+                                                [attr.aria-expanded]="geometryPopover.overlayVisible"
+                                                [attr.aria-controls]="geometryPopover.overlayVisible ? 'geometry-display-options-' + index : null"
+                                                pTooltip="Geometry display options" tooltipPosition="bottom"
+                                                (mousedown)="$event.stopPropagation()" (keydown)="$event.stopPropagation()"
+                                                (click)="toggleViewPopover($event, geometryPopover)">
+                                            <span class="pi pi-chevron-down"></span>
+                                        </button>
+                                    </div>
+                                    <p-button onEnterClick (click)="toggleViewPopover($event, tileGridPopover)"
                                               (mousedown)="$event.stopPropagation()"
                                               [attr.data-testid]="getTileGridButtonTestId(index)"
                                               [styleClass]="tileBordersEnabled[index] ? 'map-controls-button p-button-success' : 'map-controls-button p-button-primary'"
@@ -171,7 +179,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                             {{ tileBordersEnabled[index] ? "border_outer" : "border_clear" }}
                                         </span>
                                     </p-button>
-                                    <p-button onEnterClick (click)="toggleBackgroundPopover($event, backgroundPopover)"
+                                    <p-button onEnterClick (click)="toggleViewPopover($event, backgroundPopover)"
                                               (mousedown)="$event.stopPropagation()"
                                               class="background-opacity-button"
                                               [attr.data-testid]="getBackgroundButtonTestId(index)"
@@ -191,7 +199,24 @@ const MAP_FILTER_DELAY_MS = 300;
                                                   tooltipPosition="bottom" tabindex="0">
                                         </p-button>
                                     }
-                                    <p-popover #tileGridPopover [baseZIndex]="30000">
+                                    <p-popover #geometryPopover [baseZIndex]="30000" (onHide)="viewPopoverHidden(geometryPopover)">
+                                        <div class="geometry-display-popover" [id]="'geometry-display-options-' + index"
+                                             [attr.inert]="geometryPopover.overlayVisible ? null : ''">
+                                            <div class="tile-grid-toggle-row">
+                                                <label [for]="'occluded-vertices-' + index">Show occluded vertices</label>
+                                                <p-toggleswitch [inputId]="'occluded-vertices-' + index"
+                                                                [ngModel]="viewSettings.showOccludedVerticesState.getValue(index)"
+                                                                (ngModelChange)="viewSettings.showOccludedVerticesState.next(index, $event)"/>
+                                            </div>
+                                            <div class="tile-grid-toggle-row">
+                                                <label [for]="'direction-arrows-' + index">Digitization direction</label>
+                                                <p-toggleswitch [inputId]="'direction-arrows-' + index"
+                                                                [ngModel]="viewSettings.digitizationDirectionState.getValue(index)"
+                                                                (ngModelChange)="viewSettings.digitizationDirectionState.next(index, $event)"/>
+                                            </div>
+                                        </div>
+                                    </p-popover>
+                                    <p-popover #tileGridPopover [baseZIndex]="30000" (onHide)="viewPopoverHidden(tileGridPopover)">
                                         <div class="tile-grid-popover" [attr.data-testid]="getTileGridPopoverTestId(index)">
                                             <div class="tile-grid-toggle-row">
                                                 <label [for]="'tile-grid-enabled-' + index">Tile Grid</label>
@@ -262,7 +287,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                                [ngModel]="tileGridColors[index]"
                                                                (ngModelChange)="setTileGridColor(index, $event)"
                                                                format="hex"
-                                                               appendTo="body"
+                                                               appendTo="self"
                                                                [overlayOptions]="{autoZIndex: true, baseZIndex: 30010}"
                                                                [disabled]="!tileBordersEnabled[index]"
                                                                [attr.data-testid]="getTileGridColorTestId(index)"/>
@@ -279,7 +304,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                             </div>
                                         </div>
                                     </p-popover>
-                                    <p-popover #backgroundPopover [baseZIndex]="30000">
+                                    <p-popover #backgroundPopover [baseZIndex]="30000" (onHide)="viewPopoverHidden(backgroundPopover)">
                                         <div class="background-settings-popover" [attr.data-testid]="getBackgroundPopoverTestId(index)">
                                             <div class="background-toggle-row">
                                                 <label [for]="'background-enabled-' + index">Background</label>
@@ -298,7 +323,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                       optionDisabled="disabled"
                                                       [disabled]="!isBackgroundEnabled(index) || !backgroundOptions[index]?.length"
                                                       placeholder="Select Background"
-                                                      appendTo="body"
+                                                      appendTo="self"
                                                       tabindex="0">
                                                 <ng-template let-option pTemplate="selectedItem">
                                                     <div class="background-option">
@@ -636,7 +661,7 @@ const MAP_FILTER_DELAY_MS = 300;
  * Renders the maps-and-layers panel and translates its UI controls into map-service and
  * app-state updates for the active views, including tile-grid and background-layer controls.
  */
-export class MapPanelComponent {
+export class MapPanelComponent implements OnDestroy {
     protected readonly wmsExperimentalTooltip = WMS_BACKGROUND_EXPERIMENTAL_TOOLTIP;
 
     mapFilterText = "";
@@ -690,9 +715,8 @@ export class MapPanelComponent {
     backgroundOptions: BackgroundLayerOption[][] = [[]];
     backgroundDetails: string[] = [""];
     lastEnabledBackgroundLayerIds: Array<string | null> = [];
-    readonly geometryControls: ReadonlyArray<{
-        label: string; icon: string; state: MapViewState["verticesState"]
-    }>;
+    private openViewPopover?: Popover;
+    private outsideViewPopoverClick?: AbortController;
     tileBordersEnabled: boolean[] = [];
     tileGridModes: TileGridMode[] = [];
     tileGridAutoLevels: boolean[] = [false];
@@ -727,10 +751,6 @@ export class MapPanelComponent {
         public readonly layout: LayoutState,
         public readonly inspectionState: InspectionPanelService,
         public readonly viewSettings: MapViewState) {
-        this.geometryControls = [
-            {label: "Vertices", icon: "polyline", state: viewSettings.verticesState},
-            {label: "Digitization direction", icon: "trending_flat", state: viewSettings.digitizationDirectionState}
-        ];
         this.keyboardService.registerShortcut('m', this.toggleLayerDialog.bind(this), true);
 
         this.subscriptions.push(
@@ -843,7 +863,7 @@ export class MapPanelComponent {
         );
 
         this.subscriptions.push(
-            this.layout.mapsOpenState.subscribe(isOpen => this.layerDialogVisible = isOpen)
+            this.layout.mapsOpenState.subscribe(isOpen => this.setMapsPanelVisible(isOpen))
         );
     }
 
@@ -1120,16 +1140,45 @@ export class MapPanelComponent {
         this.updateBackgroundLayer(viewIndex);
     }
 
-    /** Opens or closes the popup tile-grid controls for the selected view. */
-    toggleTileGridPopover(event: MouseEvent, popover: Popover) {
-        event.stopPropagation();
-        popover.toggle(event);
+    /** Release the document listener and state observers when the panel is removed. */
+    ngOnDestroy(): void {
+        this.dismissViewPopover();
+        for (const subscription of this.subscriptions) subscription.unsubscribe();
     }
 
-    /** Opens or closes the popup background controls for the selected view. */
-    toggleBackgroundPopover(event: MouseEvent, popover: Popover) {
+    /** A single open popup can belong to either view. Capture outside presses before
+     * the map canvas or an accordion button consumes the event. Nested pickers
+     * open inside their owning popup so using them keeps the popup open. */
+    toggleViewPopover(event: MouseEvent, popover: Popover): void {
         event.stopPropagation();
-        popover.toggle(event);
+        const wasOpen = popover.overlayVisible;
+        this.dismissViewPopover();
+        if (wasOpen) return;
+
+        popover.show(event);
+        this.openViewPopover = popover;
+        this.outsideViewPopoverClick = new AbortController();
+        const trigger = event.currentTarget as HTMLElement;
+        const doc = trigger.ownerDocument;
+        doc.addEventListener("pointerdown", outside => {
+            const target = outside.target;
+            if (!(target instanceof Node) || trigger.contains(target) || popover.container?.contains(target)) return;
+            this.dismissViewPopover();
+        }, {capture: true, signal: this.outsideViewPopoverClick.signal});
+    }
+
+    /** PrimeNG also closes popups on Escape. Ignore delayed hide events from an earlier popup. */
+    viewPopoverHidden(popover: Popover): void {
+        if (this.openViewPopover === popover && !popover.overlayVisible) {
+            this.outsideViewPopoverClick?.abort();
+            this.openViewPopover = undefined;
+        }
+    }
+
+    private dismissViewPopover(): void {
+        this.outsideViewPopoverClick?.abort();
+        this.openViewPopover?.hide();
+        this.openViewPopover = undefined;
     }
 
     /** Opens the selected tile-zero metadata layer and closes its picker. */
@@ -1493,6 +1542,7 @@ export class MapPanelComponent {
 
     /** Keeps direct PrimeNG dialog closes, Escape, shortcuts, and the main-bar button in one state path. */
     protected setMapsPanelVisible(isVisible: boolean) {
+        if (!isVisible) this.dismissViewPopover();
         this.layerDialogVisible = isVisible;
         if (this.layout.mapsOpenState.getValue() !== isVisible) {
             this.layout.mapsOpenState.next(isVisible);

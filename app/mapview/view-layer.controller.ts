@@ -39,7 +39,7 @@ import {
 import type { GpuSceneSnapshot } from "./deck/gpu-scene.visualization";
 import { GpuMaterialBufferExhaustedError } from "./deck/gpu-primitive-store.util";
 import { tileCoordinateOrigin } from "./deck/tile-coordinate-origin.util";
-import { INTERACTION_STYLE_ORDER_BASE } from "./deck/tile-subset-interaction.model";
+import { INTERACTION_STYLE_ORDER_BASE, VIEW_VERTEX_STYLE_ORDER } from "./deck/tile-subset-interaction.model";
 import {
     TileSubsetLayerRenderService
 } from "./deck/tile-subset-layer-render.service";
@@ -671,7 +671,7 @@ export class ViewLayerController {
                 if (cached.plan.channels.length) {
                     const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
                     desired.set(this.regularKey(mapgetLayer, style, cached.signature) + "/view", {
-                        mapgetLayer, style, styleOrder: orderedStyles.length + 1,
+                        mapgetLayer, style, styleOrder: VIEW_VERTEX_STYLE_ORDER,
                         partitions, priorityPartitions: partitions, options: {},
                         plannedLod: MAX_STYLE_LOD, plan: cached.plan, planSignature: cached.signature,
                         replacementSlot: this.regularReplacementSlot(mapgetLayer, style) + "/view"

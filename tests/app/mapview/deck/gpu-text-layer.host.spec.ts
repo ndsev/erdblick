@@ -6,6 +6,7 @@ import {
     it,
     vi
 } from "vitest";
+import {vertexHoverLayer} from "../../../../app/mapview/deck/deck-vertex-hover.layer";
 import {TextLayer} from "@deck.gl/layers";
 
 import {
@@ -290,7 +291,9 @@ describe("GpuTextLayerHost", () => {
 
         expect(isDeckScreenOverlayLayer(host)).toBe(true);
         expect(isDeckScreenOverlayLayer(directText)).toBe(true);
-        expect(isDeckScreenOverlayLayer({id: "builtin/vertex-hover"} as never)).toBe(true);
+        const point = new Float64Array([11, 48, 840]);
+        expect(isDeckScreenOverlayLayer(vertexHoverLayer(point, false, false, true))).toBe(true);
+        expect(isDeckScreenOverlayLayer(vertexHoverLayer(point, false, false, false))).toBe(false);
         expect(isDeckScreenOverlayLayer({id: "vector"} as never)).toBe(false);
     });
 

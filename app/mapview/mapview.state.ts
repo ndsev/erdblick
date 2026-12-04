@@ -162,6 +162,7 @@ export class MapViewState {
             this.mode2dState,
             this.backgroundState,
             this.verticesState,
+            this.showOccludedVerticesState,
             this.digitizationDirectionState,
             this.viewTileBordersState,
             this.viewTileGridModeState,
@@ -319,6 +320,11 @@ export class MapViewState {
 
     readonly verticesState = this.persistence.registerPerViewState<boolean>(
         {name: "vertices", defaultValue: false, schema: Boolish, urlParamName: "vx"}, () => this.viewIds
+    );
+
+    /** See-through handles help locate coincident geometry. Turn this off to inspect only exposed vertices. */
+    readonly showOccludedVerticesState = this.persistence.registerPerViewState<boolean>(
+        {name: "showOccludedVertices", defaultValue: true, schema: Boolish, urlParamName: "vo"}, () => this.viewIds
     );
 
     readonly digitizationDirectionState = this.persistence.registerPerViewState<boolean>(
