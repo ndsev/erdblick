@@ -48,7 +48,7 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect.poll(async()=>(await read())['erdblick:drawing'].measurements.enabled).toBe(false);
     const hidden=await read();expect(hidden.geometry).toEqual(original.geometry);
     expect(hidden['erdblick:drawing'].measurements).toMatchObject({angles:true,ticks:true,intervalMeters:10000});
-    await toggle.click();await expect(toolbar.getByTestId('measurement-total')).toBeVisible();
+    await toggle.click();await expect(toggle).toHaveAttribute('aria-pressed','true');
     const tray=page.getByTestId('drawing-objects-tray');
     await tray.getByRole('button',{name:'Save document',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:/Save (workspace|document)/});
@@ -56,7 +56,7 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await expect(tray.locator('.tray-target')).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
-    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(3);
+    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(4);
     await menu.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
@@ -66,7 +66,7 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     const file=await openMainMenu(page,'File');await file.getByRole('menuitem',{name:/Drawing tools$/}).click();
     await expect(toggle).toHaveAttribute('aria-pressed','true');
     await toolbar.getByTestId('drawing-tool-polygon').click();
-    await expect(toolbar.getByTestId('measurement-area')).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-pressed','true');
     await toolbar.getByTestId('drawing-measurements-settings').click();
     await expect(settings.getByRole('checkbox',{name:'Area',exact:true})).toBeChecked();
     await expect(settings.getByRole('checkbox',{name:'Perimeter',exact:true})).toBeChecked();

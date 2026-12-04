@@ -1,3 +1,4 @@
+import {drawingLabelCount,currentDrawingMetrics} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -39,6 +40,11 @@ async function localMapAction(page: Page, name: string, action: string): Promise
     await page.getByRole('button', {name: (action === 'Open in Editor' ? 'Edit ' : 'Delete ') + name, exact: true}).click();
     if (action === 'Remove local map') await page.getByRole('dialog',{name:'Delete local document?'}).getByRole('button',{name:'Delete document',exact:true}).click();
     if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
+    if(action==='Open in Editor'){
+        await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
+        await page.getByTestId('drawing-options-toggle').click();
+        await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
+    }
 }
 
 /** Local tests need no datasource; retain the real bundled drawing style and native core. */
@@ -140,29 +146,28 @@ test('measures a live tail, undoes to empty, and finishes without committing the
     await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.35);
     await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.35);
-    await expect(widget.getByTestId('measurement-segment')).not.toHaveText('0 m', {timeout: 10000});
+    await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.35);
     await expect(widget.getByTestId('measurement-points')).toHaveText('2 positions');
     await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.35);
     await page.keyboard.press('Escape');
     await expect(widget.getByTestId('drawing-status')).toContainText('Ready');
-    await expect(widget.getByTestId('measurement-segment')).toHaveText('0 m');
-    await expect(widget.getByTestId('measurement-total')).not.toHaveText('0 m', {timeout: 10000});
+    await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await widget.getByRole('button', {name: 'Resume drawing', exact: true}).click();
     await canvas.focus();
     await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace');
-    await expect(widget.getByTestId('measurement-total')).toHaveText('0 m');
+    await expect.poll(()=>drawingLabelCount(page)).toBe(0);
     await widget.getByTestId('drawing-measurements-settings').click();
     await page.getByRole('combobox',{name:'Drawing measurement units'}).click();
     await page.getByRole('option',{name:'Miles',exact:true}).click();
     await page.getByRole('combobox',{name:'Drawing measurement units'}).press('Escape');
     await expect(page.locator('.p-popover')).toBeHidden();
     await expect(widget.getByRole('button', {name: 'Finish drawing', exact: true})).toBeVisible();
-    await expect(widget.getByTestId('measurement-total')).toHaveText('0 mi');
+    expect(await page.evaluate(()=>window.ebDebug!.stateService.registeredStates.get('measurementUnit')?.value)).toBe('miles');
     expect(requests).toEqual([]);
 });
 
-test('picks and inspects local coordinates with ordinary hover labels disabled', async ({page}) => {
+test('selects local coordinates without inspection while ordinary hover labels are disabled', async ({page}) => {
     const requests = await localOnly(page);
     const preferences = await openLocationPreferences(page);
     await preferences.getByRole('tab', {name: 'Hover Labels', exact: true}).click();
@@ -182,7 +187,10 @@ test('picks and inspects local coordinates with ordinary hover labels disabled',
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await expect(page.getByRole('tooltip')).toContainText('Local hover café');
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(page.getByTestId('inspection-panel').first()).toContainText('DrawingFeature');
+    await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
+    await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
+    await page.locator('canvas').first().focus();await page.keyboard.press('Enter');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
     expect(JSON.stringify(await page.evaluate(() => window.ebDebug!.stateService.exportSnapshot()))).not.toMatch(/drawing-[0-9a-f]{8}-/);
     expect(page.url()).not.toContain('drawing-');
     expect(requests).toEqual([]);
@@ -307,9 +315,8 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
     await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.7);
     await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.7);
-    await expect(widget.getByTestId('measurement-segment')).not.toHaveText('0 m');
+    await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(1);
-    const previous = await widget.getByTestId('measurement-segment').textContent();
     const uploads = await page.evaluate(() => window.ebDebug!.subsetRenderPresentation().uploadCount);
     const text = Array.from({length: 100000}, (_, index) => `${index / 1000} 0 "Record ${index}"\n`).join('');
     const transfer = await page.evaluateHandle(text => {
@@ -318,7 +325,6 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     const start = Date.now();
     await page.locator('body').dispatchEvent('drop', {dataTransfer: transfer});
     await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.7);
-    await expect(widget.getByTestId('measurement-segment')).not.toHaveText(previous!, {timeout: 3000});
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().uploadCount), {timeout: 3000}).toBeGreaterThan(uploads);
     const previewMs = Date.now() - start;
     await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
@@ -352,7 +358,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
     // Wait for the live tail before the next click, including first-use shader setup in WebKit.
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.35);
-    await expect(widget.getByTestId('measurement-segment')).not.toHaveText('0 m');
+    await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(1);
     await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.35);
     await expect(widget.getByTestId('measurement-points')).toHaveText('2 positions');
@@ -449,7 +455,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     };
     await click(a, 1);
     await page.mouse.move(b.x, b.y - 25);
-    await expect(toolbar.getByTestId('measurement-segment')).not.toHaveText('0 m');
+    await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await page.keyboard.down('Shift');
     await expect(toolbar.locator('.snap-indicator')).toContainText('45°');
     await click({x: b.x, y: b.y - 25}, 2);
@@ -468,11 +474,11 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await page.screenshot({path: testInfo.outputPath('drawing-toolbar-distance-labels.png')});
     await selectTool(page,'area');
     await click(a, 1); await click(b, 2); await page.mouse.move(c.x, c.y);
-    await expect(toolbar.getByTestId('measurement-area')).not.toHaveText('0 m²');
+    await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await click(c, 3); await toolbar.getByRole('button', {name: 'Finish drawing', exact: true}).click();
     await selectTool(page,'angle');
     await click(a, 1); await click(b, 2); await click(c, 3);
-    await expect(toolbar.getByTestId('measurement-angle')).toContainText('90.');
+    await expect(async()=>expect((await currentDrawingMetrics(page)).anglesDegrees.at(-1)).toBeCloseTo(90,1)).toPass();
     for (const mode of ['polygon', 'ellipse', 'point']) {
         await toolbar.getByTestId('drawing-tool-' + mode).click();
         await expect(toolbar.getByTestId('drawing-tool-' + mode)).toHaveAttribute('aria-pressed','true');
@@ -552,7 +558,7 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
         return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
     }))).toBe(true);
     await selectTool(page,'area');
-    await expect(toolbar.getByTestId('measurement-area')).toBeVisible();
+    await expect(toolbar.getByTestId('drawing-measurements-toggle')).toHaveAttribute('aria-pressed','true');
     const colorPicker = toolbar.getByRole('button', {name: 'New object color', exact: true});
     await colorPicker.click();
     await expect(page.locator('.p-colorpicker-panel')).toBeInViewport({ratio: 1});

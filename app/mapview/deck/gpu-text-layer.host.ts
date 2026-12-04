@@ -20,7 +20,7 @@ import {
     GpuLabelSizeUnit,
     GpuLabelWordBreak
 } from "./gpu-render-packet.model";
-import type {GpuScene, GpuSceneLabel} from "./gpu-scene.visualization";
+import type {GpuScene, GpuSceneLabel, GpuLabelReplacement} from "./gpu-scene.visualization";
 
 const NO_DEPTH_PARAMETERS = {
     depthCompare: "always",
@@ -66,6 +66,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
     flattenZ: boolean;
     drillPickEligible?: boolean;
     presentationDomain?: "map" | "drawing";
+    labelReplacement?: () => GpuLabelReplacement | undefined;
 }> {
     static override layerName = "GpuTextLayerHost";
 
@@ -96,7 +97,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
 
     /** Materialize one TextLayer per low-cardinality compatibility key, never per tile. */
     override renderLayers(): TextLayer<GpuTextDatum>[] {
-        return this.buckets(this.props.scene.labels(this.props.presentationDomain ?? "map"))
+        return this.buckets(this.props.scene.labels(this.props.presentationDomain ?? "map", this.props.labelReplacement?.()))
             .sort((left, right) => left.styleOrder - right.styleOrder ||
                 left.renderOrder - right.renderOrder ||
                 left.key.localeCompare(right.key))
@@ -351,13 +352,15 @@ export function createGpuTextLayerHost(
     id: string,
     scene: GpuScene,
     flattenZ: boolean,
-    presentationDomain: "map" | "drawing" = "map"
+    presentationDomain: "map" | "drawing" = "map",
+    labelReplacement?: () => GpuLabelReplacement | undefined
 ): GpuTextLayerHost {
     return new GpuTextLayerHost({
         id,
         data: [],
         scene,
         presentationDomain,
+        labelReplacement,
         flattenZ,
         // Deck evaluates layerFilter against the root composite layer. Keep
         // the host pickable so its eligible TextLayer children participate in

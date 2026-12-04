@@ -332,15 +332,19 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(f.tools.editing).toBeUndefined();expect(f.docs.dirty(doc)).toBe(true);
     });
 
-    it('reveals a picked local object without taking ordinary inspection input', async () => {
+    it('consumes local picks for read-only selection while leaving remote inspection input alone', async () => {
         const f=toolFixture();
         const doc=await f.docs.create('geojson','Picked',geo('1 2 point'),true,{openEditor:false});
         const row=(await f.service.rows(doc.mapId,0,1))[0];
         f.owners.drawing.trayCollapsed.next(true);
         const handled=await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features',doc.mapId,'Drawing','object/0'),featureId:row.featureId}]);
-        expect(handled).toBe(false);expect(f.tools.active).toBe(false);expect(f.tools.editing?.object.id).toBe(row.id);expect(f.tools.handles).toHaveLength(1);
+        expect(handled).toBe(true);expect(f.tools.active).toBe(false);expect(f.tools.editing?.object.id).toBe(row.id);expect(f.tools.handles).toHaveLength(1);
         expect(f.docs.trayVisible).toBe(true);expect(f.owners.drawing.trayCollapsed.value).toBe(false);
         expect(f.docs.selectedObjectId).toBe(row.id);expect(f.docs.trayReveal).toEqual({mapId:doc.mapId,objectId:row.id});
+        expect(await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features','remote','Roads','0'),featureId:'Road.1'}])).toBe(false);
+        await f.tools.openSelectedHelpers();expect(f.tools.active).toBe(true);
+        await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features',doc.mapId,'Drawing','object/0'),featureId:row.featureId}]);
+        expect(f.tools.active).toBe(false);expect(f.tools.helpers.hasOpen).toBe(false);
     });
 
     it('reveals an offscreen picked row with a bounded native lookup and clears a concealing filter', async () => {
@@ -369,6 +373,7 @@ describe('Drawing input ownership and implicit sources', () => {
         const doc=f.docs.activeDocument!,row=(await f.service.rows(doc.mapId,0,1))[0];
         await f.tools.select('select');
         await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features',doc.mapId,'Drawing','object/0'),featureId:row.featureId}],[.0004,0]);
+        await f.tools.openSelectedHelpers();f.tools.helpers.dismiss();
         const diamond=f.tools.handles.find(handle=>handle.path==='segment/0')!;
         f.input.down(f.view,diamond.position,true,diamond);f.input.up(f.view,diamond.position);
         await vi.waitFor(()=>expect(f.tools.selectedSegment).toBe(0));
@@ -1450,4 +1455,62 @@ it('changes ellipse height atomically from either shared control, including delt
         await f.docs.history('undo');expect(doc.draft).toBe(before);
     }
     expect(edits).toHaveBeenCalledTimes(2);
+});
+
+describe('Shared shape editing feedback',()=>{
+    it('can change tools after placing and editing a single point',async()=>{
+        const f=toolFixture();await f.tools.select('point');f.input.click(f.view,[0,0]);await f.tools.pause();
+        await f.tools.openSelectedHelpers();await f.tools.select('pen');
+        expect(f.tools.mode).toBe('pen');expect(f.tools.active).toBe(true);expect(f.tools.points).toHaveLength(0);
+        expect((await f.service.rows(f.docs.activeId,0,10))).toHaveLength(1);
+    });
+    for(const space of ['2d','3d'])it.each(['point','polyline','ellipse'])('edits %s controls with live fields, height and one undo in '+space,async kind=>{
+        const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,space==='2d');
+        const points=kind==='point'?[[0,0,20]]:kind==='ellipse'?[[0,0,20],[.001,.001,20]]:[[0,0,20],[.001,0,30],[.002,.001,35]];
+        const evaluated=JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:{version:2,kind,points}})));
+        const doc=await f.docs.create('geojson','Shape',JSON.stringify({type:'Feature',properties:{},geometry:evaluated.geometry,'erdblick:drawing':evaluated.authoring}),true,{openEditor:false});
+        const before=doc.draft;await f.tools.editTarget(doc.mapId,'1',{active:false});await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers[0]?.loading).toBe(false));
+        const helper=f.tools.helpers.helpers[0],row=helper.rows[0],handle=f.tools.handles[0];
+        await f.tools.setPlacement('map');
+        const edits=vi.spyOn(f.docs,'objectEdit'),reads=vi.spyOn(f.service,'controls');
+        f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.0001,.0002,55]);
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const expected=[.0001,.0002,space==='2d'?20:55];
+        expect(f.tools.helpers.values(doc.mapId,'1',row,row.fields[0].path).map(Number)).toEqual(expected);
+        expect(reads).not.toHaveBeenCalled();expect(edits).not.toHaveBeenCalled();
+        if(kind==='ellipse'){
+            expect(f.tools.displayHandles[1].position[2]).toBe(expected[2]);
+            expect(Number(f.tools.helpers.values(doc.mapId,'1',helper.rows[1],helper.rows[1].fields[0].path)[2])).toBe(expected[2]);
+        }
+        f.input.up(f.view,expected as [number,number,number]);
+        await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].points[0]).toEqual(expected));
+        expect(edits).toHaveBeenCalledTimes(1);await f.tools.pause();await f.docs.history('undo');expect(doc.draft).toBe(before);
+        if(space==='3d'){
+            await f.tools.editTarget(doc.mapId,'1');await f.docs.selectTarget({mapId:doc.mapId,objectId:'1',kind:'vertex',path:handle.path});
+            expect(f.tools.heightTarget?.path).toBe(handle.path);f.tools.beginHeightEdit();f.tools.previewHeight(80);
+            await vi.waitFor(()=>expect(f.tools.heightEdit?.position[2]).toBe(80));f.tools.cancelHeightEdit();expect(doc.draft).toBe(before);
+        }
+    });
+
+    it('reuses the diamond helper for both curve controls without merging their selections',async()=>{
+        const f=toolFixture(),evaluated=JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:{version:2,kind:'polyline',points:[[0,0,0],[.001,0,0]],curves:{'0':[[.0003,.0002,0],[.0007,.0002,0]]}}})));
+        const doc=await f.docs.create('geojson','Curve',JSON.stringify({type:'Feature',properties:{},geometry:evaluated.geometry,'erdblick:drawing':evaluated.authoring}));
+        await f.tools.editTarget(doc.mapId,'1');
+        const targets=f.tools.handles.filter(handle=>handle.kind==='curve').map(handle=>({mapId:doc.mapId,objectId:'1',kind:'curve' as const,path:handle.path,position:handle.position}));
+        await f.docs.selectTarget(targets[0]);await f.docs.selectTarget(targets[1],'add');await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers[0]?.loading).toBe(false));
+        const helpers=f.tools.helpers;expect(helpers.helpers).toHaveLength(1);expect(f.docs.selection.size).toBe(2);
+        expect(helpers.helpers[0].target.path).toBe('segment/0');expect(helpers.helpers[0].anchor).toEqual(f.tools.handles.find(handle=>handle.kind==='segment')!.position);
+        helpers.focus(helpers.helpers[0]);expect(f.docs.selection.primary?.path).toBe(targets[1].path);
+        expect(targets.every(target=>helpers.isOpen(target))).toBe(true);helpers.dismissTarget(targets[0]);expect(helpers.hasOpen).toBe(false);
+        await f.tools.openSelectedHelpers();expect(helpers.helpers).toHaveLength(1);
+    });
+
+    it('opens a saved document for drawing without opening the raw Editor or allocating another source',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Map edit',geo('1 2 point'),true,{openEditor:false});
+        const open=vi.spyOn(f.workspace,'open'),count=f.docs.documents.size;
+        await f.tools.openDocument(doc.mapId);
+        expect(open).not.toHaveBeenCalled();expect(f.docs.documents.size).toBe(count);expect(f.tools.mode).toBe('select');expect(f.tools.active).toBe(true);expect(f.docs.trayVisible).toBe(true);
+    });
 });

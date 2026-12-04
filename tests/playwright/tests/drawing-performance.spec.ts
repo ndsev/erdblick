@@ -1,3 +1,4 @@
+import {drawingLabelCount} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu} from '../utils/ui-helpers';
 
@@ -81,7 +82,7 @@ for (const space of ['2D', '3D']) {
             await page.waitForTimeout(20);
             if (i === 19) middleUploads = await page.evaluate(() => window.ebDebug!.subsetRenderPresentation().uploadCount);
         }
-        await expect(toolbar.getByTestId('measurement-segment')).not.toHaveText('0 m');
+        await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
         await expect.poll(() => page.evaluate(() => (window as any).drawingPerformance.replies.length)).toBeGreaterThan(1);
         await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().labels)).toBeGreaterThan(2);
         const probe = await page.evaluate(() => {
@@ -111,10 +112,8 @@ for (const space of ['2D', '3D']) {
         // Escape may race a queued worker response. It must retain only committed positions.
         await page.mouse.move(bounds.x + bounds.width * .6, y);
         await page.keyboard.press('Escape');
-        await expect(toolbar.getByTestId('measurement-segment')).toHaveText('0 m');
         await expect(toolbar.getByTestId('measurement-points')).toHaveText('3 positions');
         await expect.poll(() => page.evaluate(() => (window as any).drawingPerformance.pending)).toBe(0);
-        await expect(toolbar.getByTestId('measurement-segment')).toHaveText('0 m');
         expect(errors).toEqual([]);
     });
 }

@@ -1,22 +1,9 @@
 import {expect,test} from '../fixtures/test';
 import {captureDocsScreenshotWithLabels,navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
+import {drawingAction as action,readDrawingFeature as feature} from '../utils/drawing-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
-
-/** Read or mutate through the declared drawing owner, retaining errors as ordinary test failures. */
-async function action(page:Page,name:string,input:Record<string,unknown>={}):Promise<any>{
-    let result:any;
-    for(let attempt=0;attempt<20;++attempt){
-    result=await page.evaluate(async({name,input})=>{
-        try{return {value:await window.ebDebug!.executeAction('viewer_drawing_'+name,input)};}
-        catch(error){return {error:String(error)};}
-    },{name,input});
-    if(!['objects','read'].includes(name)||input.revision!==undefined||!result.error?.includes('Document changed during read'))break;
-    await page.waitForTimeout(25);
-    }
-    if(result.error)throw new Error(result.error);return result.value;
-}
 
 /** Draw a known on-screen path with real pointer input and finish its placement. */
 async function line(page:Page,space='2D'){
@@ -35,17 +22,6 @@ async function line(page:Page,space='2D'){
     const revision=(await action(page,'objects',{mapId})).revision;
     const viewId=await page.evaluate(()=>window.ebDebug!.viewSettings.viewIdAt(0));
     return {toolbar,canvas,a,b,c,mapId,objectId,viewId,revision};
-}
-
-/** Read one small native feature for independent accepted-state assertions. */
-async function feature(page:Page,mapId:string,objectId:string){
-    let value:any;
-    await expect(async()=>{
-        let part=await action(page,'read',{mapId,objectId}),text=part.text;const revision=part.revision;
-        while(part.nextOffset!==null){part=await action(page,'read',{mapId,objectId,revision,offset:part.nextOffset});text+=part.text;}
-        value=JSON.parse(text).feature;
-    }).toPass({timeout:10000});
-    return value;
 }
 
 test('selects without mutation, shares Quick fields, and reopens helpers with Enter after Escape',async({page,browserName},testInfo)=>{
@@ -90,9 +66,16 @@ test('selects without mutation, shares Quick fields, and reopens helpers with En
 for(const space of ['2D','3D'])test(`keeps mixed ${space} helpers live during a drag without control reads or intermediate commits`,async({page},testInfo)=>{
     const f=await line(page,space);
     await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Edit object in map',exact:true}).click();
-    await f.canvas.focus();await page.keyboard.press('Escape');
-    await page.keyboard.down('Shift');await page.mouse.click(f.a.x,f.a.y);await page.mouse.click(f.c.x,f.c.y);await page.mouse.click((f.a.x+f.b.x)/2,f.a.y);await page.keyboard.up('Shift');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    await f.canvas.focus();await page.keyboard.press('Escape');await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await page.keyboard.down('Shift');
+    for(const [index,point] of [f.a,f.c,{x:(f.a.x+f.b.x)/2,y:f.a.y}].entries()) {
+        await page.mouse.click(point.x,point.y);
+        await expect.poll(async()=>(await action(page,'presentation',{action:'read',viewId:f.viewId})).total).toBe(index+2);
+    }
+    await page.keyboard.up('Shift');
     await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await expect.poll(async()=>(await action(page,'presentation',{action:'read',viewId:f.viewId})).total).toBe(4);
     const selected=await action(page,'presentation',{action:'read',viewId:f.viewId});expect(selected.total).toBe(4);
     expect(Object.keys((await feature(page,f.mapId,f.objectId))['erdblick:drawing'].curves??{})).toHaveLength(0);
     await page.keyboard.press('Enter');await expect(page.getByTestId('drawing-helper')).toHaveCount(4);

@@ -26,12 +26,7 @@ import { IRenderView } from "./render-view.model";
     selector: 'erdblick-view-ui',
     template: `
         @if (!appModeService.isVisualizationOnly) {
-            <button type="button" class="map-scale-toggle" [class.mirrored]="isPrimary()" [attr.aria-pressed]="scaleEnabled" (click)="toggleScale()">Map scale</button>
-            @if (scaleEnabled && scale; as bar) { <div data-testid="map-scale" class="map-scale-bar" [class.mirrored]="isPrimary()" title="Local ground distance at this bar; varies with position and pitch">
-                <span>{{bar.label}}</span>
-                <div [style.width.px]="bar.width" style="height:5px;border:1px solid currentColor;border-top:0"></div>
-            </div> }
-            <div class="view-ui-container" [ngClass]="{'mirrored': isPrimary()}" [attr.data-testid]="viewUiTestId()">
+            <div class="view-ui-container" [ngClass]="{'mirrored': isPrimary()}" [attr.data-view-index]="mapView()?.viewIndex" [attr.data-testid]="viewUiTestId()">
                 @if (!mapView()?.isFirstPersonViewActive()) {
                     <div class="navigation-controls">
                         <div class="nav-control-group">
@@ -62,6 +57,10 @@ import { IRenderView } from "./render-view.model";
                     <div class="compass-needle" #compassNeedle (click)="mapView()?.resetOrientation()"></div>
                 </div>
                 <div class="scene-mode-toggle" data-testid="scene-mode-toggle">
+                    @if (scaleEnabled && scale; as bar) { <div data-testid="map-scale" class="map-scale-bar" title="Local ground distance at this bar; varies with position and pitch">
+                        <span>{{bar.label}}</span>
+                        <div [style.width.px]="bar.width" style="height:5px;border:1px solid currentColor;border-top:0"></div>
+                    </div> }
                     <p-selectButton [options]="projectionOptions" [(ngModel)]="projection"
                                     (ngModelChange)="toggleSceneMode()" optionLabel="mode">
                         <ng-template #item let-item>
@@ -123,7 +122,6 @@ export class ErdblickViewUIComponent implements AfterViewInit, OnDestroy {
         const rounded = (ratio>=5?5:ratio>=2?2:1)*power;
         return {width:bar.width*rounded/miles,label:Number(rounded.toPrecision(5))+' mi'};
     }
-    toggleScale(): void { this.viewSettings.viewScaleState.next(this.mapView()?.viewIndex ?? 0, !this.scaleEnabled); }
 
     /** Hooks the compass needle to the renderer tick loop and registers the projection-toggle shortcut. */
     ngAfterViewInit(): void {

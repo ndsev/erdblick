@@ -71,7 +71,7 @@ function fixture() {
     maps.maps$.next(tree);
     cleanup.push(() => tree.destroy());
     const panel = new MapPanelComponent(
-        {documents: new Map()} as never, maps, views, {} as never, persistence, { registerShortcut: vi.fn() } as never,
+        {documents: new Map()} as never, {} as never, maps, views, {} as never, persistence, { registerShortcut: vi.fn() } as never,
         owners.configService, {} as never, owners.searchService, {} as never, {} as never,
         presets, styles, owners.layerState, owners.layout.state, owners.inspectionState, owners.viewSettings
     );

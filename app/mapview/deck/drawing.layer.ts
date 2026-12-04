@@ -1,7 +1,7 @@
 import {CompositeLayer, type Layer, type LayerProps, type PickingInfo} from "@deck.gl/core";
 import {createErdblickVectorLayers, ErdblickVectorLayer} from "./erdblick-vector.layer";
 import {createGpuTextLayerHost, GpuTextLayerHost} from "./gpu-text-layer.host";
-import type {GpuScene} from "./gpu-scene.visualization";
+import type {GpuScene, GpuLabelReplacement} from "./gpu-scene.visualization";
 
 /** Small composite over native styled drawing contributions in the view's shared GPU scene. */
 export class DrawingLayer extends CompositeLayer<LayerProps & {
@@ -11,6 +11,7 @@ export class DrawingLayer extends CompositeLayer<LayerProps & {
     disabledPickIndices: Set<number>;
     drillPickEligible: boolean;
     navigationAnchorEligible: boolean;
+    labelReplacement?: () => GpuLabelReplacement | undefined;
 }> {
     static override layerName = "DrawingLayer";
 
@@ -18,7 +19,7 @@ export class DrawingLayer extends CompositeLayer<LayerProps & {
     override renderLayers(): Layer[] {
         if (this.props.drawingPass === "labels") {
             return [createGpuTextLayerHost(
-                this.props.id + "-text", this.props.scene, this.props.flattenZ, "drawing"
+                this.props.id + "-text", this.props.scene, this.props.flattenZ, "drawing", this.props.labelReplacement
             )];
         }
         const layers = createErdblickVectorLayers(

@@ -130,6 +130,7 @@ export class MapViewService implements AppActionContributor {
         improveView?():()=>void;
     }>();
     drawingInput?: {
+        labelReplacement?(viewId: string): import('./deck/gpu-scene.visualization').GpuLabelReplacement | undefined;
         configuration(viewId: string): {active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; editedPosition?: DrawingPosition; excludeEditedObject?: boolean; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; handles: DrawingHandle[];
             placement?:'height'|'map';heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
         placementHint?(message:string):void;

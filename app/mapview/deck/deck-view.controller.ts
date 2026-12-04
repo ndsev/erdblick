@@ -702,6 +702,7 @@ export abstract class DeckMapView implements IRenderView {
                 scene: this.gpuScene!,
                 flattenZ: this.sceneMode === SceneMode.SCENE2D,
                 drawingPass,
+                labelReplacement: () => this.mapViewState.drawingInput?.labelReplacement?.(this.viewId),
                 disabledPickIndices: this.gpuVectorDisabledPickIndices,
                 pickable: true,
                 drillPickEligible: true,
@@ -1960,7 +1961,7 @@ export abstract class DeckMapView implements IRenderView {
         // Segment editing uses the actual drawing-surface hit. Vector picks can
         // identify a feature without providing a navigation-marker anchor.
         const drawingPickPosition = toolPoint ?? (featurePosition ? featurePosition as DrawingPosition : undefined);
-        if(!srcEvent?.ctrlKey && await this.mapViewState.drawingInput?.select?.(this.viewId,featureIds,drawingPickPosition,!!srcEvent?.shiftKey)) return;
+        if(await this.mapViewState.drawingInput?.select?.(this.viewId,featureIds,drawingPickPosition,!!srcEvent?.shiftKey)) return;
         const markerPosition = this.coordinatesService.state.marker ? featurePosition : null;
         const cartographic = markerPosition
             ? { lon: markerPosition[0], lat: markerPosition[1], alt: markerPosition[2] }
@@ -2320,8 +2321,12 @@ export abstract class DeckMapView implements IRenderView {
             this.mapViewState.mapScales.delete(this.viewId); this.mapViewState.scaleChanged.next(); return;
         }
         const mirrored = this.viewSettings.viewIds.length > 1 && this.viewSettings.viewIds[0] === this.viewId;
-        const x = (mirrored ? parseFloat(getComputedStyle(document.documentElement).fontSize) * 4 + 16 : 24) + 7;
-        const y = viewport.height - 30, start = viewport.unproject([x, y], {targetZ: 0}), end = viewport.unproject([x + 100, y], {targetZ: 0});
+        const bounds=this.deckContainer?.getBoundingClientRect();
+        const control=document.querySelector(`.view-ui-container[data-view-index="${this._viewIndex}"] .scene-mode-toggle`)?.getBoundingClientRect();
+        const edge=bounds&&control?(mirrored?control.right-bounds.left:control.left-bounds.left):(mirrored?80:viewport.width-80);
+        const x=Math.max(0,Math.min(viewport.width-100,mirrored?edge+15:edge-115));
+        const y=bounds&&control?Math.min(viewport.height-1,control.bottom-bounds.top-6):viewport.height-10;
+        const start = viewport.unproject([x, y], {targetZ: 0}), end = viewport.unproject([x + 100, y], {targetZ: 0});
         if ([...start, ...end].some(value => !Number.isFinite(value)) || Math.abs(start[1]) > 85.05113 || Math.abs(end[1]) > 85.05113) { this.mapViewState.mapScales.delete(this.viewId); this.mapViewState.scaleChanged.next(); return; }
         const length = coreLib.drawingDistance(start[0], start[1], end[0], end[1]);
         if (!(length > 0)) return;

@@ -52,15 +52,19 @@ test('edits curves, saves the existing document and exits editing without a seco
     await page.mouse.click(a.x+35,a.y); // A line pick keeps the explicit toolbar action available.
     await expect(tray.getByRole('button',{name:'Toggle Objects tray'})).toHaveAttribute('aria-expanded','true');
     await expect(tray.locator(`[id="tray-${mapId}-${id}"]`)).toHaveAttribute('aria-selected','true');
+    await canvas.focus();await page.keyboard.press('Enter');await page.keyboard.press('Escape');
     await page.mouse.click(a.x+90,a.y); // The explicit midpoint Bend action creates controls.
 
     await expect.poll(async()=>Object.keys((await feature())['erdblick:drawing'].curves??{}).length).toBe(1);
     await expect(toolbar).toContainText('Drag either curve handle');
+    const edgeHelper=page.getByTestId('drawing-helper');await expect(edgeHelper).toHaveCount(1);
+    const helperElement=await edgeHelper.elementHandle();
     const before=(await feature())['erdblick:drawing'].curves['0'];
     await page.mouse.move(a.x+60,a.y);await page.mouse.down();
     await expect(canvas).toHaveCSS('cursor','grabbing');
     await page.mouse.move(a.x+60,a.y-50,{steps:6});await page.mouse.up();
     await expect.poll(async()=>(await feature())['erdblick:drawing'].curves['0']).not.toEqual(before);
+    await expect(edgeHelper).toHaveCount(1);expect(await helperElement!.evaluate(element=>element.isConnected)).toBe(true);
     const curveAction=toolbar.getByRole('button',{name:'Straighten segment',exact:true});
     expect(await curveAction.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('curve-editing.png')});
@@ -73,10 +77,10 @@ test('edits curves, saves the existing document and exits editing without a seco
     await toolbar.getByTestId('drawing-options-toggle').click();
     await page.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);
-    await page.mouse.click(b.x,b.y-80); // Ordinary inspection also reveals the selected row.
+    await page.mouse.click(b.x,b.y-80); // Local picks select without opening inspection.
     await expect(tray).toBeVisible();
     await expect(tray.locator(`[id="tray-${mapId}-${id}"]`)).toHaveAttribute('aria-selected','true');
-    await expect(page.getByTestId('inspection-panel').first()).toContainText('DrawingFeature');
+    await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
     await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toHaveCount(0);
     await page.screenshot({path:testInfo.outputPath('angle-inside-corner.png')});
     await tray.getByRole('button',{name:'Edit object in map',exact:true}).click();

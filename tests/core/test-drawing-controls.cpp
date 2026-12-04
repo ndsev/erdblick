@@ -125,10 +125,21 @@ TEST_CASE("Ellipse coordinate descriptors keep altitude peers in the same exact 
     REQUIRE(page["entries"].size()==2);
     CHECK(page["entries"][0]["fields"][0]["altitudePeers"]==Json::array({"/erdblick:drawing/points/1/2"}));
     CHECK(page["entries"][1]["fields"][0]["altitudePeers"]==Json::array({"/erdblick:drawing/points/0/2"}));
+    CHECK(page["entries"][0]["targets"][0]["altitudePeers"]==page["entries"][0]["fields"][0]["altitudePeers"]);
     DrawingSource source("ellipse-fields");source.replace(feature.dump());
     const auto id=Json::parse(source.rows(0,1))[0]["id"];
     source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({
         {{"type","setExact"},{"id",id},{"path","/erdblick:drawing/points/1"},{"text","[0.001,0.001,25.25]"}}})}}.dump());
     auto points=Json::parse(source.object(id))["feature"]["erdblick:drawing"]["points"];
     CHECK(points[0][2]==25.25);CHECK(points[1][2]==25.25);
+    DrawingSource preview("ellipse-preview");
+    for (auto index : {0, 1}) {
+        Json request={{"feature",feature},{"edit",{{"path","/erdblick:drawing/points/"+std::to_string(index)},
+            {"position",index==0?Json::array({0,0,25.25}):Json::array({.001,.001,25.25})}}},
+            {"visible",true},{"color","#336699"}};
+        auto reply=Json::parse(preview.preview(request.dump()));
+        auto accepted=Json::parse(source.object(id))["metrics"];
+        CHECK(reply["metrics"]["areaSquareMeters"].get<double>()==Catch::Approx(accepted["areaSquareMeters"].get<double>()).margin(1e-7));
+        CHECK(reply["metrics"]["perimeterMeters"].get<double>()==Catch::Approx(accepted["perimeterMeters"].get<double>()).margin(1e-7));
+    }
 }

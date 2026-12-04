@@ -221,6 +221,7 @@ describe("GpuTextLayerHost", () => {
             id: "text",
             data: [],
             scene: {
+                generation: 1,
                 labels: () => [
                     label({
                         flags: GpuLabelFlag.Billboard |
@@ -242,7 +243,7 @@ describe("GpuTextLayerHost", () => {
         };
 
         expect(props.collisionEnabled).toBe(true);
-        expect(props.collisionGroup).toBe("text-labels");
+        expect(props.collisionGroup).toBe("gpu-scene-1-labels");
         expect(props.characterSet).toBe("auto");
         expect(props.getCollisionPriority(props.data[0], {}))
             .toBe(17);
@@ -290,7 +291,7 @@ describe("GpuTextLayerHost", () => {
 
         expect(isDeckTextOverlayLayer(host)).toBe(true);
         expect(isDeckTextOverlayLayer(directText)).toBe(true);
-        expect(isDeckTextOverlayLayer({id: "vector"} as never)).toBe(false);
+        expect(isDeckTextOverlayLayer({id: "vector", props: {}} as never)).toBe(false);
     });
 
     it("renders text after compositing while preserving scene color", () => {
@@ -323,7 +324,7 @@ describe("GpuTextLayerHost", () => {
             clearStack: true
         });
         expect(options.layerFilter({layer: host})).toBe(true);
-        expect(options.layerFilter({layer: {id: "vector"}})).toBe(false);
+        expect(options.layerFilter({layer: {id: "vector", props: {}}})).toBe(false);
     });
 
     it("maps TextLayer-local objects back to scene-global pick indices", () => {

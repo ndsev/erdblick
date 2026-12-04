@@ -113,9 +113,12 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
         if(dock)occupied.push(dock);
         for(const card of this.cards) {
             const target=card.helper?.target,live=this.tools.helpers.provisional;
-            const position=target&&live&&live.mapId===target.mapId&&live.objectId===target.objectId&&
+            let position=target&&live&&live.mapId===target.mapId&&live.objectId===target.objectId&&
                 (target.path===live.path||card.helper?.rows[0]?.targets.some(handle=>handle.path===target.path&&handle.coordinatePath===live.path))?
                 live.position:card.helper?.anchor??this.tools.points[0];
+            if(position&&target&&live&&live.mapId===target.mapId&&live.objectId===target.objectId&&
+                card.helper?.rows[0]?.fields.some(field=>field.path===target.path&&field.altitudePeers?.includes(live.path+'/2')))
+                position=[position[0],position[1],live.position[2]??0];
             const anchor=position&&this.tools.projectHelper(position);
             card.width=Math.max(140,Math.min(336,bounds.width-16));card.outside=!anchor;
             const clamp=(left:number,top:number)=>({left:Math.max(bounds.left+8,Math.min(bounds.right-card.width-8,left)),
@@ -158,7 +161,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     /** Raise and focus a chosen helper without collapsing or moving any other surface. */
     activate(card:HelperCard):void {
         this.focused=card.key;
-        if(card.helper)this.documents.focusTarget(card.helper.target);
+        if(card.helper)this.tools.helpers.focus(card.helper);
         this.cdr.markForCheck();
     }
 

@@ -1,3 +1,4 @@
+import {setMapScalePreference} from '../utils/drawing-helpers';
 import {expect,test} from '../fixtures/test';
 import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
 
@@ -19,9 +20,10 @@ for(const darkMode of ['off','on'] as const){
             await page.keyboard.press('End');await expect(toolbar.getByRole('button',{name:'Close drawing toolbar'})).toBeFocused();
             await page.keyboard.press('ArrowLeft');await page.keyboard.press('Enter');
             const options=page.getByTestId('drawing-options');await expect(options).toBeInViewport({ratio:1});
-            await expect(options.getByRole('menuitem')).toHaveCount(3);
+            await expect(options.getByRole('menuitem')).toHaveCount(4);
             await expect(options.getByRole('menu')).toBeFocused();
-            await page.keyboard.press('Home');
+            // PrimeNG keeps focus on the menu and moves its active descendant.
+            await page.keyboard.press('End');await page.keyboard.press('ArrowUp');await page.keyboard.press('ArrowUp');
             await page.keyboard.press('Enter');
             const snapping=page.getByTestId('drawing-snap-settings');await expect(snapping).toBeInViewport({ratio:1});
             await expect(options).toBeHidden();await expect(snapping.getByRole('checkbox',{name:'Snap to points',exact:true})).toBeFocused();
@@ -46,7 +48,8 @@ for(const darkMode of ['off','on'] as const){
             const first=(await toolbar.getByRole('button',{name:'Select / edit',exact:true}).boundingBox())!,last=(await toolbar.getByRole('button',{name:'Close drawing toolbar',exact:true}).boundingBox())!;
             expect(Math.abs(first.y-last.y)).toBeLessThan(1);
             const ownerUi=page.locator('map-view').filter({has:owner});
-            const scale=ownerUi.getByRole('button',{name:'Map scale',exact:true});
+            await setMapScalePreference(page,0,true);
+            const scale=ownerUi.getByTestId('map-scale');
             const navigation=ownerUi.getByTestId('view-ui-container-0');
             for(const control of [scale,navigation]){
                 const panel=(await tray.boundingBox())!,bounds=(await control.boundingBox())!;
@@ -54,7 +57,7 @@ for(const darkMode of ['off','on'] as const){
             }
             const scaleBounds=(await scale.boundingBox())!,navigationBounds=(await navigation.boundingBox())!;
             expect(scaleBounds.x>=navigationBounds.x+navigationBounds.width).toBe(true);
-            await scale.click();await expect(ownerUi.getByTestId('map-scale')).toBeVisible();
+            await expect(scale).toBeVisible();
             await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath(`drawing-layout-${darkMode}.png`),fullPage:true,animations:'disabled'});
         });
     });

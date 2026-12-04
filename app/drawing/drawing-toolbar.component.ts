@@ -26,6 +26,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     trayHeight=320;
     private element?:HTMLElement;
     private observer?:ResizeObserver;
+    private observedOptions?:HTMLElement;
     private frame?:number;
     private session?:{pointerId:number;x:number;y:number;left:number;top:number;handle:HTMLElement};
     private readonly subscription:Subscription;
@@ -36,9 +37,12 @@ export class DrawingToolbarComponent implements OnDestroy {
     constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef){
         this.position=tools.state.toolbarPosition.value;
         this.subscription=tools.changed.subscribe(()=>{this.cdr.markForCheck();this.scheduleLayout();});
-        // Metric text changes need a view check. ResizeObserver schedules layout only if
-        // the rendered text actually changes the toolbar's dimensions.
-        this.subscription.add(tools.readoutChanged.subscribe(()=>this.cdr.markForCheck()));
+        // Numeric results live in Deck; only changed guidance needs a toolbar check.
+        let guidance='';
+        this.subscription.add(tools.readoutChanged.subscribe(()=>{
+            const next=JSON.stringify([tools.placementHint,tools.metricsHint]);
+            if(next!==guidance){guidance=next;this.cdr.markForCheck();}
+        }));
         this.subscription.add(documents.changed.subscribe(()=>{if(documents.trayVisible)tools.visible=true;this.cdr.markForCheck();this.scheduleLayout();}));
     }
     get selectedMode():DrawingTool{return ['distance','angle'].includes(this.tools.mode)?'polyline':this.tools.mode==='area'?'polygon':this.tools.mode;}
@@ -55,13 +59,16 @@ export class DrawingToolbarComponent implements OnDestroy {
     openPanel(panel:DrawingToolbarComponent['panel'],event:Event):void {
         const same=this.panel===panel;this.panel=panel;this.popupTrigger=event.currentTarget as HTMLElement;
         if(panel==='menu')this.menuItems=[
+            {label:'Open in Editor',disabled:!this.documents.activeId,command:()=>{this.options?.hide();void this.openEditor();}},
             {label:'Snapping settings…',command:()=>{this.nextPanel='snap';this.options?.hide();}},
             {label:(this.documents.trayVisible?'Hide':'Show')+' Objects tray',command:()=>{this.toggleTray();this.options?.hide();}},
             {label:'Dock at top-right',command:()=>{this.snapTopRight();this.options?.hide();}}
         ];
-        if(same)this.options?.toggle(event);else this.options?.show(event,this.popupTrigger);
+        if(same)this.options?.toggle(event,this.popupTrigger);else this.options?.show(event,this.popupTrigger);
         requestAnimationFrame(()=>this.fitOptions());
     }
+    /** Explicit raw editing uses the same quiescence and field validation as the tray. */
+    async openEditor():Promise<void>{try{await this.documents.open(this.documents.activeId);}catch(error){this.documents.notify('editor',String(error));}}
     /** Report domain failures while preserving the current object and input owner. */
     async measurement(value:DrawingMeasurements,unit?:'meters'|'miles'):Promise<void>{
         try{await this.tools.configureMeasurements(value,unit);}catch(error){this.documents.notify('measurements',String(error));}
@@ -99,6 +106,8 @@ export class DrawingToolbarComponent implements OnDestroy {
     async surfaceTriangles():Promise<void>{try{await this.tools.toggleSurfaceTriangles();}catch(error){this.documents.notify('surface',String(error));}}
     /** Return focus from the options popover to its invoking control. */
     focusOptions():void {
+        if(this.observedOptions)this.observer?.unobserve(this.observedOptions);
+        this.observedOptions=undefined;
         if(this.panel==='height')this.tools.cancelHeightEdit();
         const next=this.nextPanel;this.nextPanel=undefined;
         if(next)requestAnimationFrame(()=>{
@@ -109,20 +118,27 @@ export class DrawingToolbarComponent implements OnDestroy {
     }
     /** Move keyboard focus into the requested settings without leaving it on a removed menu item. */
     focusPanel():void {
+        this.observedOptions=this.options?.container??undefined;
+        if(this.observedOptions)this.observer?.observe(this.observedOptions);
         this.fitOptions();
         this.options?.container?.querySelector<HTMLElement>('[role="menu"],button:not([disabled]),input:not([disabled])')?.focus();
     }
     /** Keep the flipped PrimeNG popover inside the usable viewport, including its padding. */
     fitOptions():void {
         const panel=this.options?.container,target=this.options?.target as HTMLElement|undefined;
-        if(!panel)return;
-        const left=Math.max(8,Math.min(panel.offsetLeft-window.scrollX,window.innerWidth-panel.offsetWidth-8));
-        const top=Math.max(48,Math.min(panel.offsetTop-window.scrollY,window.innerHeight-panel.offsetHeight-8));
+        if(!panel||!target)return;
+        const bounds=target.getBoundingClientRect(),gap=8;
+        const left=Math.max(8,Math.min(bounds.left,window.innerWidth-panel.offsetWidth-8));
+        const flipped=bounds.bottom+gap+panel.offsetHeight>window.innerHeight-8&&bounds.top-panel.offsetHeight-gap>=48;
+        const top=Math.max(48,Math.min(flipped?bounds.top-panel.offsetHeight-gap:bounds.bottom+gap,window.innerHeight-panel.offsetHeight-8));
+        // PrimeNG's theme margin otherwise adds a second offset after positioning.
+        panel.style.margin='0';panel.classList.toggle('p-popover-flipped',flipped);
+        panel.setAttribute('data-p-popover-flipped',String(flipped));
         panel.style.left=(left+window.scrollX)+'px';panel.style.top=(top+window.scrollY)+'px';
-        if(target)panel.style.setProperty('--p-popover-arrow-left',`calc(${target.getBoundingClientRect().left+target.offsetWidth/2-left}px - var(--p-popover-arrow-offset))`);
+        panel.style.setProperty('--p-popover-arrow-left',`calc(${bounds.left+bounds.width/2-left}px - var(--p-popover-arrow-offset))`);
     }
     /** One animation frame batches owner-view resize and toolbar content changes. */
-    private scheduleLayout():void{if(this.frame===undefined)this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.keepInViewport();});}
+    private scheduleLayout():void{if(this.frame===undefined)this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.keepInViewport();this.fitOptions();});}
     /** Reset the persistent dock preference. */
     snapTopRight():void{this.tools.state.toolbarPosition.next(null);this.keepInViewport();}
     /** Capture the grip so moving the toolbar cannot draw or pan. */

@@ -22,7 +22,6 @@ drawing-tray { margin-top: 8px; }
 .measure-readout .surface-button { display:flex; gap:3px; width:auto; font-size:11px; }
 .status-readout { gap:4px; }
 .measure-readout .status-actions { display:flex; gap:2px; margin-left:auto; }
-.measurement-values { display:flex; flex-basis:100%; flex-wrap:wrap; gap:4px 12px; }
 .tool-strip .settings-arrow { width:24px; }
 .color-swatch { display:block; width:22px; height:22px; border:1px solid var(--p-content-border-color); border-radius:4px; }
 .tool-choices { display:flex; flex-direction:column; }

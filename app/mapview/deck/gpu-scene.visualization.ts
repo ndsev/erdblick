@@ -5,7 +5,7 @@
  */
 import { Texture, type Device } from "@luma.gl/core";
 import type { TileFeatureId } from "../../inspection/inspection.model";
-import { featurePickIdentityKey, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
+import { featurePickIdentityKey, stripFeatureInspectionTarget, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
 import { sipHash64Hex } from "../../utils/hash.util";
 import {
     GpuRenderPacketView,
@@ -331,6 +331,12 @@ export interface GpuSceneLabel extends GpuLabelRecordView {
   presentationDomain?: GpuPresentationDomain;
   globalPickIndex: number | null;
   styleOrder: number;
+}
+
+/** A transient contribution replaces one accepted feature's text in this view. */
+export interface GpuLabelReplacement {
+  target: TileFeatureId;
+  previewMapTileKey: string;
 }
 
 /** Small result returned after atomically installing a validated packet. */
@@ -1616,15 +1622,39 @@ export class GpuScene {
     }
   }
 
-  /** Return all active labels as one logical snapshot for the bounded TextLayer host. */
-    labels(domain?: GpuPresentationDomain): GpuSceneLabel[] {
+  private readonly labelExclusions = new WeakMap<InstalledContribution, {featureId: string; indices: Set<number>}>();
+
+  /** Resolve one replacement per accepted contribution, never once per pointer/preview revision. */
+  private excludedLabels(active: InstalledContribution, target: TileFeatureId): Set<number> {
+    let cached = this.labelExclusions.get(active);
+    if (cached?.featureId !== target.featureId) {
+      const indices = new Set<number>();
+      // Decorations are attribute-validity picks, not the feature-body pick.
+      // Decode only accepted labels once; all preview revisions reuse this set.
+      for (const label of active.labels) {
+        const index = label.globalPickIndex;
+        if (index !== null && this.scenePick(index)?.featureIds.some(id =>
+          typeof id === 'string' && stripFeatureInspectionTarget(id) === target.featureId)) indices.add(index);
+      }
+      cached = {featureId: target.featureId, indices};
+      this.labelExclusions.set(active, cached);
+    }
+    return cached.indices;
+  }
+
+  /** One snapshot replaces accepted text only while its preview is actually admitted. */
+    labels(domain?: GpuPresentationDomain, replacement?: GpuLabelReplacement): GpuSceneLabel[] {
         const result: GpuSceneLabel[] = [];
+        const replacing = replacement && [...this.contributionByIdentity.values()].some(entry =>
+            entry.active?.mapTileKey === replacement.previewMapTileKey && (!domain || entry.active.presentationDomain === domain));
         for (const entry of this.contributionByIdentity.values()) {
             const active = entry.active;
             if (active && (!domain || active.presentationDomain === domain)) {
+                const excluded = replacing && active.mapTileKey === replacement.target.mapTileKey
+                    ? this.excludedLabels(active, replacement.target) : undefined;
                 result.push(
                     ...active.labels.filter(
-                        (label) => label.minLod <= Math.ceil(active.lod),
+                        (label) => label.minLod <= Math.ceil(active.lod) && !excluded?.has(label.globalPickIndex ?? -1),
                     ),
                 );
             }

@@ -1,3 +1,4 @@
+import {setMapScalePreference} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {addComparisonView, closeLayerDialog, captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import {mcpClient} from '../utils/mcp-client';
@@ -220,12 +221,12 @@ test('snaps to visible line geometry without requests and updates the per-view s
     const objects=await action(page,'objects',{mapId:created.activeId});
     const feature=JSON.parse((await action(page,'read',{mapId:created.activeId,objectId:objects.rows[0].id})).text).feature;
     expect(feature.geometry.coordinates[1]).toBeCloseTo(0,7);
-    await page.getByRole('button',{name:'Map scale',exact:true}).click();
+    await setMapScalePreference(page,0,true);
     await expect(page.getByTestId('map-scale')).toBeVisible();
     await expect(page.getByTestId('map-scale')).toContainText(/m|km/);
     await action(page,'tool',{action:'configure',unit:'miles'});
     await expect(page.getByTestId('map-scale')).toContainText('mi');
-    await page.getByRole('button',{name:'Map scale',exact:true}).click();
+    await setMapScalePreference(page,0,false);
     await expect(page.getByTestId('map-scale')).toBeHidden();expect(requests).toEqual([]);
 });
 

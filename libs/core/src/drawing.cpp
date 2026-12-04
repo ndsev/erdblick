@@ -311,6 +311,36 @@ bool recognizedAuthoring(Json const& feature)
     return false;
 }
 
+/** Preview, exact fields and pointer edits share closure and linked-height rules. */
+void setDrawingValue(Json& feature, std::string const& path, Json const& value)
+{
+    auto pointer = Json::json_pointer(path);
+    auto parent = pointer.parent_pointer(), ring = parent;
+    if (feature.contains(parent) && feature.at(parent).is_array() && !feature.at(parent).empty() && feature.at(parent)[0].is_number())
+        ring = parent.parent_pointer();
+    auto const* oldRing = feature.contains(ring) ? &feature.at(ring) : nullptr;
+    bool closed = oldRing && oldRing->is_array() && oldRing->size() >= 4 && oldRing->front().is_array() && oldRing->front() == oldRing->back();
+    auto count = closed ? oldRing->size() : 0;
+    auto endpoint = closed ? oldRing->front() : Json(nullptr);
+    feature[pointer] = value;
+    if (recognizedAuthoring(feature) && feature["erdblick:drawing"].value("kind", "") == "ellipse") {
+        auto& points = feature["erdblick:drawing"]["points"];
+        if (points.is_array() && points.size() == 2) for (size_t i = 0; i < 2; ++i) {
+            auto at = "/erdblick:drawing/points/" + std::to_string(i);
+            if ((path == at || path == at + "/2") && points[i].is_array() && points[i].size() == 3 &&
+                points[1-i].is_array() && points[1-i].size() == 3)
+                points[1-i][2] = points[i][2];
+        }
+    }
+    if (closed) {
+        auto& changed = feature.at(ring);
+        if (changed.size() == count) {
+            if (changed.front() != endpoint) changed.back() = changed.front();
+            else if (changed.back() != endpoint) changed.front() = changed.back();
+        }
+    }
+}
+
 /** Normalize only geographic positions, retaining all foreign members and exact integer values. */
 std::string canonicalDrawingSource(std::string const& text)
 {
@@ -845,11 +875,9 @@ std::string DrawingSource::preview(std::string const& text)
         auto path = request["edit"].at("path").get<std::string>();
         if (!path.starts_with("/geometry/") && !path.starts_with("/erdblick:drawing/"))
             invalid("Preview", "edit must target a geometry control");
-        Json::json_pointer pointer(path);
-        auto& parent = feature.at(pointer.parent_pointer());
-        bool closed = parent.is_array() && parent.size() >= 4 && parent.front() == parent.back();
-        feature.at(pointer) = request["edit"].at("position");
-        if (closed && pointer.back() == "0") parent.back() = parent.front();
+        // A preview may move an existing control, never create a new address.
+        feature.at(Json::json_pointer(path));
+        setDrawingValue(feature, path, request["edit"].at("position"));
     }
     // Imported coordinates are previewed without installing authoring metadata in the document.
     auto author = feature.is_object() ? (hasDrawingAuthoring(feature) ? feature.at("erdblick:drawing") :
@@ -1234,29 +1262,7 @@ std::string DrawingSource::editObjects(std::string const& text)
                 invalid("Edit", "path must address properties, geometry or authoring");
             auto pointer = Json::json_pointer(path);
             if (type == "set" || type == "setExact") {
-                // Moving either repeated endpoint edits one logical closed-ring vertex.
-                auto parent = pointer.parent_pointer();
-                auto ring = parent;
-                if (feature.contains(parent) && feature.at(parent).is_array() && !feature.at(parent).empty() && feature.at(parent)[0].is_number()) ring = parent.parent_pointer();
-                auto oldRing = feature.contains(ring) ? feature.at(ring) : Json(nullptr);
-                feature[pointer] = type == "setExact" ? parseJson(operation.at("text").get<std::string>()) : operation.at("value");
-                // Ellipse controls share one height. Apply it in the native coordinate edit
-                // so exact fields, pointer edits and MCP all retain a valid shape atomically.
-                if(recognizedAuthoring(feature) && feature["erdblick:drawing"].value("kind", "")=="ellipse") {
-                    auto& points=feature["erdblick:drawing"]["points"];
-                    for(size_t i=0;i<2;++i) {
-                        auto at="/erdblick:drawing/points/"+std::to_string(i);
-                        if((path==at || path==at+"/2") && points[i].is_array() && points[i].size()==3)
-                            points[1-i][2]=points[i][2];
-                    }
-                }
-                if (oldRing.is_array() && oldRing.size() >= 4 && oldRing.front().is_array() && oldRing.front() == oldRing.back()) {
-                    auto& changed = feature.at(ring);
-                    if (changed.size() == oldRing.size()) {
-                        if (changed.front() != oldRing.front()) changed.back() = changed.front();
-                        else if (changed.back() != oldRing.back()) changed.front() = changed.back();
-                    }
-                }
+                setDrawingValue(feature, path, type == "setExact" ? parseJson(operation.at("text").get<std::string>()) : operation.at("value"));
             }
             else if (type == "remove") feature = feature.patch(Json::array({{{"op", "remove"}, {"path", path}}}));
             else {

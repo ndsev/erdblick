@@ -1,6 +1,7 @@
 import type {SpatialExtentBounds} from "./spatial-extent.model";
 import {SpatialExtentFocus} from "./spatial-extent-focus.presentation";
 import {DrawingDocumentsService} from "../drawing/drawing-documents.service";
+import {DrawingToolsService} from "../drawing/drawing-tools.service";
 import {stylePickerColor} from "../mapstyle/style-color.util";
 import { Component, ViewChild } from "@angular/core";
 import { MenuItem, TreeNode } from "primeng/api";
@@ -449,8 +450,8 @@ const MAP_FILTER_DELAY_MS = 300;
                                                 @if (node.info?.origin === 'virtual') {
                                                     <p-button icon="pi pi-pencil" [text]="true"
                                                               [ariaLabel]="'Edit ' + node.info.displayName"
-                                                              pTooltip="Edit GeoJSON" tooltipPosition="bottom"
-                                                              (click)="$event.stopPropagation(); drawingDocuments.open(node.id)"/>
+                                                              pTooltip="Edit drawing" tooltipPosition="bottom"
+                                                              (click)="$event.stopPropagation(); editDrawing(node.id)"/>
                                                     <p-button icon="pi pi-trash" [text]="true" severity="danger"
                                                               [ariaLabel]="'Delete ' + node.info.displayName"
                                                               pTooltip="Delete local datasource" tooltipPosition="bottom"
@@ -761,7 +762,7 @@ export class MapPanelComponent {
     metadataLayerOptions = new Map<string, MetadataLayerOption[]>();
 
     /** Subscribes the panel UI to map, app-state, and dialog-stack updates. */
-    constructor(public readonly drawingDocuments: DrawingDocumentsService, public mapService: MapDataService,
+    constructor(public readonly drawingDocuments: DrawingDocumentsService, private readonly drawingTools: DrawingToolsService, public mapService: MapDataService,
         private readonly viewState: MapViewService,
         public appModeService: AppModeService,
         public stateService: AppStateService,
@@ -994,6 +995,12 @@ export class MapPanelComponent {
         return details.join(' • ');
     }
 
+    /** Reuse drawing selection and autosave ownership; raw editing remains an explicit action. */
+    async editDrawing(mapId: string): Promise<void> {
+        try { await this.drawingTools.openDocument(mapId); }
+        catch (error) { this.drawingDocuments.notify('edit', String(error)); }
+    }
+
     /** Opens the bulk layer-toggle menu for one map or layer row. */
     showLayersToggleMenu(event: MouseEvent, viewIndex: number, mapId: string, layerId: string) {
         this.toggleMenu.toggle(event);
@@ -1001,7 +1008,7 @@ export class MapPanelComponent {
         this.toggleMenuItems = [
             ...(this.drawingDocuments.documents.has(mapId) ? [
                 {label: 'Open in Editor', command: () => this.drawingDocuments.open(mapId)},
-                {label: 'Open objects tray', command: () => this.drawingDocuments.openTray(mapId)},
+                {label: 'Edit drawing', command: () => this.editDrawing(mapId)},
                 {label: 'Remove local map', command: () => { void this.drawingDocuments.remove(mapId); }},
                 {separator: true}
             ] : []),

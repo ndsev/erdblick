@@ -12,6 +12,7 @@ import {
     type GpuSceneRenderReservation
 } from "../../../../app/mapview/deck/gpu-scene.visualization";
 import { gpuSceneShaderModule } from "../../../../app/mapview/deck/erdblick-vector.shaders";
+import { formatFeatureInspectionTarget } from "../../../../app/inspection/feature-identity.model";
 import {
     GPU_RENDER_PACKET_ABI_VERSION,
     GPU_RENDER_PACKET_HEADER_BYTES,
@@ -166,6 +167,7 @@ class FakeDevice {
 interface PacketOptions {
   featureId?: string;
   label?: string;
+  labelPick?: boolean;
   materialKey?: bigint;
   navigationAltitude?: number;
   pointByte?: number;
@@ -299,7 +301,7 @@ function pointPacket(
   }
   if (labelCount) {
     view.setUint32(labelOffset, 0, true);
-    view.setUint32(labelOffset + 4, 0xffffffff, true);
+    view.setUint32(labelOffset + 4, options.labelPick ? 0 : 0xffffffff, true);
     view.setFloat64(labelOffset + 8, 11, true);
     view.setFloat64(labelOffset + 16, 48, true);
     view.setUint32(labelOffset + 32, 0, true);
@@ -1934,6 +1936,28 @@ describe("GpuScene contribution lifecycle", () => {
 
 
 describe("Drawing scene domains", () => {
+  it("replaces only the edited feature's labels while a preview is present and restores them on removal", () => {
+    const {scene} = createScene();
+    const target={mapTileKey:'Features:Local:Drawing:object/0',featureId:'DrawingFeature.1'};
+    const replacement={target,previewMapTileKey:'Features:Preview:Drawing:object/0'};
+    const install=(identity:string,mapTileKey:string,featureId:string,text:string)=>{
+      const reservation=scene.prepareRender(identity,[0,0,0],[{identity,mapTileKey,styleOrder:0,lod:7,presentationDomain:'drawing'}]);
+      scene.applyPacket(pointPacket(reservation,{featureId,label:text,labelPick:true,navigationAltitude:0}),reservation);scene.finishRender(reservation);
+    };
+    const decoration=(featureId:string)=>formatFeatureInspectionTarget({scope:'attribute',baseFeatureId:featureId,attributeIndex:2,validityIndex:0});
+    install('accepted',target.mapTileKey,decoration(target.featureId),'Old area');
+    install('other',target.mapTileKey,decoration('DrawingFeature.2'),'Other area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Old area','Other area']);
+    install('preview',replacement.previewMapTileKey,'DrawingFeature.1','New area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Other area','New area']);
+    expect(scene.labels('drawing').map(label=>label.text)).toEqual(['Old area','Other area','New area']);
+    install('preview',replacement.previewMapTileKey,'DrawingFeature.1','Moved area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Other area','Moved area']);
+    scene.removeContribution('preview');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Old area','Other area']);
+    install('accepted',target.mapTileKey,target.featureId,'Accepted area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Accepted area','Other area']);
+  });
   it("separates identical materials while retaining one scene and global pick allocation", () => {
     const {scene} = createScene();
     for (const presentationDomain of ["map", "drawing"] as const) {

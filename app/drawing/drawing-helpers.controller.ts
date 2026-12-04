@@ -3,6 +3,15 @@ import type {DrawingDocumentsService} from './drawing-documents.service';
 import type {DrawingControlPage, DrawingControlRow, DrawingHandle, DrawingObjectEdit, DrawingPosition, DrawingTarget} from './drawing.model';
 import {drawingTargetKey} from './drawing-selection.model';
 
+/** Curve controls keep their drag identity but share the edge diamond's helper. */
+function helperTarget(target:DrawingTarget):DrawingTarget {
+    const edge=target.kind==='curve'&&/^\/erdblick:drawing\/curves\/(\d+)\/[01]$/.exec(target.path);
+    return edge?{...target,kind:'segment',path:'segment/'+edge[1],position:undefined}:target;
+}
+
+/** One presentation key for an edge, independent of which physical control is selected. */
+function helperKey(target:DrawingTarget):string {return drawingTargetKey(helperTarget(target));}
+
 /** One expanded helper keeps a small page, never a document or its history. */
 export interface DrawingHelper {
     key:string; target:DrawingTarget; rows:DrawingControlRow[]; revision:number; offset:number;
@@ -66,11 +75,12 @@ export class DrawingHelpersController {
         this.synchronize();
         for(const target of this.documents.selection.targets)this.open(target);
         const primary=this.documents.selection.primary;
-        if(focus&&primary)this.focusRequested.next({key:drawingTargetKey(primary),field});
+        if(focus&&primary)this.focusRequested.next({key:helperKey(primary),field});
     }
 
     /** Add one expanded anchored surface; opening is a read, not an authoring edit. */
     open(target:DrawingTarget):void {
+        target=helperTarget(target);
         const key=drawingTargetKey(target);
         if(this.helpers.some(item=>item.key===key))return;
         const helper:DrawingHelper={key,target,rows:[],revision:0,offset:0,nextOffset:null,kind:'',
@@ -78,6 +88,19 @@ export class DrawingHelpersController {
             anchor:target.position,error:'',loading:false,signature:'',generation:0,previousOffsets:[]};
         this.helpers.push(helper);void this.load(helper);this.changed.next();
     }
+
+    /** Focus the selected physical control represented by a shared edge helper. */
+    focus(helper:DrawingHelper):void {
+        const primary=this.documents.selection.primary;
+        const target=primary&&helperKey(primary)===helper.key?primary:
+            this.documents.selection.targets.find(item=>helperKey(item)===helper.key);
+        if(target)this.documents.focusTarget(target);
+    }
+
+    /** Automation and physical controls address the same canonical edge surface. */
+    dismissTarget(target:DrawingTarget):void {this.dismiss(helperKey(target));}
+    /** Report one shared helper consistently for its diamond and either curve control. */
+    isOpen(target:DrawingTarget):boolean {return this.helpers.some(helper=>helper.key===helperKey(target));}
 
     /** Explicit dismissal discards shared unapplied text, retaining selection and accepted edits. */
     dismiss(key?:string):void {
@@ -162,7 +185,10 @@ export class DrawingHelpersController {
         if(this.draft?.mapId===mapId&&this.draft.objectId===objectId&&this.draft.path===row.path)return this.draft.values[path]??[];
         const live=this.provisional;
         if(live?.mapId===mapId&&live.objectId===objectId&&live.path===path)return live.position.map(String);
-        return row.fields.find(field=>field.path===path)?.values??[];
+        const field=row.fields.find(field=>field.path===path);
+        if(live?.mapId===mapId&&live.objectId===objectId&&field?.altitudePeers?.includes(live.path+'/2'))
+            return [field.values[0],field.values[1],String(live.position[2]??0)];
+        return field?.values??[];
     }
 
     /** Resolve text using the same draft as the map helper and Quick inspector. */
@@ -260,7 +286,7 @@ export class DrawingHelpersController {
         if(draft&&!this.applying&&this.documents.sources.sources.get(draft.mapId)?.summary.revision!==draft.revision) {
             draft.stale=true;draft.error=this.validate(draft);
         }
-        const selected=new Set(this.documents.selection.targets.map(drawingTargetKey));
+        const selected=new Set(this.documents.selection.targets.map(helperKey));
         for(let i=this.helpers.length-1;i>=0;--i)if(!selected.has(this.helpers[i].key)) {
             const previous=this.helpers[i];++previous.generation;this.helpers.splice(i,1);
             const object=this.documents.selection.targets.find(target=>target.mapId===previous.target.mapId&&target.objectId===previous.target.objectId&&target.kind==='object');

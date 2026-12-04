@@ -101,6 +101,7 @@ export type DrawingMeasurementBasis = 'ground' | 'physical';
 export interface DrawingHandle {
     path: string; position: DrawingPosition; kind?: DrawingTargetKind | 'height';
     mapId?: string; objectId?: string; coordinatePath?: string;
+    altitudePeers?: string[];
     endpoints?: [DrawingPosition, DrawingPosition]; selected?: boolean; focused?: boolean;
 }
 

@@ -89,7 +89,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private queue = Promise.resolve();
     private previewQueue = Promise.resolve();
     private committedPending: {text: string; generation: number; mode: DrawingTool; identity: string; color:string; strokeToleranceMeters?: number}[] = [];
-    private previewPending?: {text: string; generation: number};
+    private previewPending?: {text: string; generation: number; viewId: string; target?: {mapTileKey:string;featureId:string}};
+    private previewLabelReplacement?: {viewId:string;target:{mapTileKey:string;featureId:string};previewMapTileKey:string};
     private committedFlushing = false;
     private previewFlushing = false;
     private committedText = '';
@@ -112,6 +113,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.previousBasis = this.measurementBasis;
         this.subscriptions.add(this.changed.subscribe(() => views.drawingChanged.next()));
         views.drawingInput = {
+            labelReplacement: viewId => this.previewLabelReplacement?.viewId === viewId ? this.previewLabelReplacement : undefined,
             configuration: viewId => viewId === this.viewId && this.compatibleView ? {active: this.active, capturing:!!this.handlePress||!!this.editGesture||!!this.heightEdit||this.dragging, placing: this.active && this.mode !== 'select',
                 cursor: this.heightEdit?.mode === 'drag' ? 'ns-resize' : this.editGesture?.placement ? 'crosshair' : this.mode === 'annotation' ? 'text' : this.mode === 'select' ? this.editGesture ? 'grabbing' : 'default' : 'crosshair', snap: this.snapGeometry,
                 snapPoints: this.snapPoints, snapSegments: this.snapSegments, tolerance: this.snapTolerance,
@@ -174,27 +176,35 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     /** Select local geometry without conflating inspection, mixed selection and mutation ownership. */
     private async selectPicked(viewId:string, targets:{mapTileKey:string;featureId:string}[], position?:DrawingPosition, shift=false):Promise<boolean>{
         const edit=this.active&&this.visible&&this.compatibleView&&this.mode==='select'&&viewId===this.viewId;
-        if(this.active&&!edit||this.docs.workspaceBusy)return false;
-        const epoch=this.inputEpoch, expanded=this.helpers.hasOpen;
+        const epoch=this.inputEpoch;
         for(const target of targets) {
             if(!target.featureId.startsWith('DrawingFeature.')||!this.sources.ownsKey(target.mapTileKey))continue;
             const mapId=coreLib.parseMapPartitionKey(target.mapTileKey)[0],id=target.featureId.slice('DrawingFeature.'.length).split(':')[0];
             if(!this.docs.documents.has(mapId))continue;
+            // Local drawing clicks never fall through to ordinary feature inspection.
+            if(this.active&&!edit||this.docs.workspaceBusy)return true;
+            if(mapId===this.docs.activeId&&!this.helpers.guardGesture())return true;
             try {
                 if(shift&&mapId!==this.docs.activeId)throw new Error('Open the other document with a normal click before selecting its objects.');
                 const branch=await this.sources.branch(mapId,{id,count:1});
-                if(epoch!==this.inputEpoch||this.destroyed)return edit;
+                if(epoch!==this.inputEpoch||this.destroyed)return true;
                 const annotation=branch.object?.feature['erdblick:drawing']?.kind==='annotation';
                 await this.docs.selectTarget({mapId,objectId:id,kind:annotation?'annotation':'object',path:annotation?'/erdblick:drawing/text':'',position},shift?'toggle':'replace',true);
                 const selected=this.docs.selection.primary;
-                if(!selected){this.doneEditing();return edit;}
+                if(!selected){this.doneEditing();return true;}
                 this.docs.documents.get(mapId)!.viewId=viewId;
-                await this.editTarget(selected.mapId,selected.objectId,{active:edit,preserveSelection:true});
-                if(edit&&(annotation||shift&&expanded))this.helpers.openSelection(false);
+                this.helpers.dismiss();
+                await this.editTarget(selected.mapId,selected.objectId,{active:false,preserveSelection:true});
             }catch(error){this.docs.notify('edit',String(error));}
-            return edit||shift;
+            return true;
         }
         return false;
+    }
+    /** Maps Edit enters the existing document workspace without opening the raw Editor. */
+    async openDocument(mapId:string):Promise<void> {
+        await this.docs.openTray(mapId);
+        this.state.trayCollapsed.next(false);
+        await this.select('select');
     }
     /** Reveal the selected row using the existing tray layout, without entering an edit tool. */
     private async revealInTray(mapId: string, id: string): Promise<void> {
@@ -268,7 +278,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     private handleCache?:{primary:DrawingHandle[];secondary:DrawingHandle[];selection:number;focus?:DrawingTarget;values:DrawingHandle[];byKey:Map<string,DrawingHandle>};
     private liveHandleKey='';
-    /** Decorate handles on selection/context changes; pointer frames update only the moving record. */
+    /** Decorate handles on context changes; pointer frames update the moving record and linked altitude peers. */
     get displayHandles():DrawingHandle[] {
         const secondary=this.helpers.handles(),focus=this.helpers.highlight,selection=this.docs.selection;
         if(!this.handleCache||this.handleCache.primary!==this.handles||this.handleCache.secondary!==secondary||
@@ -288,7 +298,13 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if(live){
             const key=JSON.stringify([live.mapId,live.objectId,live.path]);
             const handle=this.handleCache.byKey.get(key)??(this.editGesture?.target?.kind==='annotation'?this.handleCache.byKey.get(JSON.stringify([live.mapId,live.objectId,this.editGesture.target.path])):undefined);
-            if(handle){handle.position=live.position;this.liveHandleKey=key;}
+            if(handle){
+                handle.position=live.position;this.liveHandleKey=key;
+                for(const path of handle.altitudePeers??[]) {
+                    const peer=this.handleCache.byKey.get(JSON.stringify([live.mapId,live.objectId,path.slice(0,-2)]));
+                    if(peer)peer.position=[peer.position[0],peer.position[1],live.position[2]??0];
+                }
+            }
         }else if(this.liveHandleKey){this.liveHandleKey='';this.handleCache=undefined;return this.displayHandles;}
         return this.handleCache.values;
     }
@@ -411,7 +427,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     if(this.viewId&&this.viewId!==input.viewId)throw new Error('Use the selection owning view.');
                     await this.openSelectedHelpers();
                 } else if(input.action==='dismiss') {
-                    if(input.targets)for(const target of input.targets)this.helpers.dismiss(drawingTargetKey(target));else this.helpers.dismiss();
+                    if(input.targets)for(const target of input.targets)this.helpers.dismissTarget(target);else this.helpers.dismiss();
                 } else if(input.action==='clear') {
                     if(this.docs.fieldEditor?.pending(this.docs.activeId))throw new Error('Apply or reset the pending fields before clearing selection.');
                     this.doneEditing();this.docs.selection.clear();this.docs.changed.next();
@@ -424,8 +440,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     this.docs.trayVisible=true;this.visible=true;this.state.trayCollapsed.next(input.action==='collapse');if(input.action==='collapse')this.highlight('');
                 }
                 this.changed.next();
-                const selected=this.docs.selection.targets,open=new Set(this.helpers.helpers.map(helper=>helper.key));
-                const page=boundedCollection(selected.slice(input.offset,input.offset+input.count).map(target=>({...target,open:open.has(drawingTargetKey(target))})),input.count,65536);
+                const selected=this.docs.selection.targets;
+                const page=boundedCollection(selected.slice(input.offset,input.offset+input.count).map(target=>({...target,open:this.helpers.isOpen(target)})),input.count,65536);
                 const end=input.offset+page.items.length;
                 return {viewId:this.viewId||input.viewId,activeId:this.docs.activeId,revision:this.sources.sources.get(this.docs.activeId)?.summary.revision??0,
                     active:this.active,total:selected.length,nextOffset:end<selected.length?end:null,primary:this.docs.selection.primary??null,targets:page.items};
@@ -648,7 +664,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     get hasSegmentHandles():boolean{return this.handles.some(handle=>handle.kind==='segment');}
     /** One selected/last vertex gets precision controls; choosing it never changes the next height. */
     get heightTarget():DrawingHandle|undefined{
-        if(this.space!=='3d' || (this.editing?.object.feature['erdblick:drawing']?.kind ?? this.mode)==='ellipse')return undefined;
+        if(this.space!=='3d')return undefined;
         if(this.heightEdit)return {path:this.heightEdit.path,position:this.heightEdit.position};
         if(this.editing){const handle=this.selectedHandle;return handle?.kind!=='segment'?handle:undefined;}
         const selected=this.handles.find(handle=>handle.path===this.focusedHandlePath);
@@ -869,7 +885,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             ...(!drawingMeasurementFamily(kind)?{measurements:{}}:{}),
             points, ...(kind==='polyline'?{curves:this.curves}:{})};
     }
-    private get completeShape(): boolean { return (this.mode !== 'annotation' || (!this.annotationPrompt && !!this.annotation.trim())) && this.points.length >= (this.mode === 'point' || this.mode === 'annotation' ? 1 : this.mode === 'area' || this.mode === 'polygon' ? 3 : 2); }
+    /** Accepted selection is complete; retained placement points must not block a different tool. */
+    private get completeShape(): boolean { return this.mode === 'select' || (this.mode !== 'annotation' || (!this.annotationPrompt && !!this.annotation.trim())) && this.points.length >= (this.mode === 'point' || this.mode === 'annotation' ? 1 : this.mode === 'area' || this.mode === 'polygon' ? 3 : 2); }
     /** Style is stored with generated GeoJSON so exported drawings retain the chosen color. */
     setColor(color: string): void {
         if (!/^#[0-9a-f]{6}$/i.test(color)) return;
@@ -1310,7 +1327,9 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         };
         const text = JSON.stringify(request), generation = this.previewEpoch;
         if (text === this.previewText) return;
-        this.previewText = text; this.previewPending = {text, generation};
+        const mapId=feature&&editing?editing.mapId:this.committedId,objectId=feature&&editing?editing.object.id:this.objectId;
+        this.previewText = text; this.previewPending = {text, generation, viewId:this.viewId,
+            target:mapId&&objectId?{mapTileKey:coreLib.createMapTileKey('Features',mapId,'Drawing','object/0'),featureId:'DrawingFeature.'+objectId}:undefined};
         if (this.previewFlushing) return;
         this.previewFlushing = true;
         this.previewQueue = this.flushPreview();
@@ -1320,7 +1339,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private async flushPreview(): Promise<void> {
         try {
             while (this.previewPending && !this.destroyed) {
-                const {text, generation} = this.previewPending; this.previewPending = undefined;
+                const {text, generation, viewId, target} = this.previewPending; this.previewPending = undefined;
                 if (generation !== this.previewEpoch) continue;
                 try {
                     if (!this.previewId) {
@@ -1333,6 +1352,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     const reply = await this.sources.updatePreview(this.previewId, text,
                         () => generation === this.previewEpoch && !this.destroyed && !this.clearing);
                     if (!reply) continue;
+                    this.previewLabelReplacement=target?{viewId,target,previewMapTileKey:coreLib.createMapTileKey('Features',this.previewId,'Drawing','object/0')}:undefined;
                     const request: DrawingPreviewRequest = JSON.parse(text);
                     this.applyMetrics(reply);
                     this.restrictView(this.previewId, request.visible ? this.viewId : '');
@@ -1340,6 +1360,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 } catch (error) {
                     if (generation !== this.previewEpoch || this.destroyed) continue;
                     if (!this.previewPending) this.previewText = '';
+                    if (this.previewId) this.restrictView(this.previewId, '');
                     this.fail(error, 'preview');
                 }
             }

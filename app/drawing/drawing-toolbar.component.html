@@ -25,7 +25,6 @@
                     <button type="button" class="surface-button" aria-label="3D placement" data-testid="drawing-placement" (click)="openPanel('surface',$event)">{{tools.placementLabel}} <i class="pi pi-angle-down"></i></button>
                     @if(tools.heightTarget){<button type="button" class="surface-button" [disabled]="busy" aria-label="Edit vertex height" pTooltip="Adjust only the selected or last vertex" data-testid="drawing-vertex-height" (click)="editHeight($event)"><span class="material-symbols-outlined" aria-hidden="true">height</span>{{tools.heightTarget!.position[2] | number:'1.0-2'}} m</button>}
                 }
-                @if(tools.measurements.enabled){<span>{{tools.measurementBasis==='ground'?'Ground measurements':'3D measurements'}}</span>}
                 <span class="status-actions">
                 @if (tools.editing) {
                     @if (tools.active) {<button type="button" aria-label="Pause editing" pTooltip="Pause for inspection" (click)="tools.pause()"><i class="pi pi-pause"></i></button>}
@@ -37,21 +36,7 @@
                 }
                 @if(!tools.active&&tools.canResume&&(tools.editing||tools.points.length)){<button type="button" [attr.aria-label]="tools.editing?.readOnly ? 'Edit selection' : 'Resume drawing'" [pTooltip]="tools.editing?.readOnly ? 'Edit selection (Enter)' : 'Resume drawing'" (click)="resume()"><i class="pi pi-play"></i></button>}
                 </span>
-                @if(tools.measurements.enabled&&(tools.measurementObject||tools.points.length||tools.active&&tools.mode!=='select')){
-                    <div class="measurement-values">
-                        @if(tools.measurementObject; as target){
-                            @if(tools.measurements.distances||tools.measurements.perimeter){<span>{{tools.measurements.perimeter ? 'Perimeter' : 'Length'}} <strong>{{tools.format(tools.measurements.perimeter ? target.object.metrics?.perimeterMeters : target.object.metrics?.lengthMeters,tools.measurementUnit)}}</strong></span>}
-                            @if(tools.measurements.area){<strong>{{tools.formatArea(target.object.metrics?.areaSquareMeters,tools.measurementUnit)}}</strong>}
-                        } @else {
-                            @if(tools.measurements.distances){<span>Last <strong data-testid="measurement-segment">{{tools.format(tools.tailMeters,tools.measurementUnit)}}</strong></span><span>Total <strong data-testid="measurement-total">{{tools.format(tools.totalMeters + tools.tailMeters,tools.measurementUnit)}}</strong></span>}
-                            @if(tools.measurements.area){<strong data-testid="measurement-area">{{tools.formatArea(tools.areaSquareMeters,tools.measurementUnit)}}</strong>}
-                            @if(tools.measurements.perimeter){<span>Perimeter <strong data-testid="measurement-perimeter">{{tools.format(tools.perimeterMeters,tools.measurementUnit)}}</strong></span>}
-                            @if(tools.measurements.angles){<strong data-testid="measurement-angle">{{tools.angleDegrees === null ? 'Unavailable' : tools.angleDegrees.toFixed(2) + '°'}}</strong>}
-                        }
-                        @if(tools.mode!=='select'&&(tools.active||tools.points.length)){<span data-testid="measurement-points">{{tools.points.length}} positions</span>}
-                    </div>
-                }
-                @if(!tools.measurements.enabled&&tools.mode!=='select'&&(tools.active||tools.points.length)){<span data-testid="measurement-points">{{tools.points.length}} positions</span>}
+                @if(tools.mode!=='select'&&(tools.active||tools.points.length)){<span data-testid="measurement-points">{{tools.points.length}} positions</span>}
                 @if(tools.shift){<span class="snap-indicator">45° constraint</span>}
                 @if(tools.snapTarget){<span>{{tools.snapTarget}}</span>}
                 @if(tools.placingVertex){<span>Click the vertex destination · Escape cancels</span>}

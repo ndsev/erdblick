@@ -16,6 +16,7 @@
   }
 
   .scene-mode-toggle {
+    position: relative;
     .p-selectbutton {
       .p-togglebutton {
         padding: 0;
@@ -295,13 +296,11 @@
 }
 
 // Local ground scale follows each view and its display units.
-.map-scale-toggle, .map-scale-bar {
-  position: absolute; left: 24px; z-index: 10;
+.map-scale-bar {
+  position: absolute; right: calc(100% + 8px); bottom: 0;
   color: var(--p-text-color); background: var(--p-content-background);
   border: 1px solid var(--p-content-border-color); border-radius: 4px;
-  font-size: 11px; padding: 4px 6px;
+  font-size: 11px; padding: 4px 6px; white-space: nowrap;
+  pointer-events: none; font-variant-numeric: tabular-nums;
 }
-.map-scale-toggle { bottom: 60px; cursor: pointer; }
-.map-scale-toggle[aria-pressed=true] { color: var(--p-primary-color); }
-.map-scale-bar { bottom: 22px; pointer-events: none; font-variant-numeric: tabular-nums; }
-.map-scale-toggle.mirrored, .map-scale-bar.mirrored { left: calc(4rem + 16px); }
+.view-ui-container.mirrored .map-scale-bar { left: calc(100% + 8px); right: auto; }

@@ -45,7 +45,11 @@ bool visitControls(Json const& feature, Visitor const& visit)
         for(size_t i=0;i<points.size();++i) {
             auto path="/erdblick:drawing/points/"+std::to_string(i);
             auto row=vertexRow(points[i],path,kind=="ellipse" ? (i==0 ? "Center" : "Radius handle") : "Vertex "+std::to_string(i+1));
-            if(kind=="ellipse")row["fields"][0]["altitudePeers"]=Json::array({"/erdblick:drawing/points/"+std::to_string(1-i)+"/2"});
+            if(kind=="ellipse") {
+                auto peers=Json::array({"/erdblick:drawing/points/"+std::to_string(1-i)+"/2"});
+                row["fields"][0]["altitudePeers"]=peers;
+                row["targets"][0]["altitudePeers"]=peers;
+            }
             if(kind=="polyline" || kind=="polygon") row["vertexEdit"]={{"path","/erdblick:drawing/points"},{"index",i}};
             if(!visit(std::move(row)))return false;
             if(kind!="polyline" && kind!="polygon")continue;
