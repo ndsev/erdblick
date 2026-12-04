@@ -3,7 +3,10 @@ import {DrawingQuickComponent} from './drawing/drawing-quick.component';
 import {DrawingValueComponent} from './drawing/drawing-value.component';
 import {DrawingEditorComponent} from "./drawing/drawing-editor.component";
 import {DrawingToolbarComponent} from './drawing/drawing-toolbar.component';
-import {DrawingAnnotationComponent} from './drawing/drawing-annotation.component';
+import {DrawingHelpersComponent} from './drawing/drawing-helpers.component';
+import {DrawingControlRowsComponent} from './drawing/drawing-control-rows.component';
+import {DrawingCoordinateFieldsComponent} from './drawing/drawing-coordinate-fields.component';
+import {DrawingLabelFieldComponent} from './drawing/drawing-label-field.component';
 import {DrawingWorkspaceComponent} from "./drawing/drawing-workspace.component";
 import {EditorWorkspaceComponent} from "./editor/editor-workspace.component";
 import {EditorSurfaceComponent} from "./editor/editor-surface.component";
@@ -257,7 +260,7 @@ export const initializeServices = () => {
 @NgModule({
     declarations: [
         DrawingQuickComponent, DrawingValueComponent, DrawingTrayComponent,
-        DrawingEditorComponent, DrawingWorkspaceComponent, DrawingToolbarComponent, DrawingAnnotationComponent,
+        DrawingEditorComponent, DrawingWorkspaceComponent, DrawingToolbarComponent, DrawingHelpersComponent, DrawingControlRowsComponent, DrawingCoordinateFieldsComponent, DrawingLabelFieldComponent,
         EditorWorkspaceComponent,
         EditorSurfaceComponent,
         EditorDockComponent,

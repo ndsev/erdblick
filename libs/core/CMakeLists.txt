@@ -27,7 +27,9 @@ set(ERDBLICK_SOURCE_FILES
 
   src/drawing.cpp
   src/drawing-geometry.cpp
+  src/drawing-controls.cpp
   src/drawing-shape.cpp
+  src/drawing-surface.cpp
   src/subset-renderer.cpp
   src/gpu-render-packet.cpp
   src/gpu-render-records.cpp

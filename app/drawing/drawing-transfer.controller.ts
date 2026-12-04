@@ -51,7 +51,7 @@ export function registerDrawingTransfer(owner:DrawingDocumentsService,actions:Ap
                 try{
                     let target;
                     if(transfer.mapId){target=owner.documents.get(transfer.mapId);if(!target)rejectAction('Drawing no longer exists.','not_available','missing_document');if(target.revision!==transfer.draftRevision)rejectAction('The raw draft changed.','busy','stale_revision');await owner.replaceSource(target,transfer.text,transfer.revision!,false,transfer.controller.signal);}
-                    else{target=await owner.create('geojson',transfer.name,transfer.text,false,{openEditor:false,signal:transfer.controller.signal});owner.groupImported(target,transfer.text,false);}
+                    else{target=await owner.create('geojson',transfer.name,transfer.text,true,{openEditor:false,requirePersistence:true,signal:transfer.controller.signal});}
                     transfer.result={...result(transferId,transfer,'applied'),mapId:target.mapId,revision:owner.sources.sources.get(target.mapId)!.summary.revision};return transfer.result;
                 }finally{signal?.removeEventListener('abort',abort);transfer.commit=undefined;}
             })();

@@ -14,18 +14,12 @@ import {MapViewState} from '../mapview/mapview.state';
         <p-button label="Create empty" (click)="empty()"/>
     </app-dialog>
     @if (documents.restoring) { <div class="drawing-storage-status" data-testid="drawing-storage-status" aria-live="polite">Restoring saved drawings…</div> }
-    <app-dialog [visible]="!!documents.dialog" [modal]="true" [header]="documents.saveDialog ? (documents.saveDocumentId ? 'Save document' : 'Save workspace') : 'Unsaved drawing'"
+    <app-dialog [visible]="!!documents.dialog" [modal]="true" [header]="documents.saveDialog ? 'Save document' : 'Unsaved drawing'"
         [closable]="!documents.workspaceBusy" [closeOnEscape]="!documents.workspaceBusy" (visibleChange)="!$event && documents.cancelSave()">
         @if (documents.saveDialog) {
             <form (submit)="save($event)" class="drawing-save-form">
                 <label for="drawing-save-name">Name</label>
                 <input pInputText id="drawing-save-name" name="name" [(ngModel)]="documents.saveName" maxlength="256" required [disabled]="!!documents.workspaceBusy"/>
-                @if (!documents.saveDocumentId) {
-                    <fieldset><legend>Save layout · {{documents.workingDocuments.length}} documents</legend>
-                        <label><p-radiobutton name="layout" value="one" [(ngModel)]="documents.saveLayout" inputId="drawing-layout-one" [disabled]="!!documents.workspaceBusy"/> One unified GeoJSON document</label>
-                        <label><p-radiobutton name="layout" value="separate" [(ngModel)]="documents.saveLayout" inputId="drawing-layout-separate" [disabled]="!!documents.workspaceBusy"/> Collection · one document per object</label>
-                    </fieldset>
-                }
                 <p>Saved locally in this browser. Export downloads a separate GeoJSON copy.</p>
                 <div class="drawing-dialog-actions"><p-button type="submit" data-testid="drawing-save-confirm" label="Save" [loading]="documents.workspaceBusy === 'saving'" [disabled]="!documents.saveName.trim() || !!documents.workspaceBusy"/>
                     <p-button label="Cancel" severity="secondary" [disabled]="!!documents.workspaceBusy" (onClick)="documents.cancelSave()"/></div>
@@ -43,7 +37,7 @@ import {MapViewState} from '../mapview/mapview.state';
             <p-button label="Cancel" severity="secondary" [disabled]="deleting" (onClick)="cancelDelete()"/></div>
     </app-dialog>
     <drawing-toolbar/>
-    <drawing-annotation/>
+    <drawing-helpers/>
 `, styles: [`.drawing-save-form{display:flex;flex-direction:column;gap:.75rem;max-width:32rem}.drawing-save-form fieldset{display:flex;flex-direction:column;gap:.75rem;border:1px solid var(--p-content-border-color);border-radius:6px}.drawing-save-form fieldset label{display:flex;align-items:center;gap:.5rem}.drawing-dialog-actions{display:flex;gap:.5rem;flex-wrap:wrap}.drawing-error{position:fixed;bottom:2rem;left:50%;transform:translateX(-50%);z-index:10000;background:var(--p-content-background,#fff);padding:1rem;box-shadow:0 2px 12px #0006}
 .drawing-storage-status{position:fixed;bottom:.5rem;left:.5rem;max-width:min(36rem,90vw);max-height:30vh;overflow:auto;z-index:10000;background:var(--p-content-background,#fff);padding:0 .75rem;box-shadow:0 2px 12px #0006}`]})
 /** Full-UI file import, drag/drop, and floating measurement surfaces. */
@@ -66,7 +60,7 @@ export class DrawingWorkspaceComponent implements OnDestroy {
         } catch (error) { this.documents.notify('save', String(error)); }
     }
     /** A failed discard leaves the modal and remaining work available for recovery. */
-    async discard(): Promise<void> { try {if(await this.documents.discardWorkingSet())await this.tools.close();}catch(error){this.documents.notify('discard',String(error));} }
+    async discard(): Promise<void> { try {if(await this.documents.discardCurrent())await this.tools.close();}catch(error){this.documents.notify('discard',String(error));} }
     /** Dismiss only this document's managed delete confirmation. */
     cancelDelete(): void {this.documents.deleteTarget='';this.documents.changed.next();}
     /** Capture the confirmed identity so subsequent selection cannot change the delete target. */
@@ -87,7 +81,7 @@ export class DrawingWorkspaceComponent implements OnDestroy {
     @HostListener('window:dragover', ['$event']) dragOver(event: DragEvent): void {
         if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }
     }
-    /** Each dropped file is an independent virtual source and editor. */
+    /** Each dropped file is an independent local document; only the last opened document keeps an editor. */
     @HostListener('window:drop', ['$event']) async drop(event: DragEvent): Promise<void> {
         if (!event.dataTransfer?.files.length) return;
         event.preventDefault();
@@ -96,13 +90,25 @@ export class DrawingWorkspaceComponent implements OnDestroy {
     /** Tool keys are consumed only outside editors and modal dialogs, in the captured view. */
     @HostListener('window:keydown', ['$event']) key(event: KeyboardEvent): void {
         const target = event.target as HTMLElement | null;
-        if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+        const modal=document.querySelector('[aria-modal="true"]');
+        if(modal?.getClientRects().length)return;
+        if (event.defaultPrevented || event.isComposing || event.altKey ||
             target?.closest('input,textarea,select,[contenteditable="true"],.cm-editor,[aria-modal="true"]')) return;
-        if(event.key==='Escape'&&this.tools.annotationPrompt){event.preventDefault();this.tools.cancelGesture();this.tools.focusView();return;}
-        if (!this.tools.active || !this.tools.compatibleView || this.views.viewIdAt(this.views.focusedView) !== this.tools.viewId) return;
-        if(event.key==='Enter'&&this.tools.canContinueLine&&!target?.closest('button,[role="tree"],[role="grid"]')){
-            event.preventDefault();event.stopPropagation();void this.tools.continueLine().catch(error=>this.documents.notify('curve',String(error)));return;
+        if (event.ctrlKey || event.metaKey) {
+            const key=event.key.toLowerCase();
+            const owns=!!target?.closest('.drawing-dock,.drawing-helper,.helper-navigation') || target?.tagName==='CANVAS' && this.tools.active && this.views.viewIdAt(this.views.focusedView)===this.tools.viewId;
+            if(owns && (key==='z'||key==='y') && this.documents.activeId){
+                event.preventDefault();event.stopPropagation();
+                void this.documents.history(key==='y'||event.shiftKey?'redo':'undo').catch(error=>this.documents.notify('history',String(error)));
+            }
+            return;
         }
+        if(event.key==='Escape'&&this.tools.annotationPrompt){event.preventDefault();this.tools.cancelGesture();this.tools.focusView();return;}
+        const owningCanvas=target?.tagName==='CANVAS'&&this.tools.compatibleView&&this.views.viewIdAt(this.views.focusedView)===this.tools.viewId;
+        if(event.key==='Enter'&&owningCanvas&&this.documents.selection.primary){
+            event.preventDefault();event.stopPropagation();void this.tools.openSelectedHelpers().catch(error=>this.documents.notify('edit',String(error)));return;
+        }
+        if (!this.tools.active || !this.tools.compatibleView || this.views.viewIdAt(this.views.focusedView) !== this.tools.viewId) return;
         if (event.key === 'Shift') this.tools.setShift(true);
         if(event.key==='Delete'&&this.tools.canDeleteFocusedVertex&&!target?.closest('button,[role="tree"],[role="grid"],[role="dialog"]')){
             event.preventDefault();event.stopPropagation();void this.tools.deleteSelectedVertex();return;

@@ -1,0 +1,115 @@
+@if (tools.visible) {
+    <div class="drawing-dock" [style.left.px]="position?.left" [style.top.px]="position?.top" [style.max-width.px]="availableWidth" [style.--tray-max-height]="trayHeight + 'px'" [style.--drawing-control-size]="availableWidth < 360 ? '24px' : '32px'" [class.compact]="compact" [class.docking]="docking">
+        <section #bar class="drawing-toolbar" data-testid="drawing-toolbar" aria-label="Draw and measure">
+            <div class="tool-strip" role="toolbar" aria-label="Drawing tools" (keydown)="navigate($event)" (focusin)="trackFocus($event)">
+                <button type="button" class="grip" data-focus="grip" [tabindex]="focusKey === 'grip' ? 0 : -1" aria-label="Move drawing toolbar" pTooltip="Drag to move · Alt + Arrow keys move the toolbar" data-testid="drawing-toolbar-grip"
+                    (pointerdown)="beginDrag($event)" (pointermove)="drag($event)" (pointerup)="endDrag($event)" (pointercancel)="endDrag($event)" (lostpointercapture)="endDrag($event)" (keydown)="moveWithKeyboard($event)"><span class="material-symbols-outlined" aria-hidden="true">drag_indicator</span></button>
+                @for (item of visibleModes; track item.id) {
+                    <button type="button" [class.selected]="selectedMode === item.id" [disabled]="busy" [attr.data-focus]="item.id" [tabindex]="focusKey === item.id ? 0 : -1"
+                        [attr.aria-label]="item.label" [attr.aria-pressed]="selectedMode === item.id" [pTooltip]="item.label" [attr.data-testid]="'drawing-tool-' + item.id" (click)="select(item.id)"><span class="material-symbols-outlined" aria-hidden="true">{{item.icon}}</span></button>
+                }
+                @if(compact){<button type="button" data-focus="tools" [tabindex]="focusKey === 'tools' ? 0 : -1" aria-label="Choose drawing tool" pTooltip="Drawing tools" (click)="openPanel('tools',$event)"><i class="pi pi-angle-down"></i></button>}
+                <span class="separator"></span>
+                <button type="button" data-focus="measure" [tabindex]="focusKey === 'measure' ? 0 : -1" [class.selected]="tools.measurementEnabled" [attr.aria-pressed]="tools.measurementEnabled" [disabled]="busy"
+                    aria-label="Measurements" [pTooltip]="tools.measurementEnabled ? 'Measurements on · current object and new-object defaults' : 'Measurements off · current object and new-object defaults'" data-testid="drawing-measurements-toggle" (click)="measurement({enabled:!tools.measurementEnabled})"><span class="material-symbols-outlined" aria-hidden="true">straighten</span></button>
+                <button type="button" class="settings-arrow" data-focus="measure-settings" [tabindex]="focusKey === 'measure-settings' ? 0 : -1" aria-label="Measurement settings" pTooltip="Measurement settings" data-testid="drawing-measurements-settings" (click)="openPanel('measurements',$event)"><i class="pi pi-angle-down"></i></button>
+                <button type="button" data-focus="snap" [tabindex]="focusKey === 'snap' ? 0 : -1" [class.selected]="tools.snapGeometry" [attr.aria-pressed]="tools.snapGeometry" aria-label="Snap to geometry" pTooltip="Snap to points and lines · Shift constrains angles" (click)="snap()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 3h4v10a3 3 0 0 0 6 0V3h4v10a7 7 0 0 1-14 0Z M5 7h4 M15 7h4"/></svg></button>
+                <button type="button" class="color-control" data-focus="color" [tabindex]="focusKey === 'color' ? 0 : -1" [disabled]="busy" [attr.aria-label]="tools.mode === 'select' ? 'Selected object color' : 'New object color'" pTooltip="Color" (click)="openPanel('color',$event)"><span class="color-swatch" [style.background]="tools.color"></span></button>
+                <button type="button" data-focus="options" [tabindex]="focusKey === 'options' ? 0 : -1" aria-label="Drawing options" pTooltip="Drawing options" data-testid="drawing-options-toggle" (click)="openPanel('menu',$event)"><i class="pi pi-ellipsis-h"></i></button>
+                <button type="button" data-focus="close" [tabindex]="focusKey === 'close' ? 0 : -1" aria-label="Close drawing toolbar" pTooltip="Close drawing workspace" data-testid="drawing-toolbar-close" (click)="tools.close()"><i class="pi pi-times"></i></button>
+            </div>
+            <div class="measure-readout status-readout" data-testid="measurement-widget">
+                <button type="button" class="document-name" data-testid="drawing-status-document" [disabled]="!documents.activeId" [attr.aria-label]="'Open ' + documentName + ' in Editor'" [pTooltip]="documentStatusHint" (click)="documents.open(documents.activeId)">{{documentName}}</button><span data-testid="drawing-save-status">· {{documentStatus}}</span>
+                <span data-testid="drawing-status">{{tools.editing ? tools.editing.readOnly ? 'Selected' : tools.active ? 'Edit vertices' : 'Editing paused' : tools.mode === 'select' ? tools.active ? 'Select an object' : 'Inspection' : tools.active ? 'Placing ' + selectedLabel : 'Ready'}}</span>
+                @if(tools.space==='3d'){
+                    <button type="button" class="surface-button" aria-label="3D placement" data-testid="drawing-placement" (click)="openPanel('surface',$event)">{{tools.placementLabel}} <i class="pi pi-angle-down"></i></button>
+                    @if(tools.heightTarget){<button type="button" class="surface-button" [disabled]="busy" aria-label="Edit vertex height" pTooltip="Adjust only the selected or last vertex" data-testid="drawing-vertex-height" (click)="editHeight($event)"><span class="material-symbols-outlined" aria-hidden="true">height</span>{{tools.heightTarget!.position[2] | number:'1.0-2'}} m</button>}
+                }
+                @if(tools.measurements.enabled){<span>{{tools.measurementBasis==='ground'?'Ground measurements':'3D measurements'}}</span>}
+                <span class="status-actions">
+                @if (tools.editing) {
+                    @if (tools.active) {<button type="button" aria-label="Pause editing" pTooltip="Pause for inspection" (click)="tools.pause()"><i class="pi pi-pause"></i></button>}
+                    @if(!tools.editing.readOnly){<button type="button" aria-label="Done editing" pTooltip="Done editing (Escape)" data-testid="drawing-done-editing" (click)="tools.doneEditing()"><i class="pi pi-check"></i></button>}
+                } @else {
+                    @if(tools.active){<button type="button" aria-label="Undo point (Backspace)" pTooltip="Undo point (Backspace)" [disabled]="!tools.points.length || busy" (click)="context('undo')"><i class="pi pi-undo"></i></button><button type="button" aria-label="Finish drawing" pTooltip="Finish (Escape)" (click)="tools.finish()"><i class="pi pi-check"></i></button>}
+                    @else{<button type="button" aria-label="New object" pTooltip="New object" [disabled]="busy" (click)="context('new')"><i class="pi pi-plus"></i></button>}
+                    @if(tools.points.length){<button type="button" aria-label="Discard current object" pTooltip="Discard current object" [disabled]="busy" (click)="context('clear')"><i class="pi pi-trash"></i></button>}
+                }
+                @if(!tools.active&&tools.canResume&&(tools.editing||tools.points.length)){<button type="button" [attr.aria-label]="tools.editing?.readOnly ? 'Edit selection' : 'Resume drawing'" [pTooltip]="tools.editing?.readOnly ? 'Edit selection (Enter)' : 'Resume drawing'" (click)="resume()"><i class="pi pi-play"></i></button>}
+                </span>
+                @if(tools.measurements.enabled&&(tools.measurementObject||tools.points.length||tools.active&&tools.mode!=='select')){
+                    <div class="measurement-values">
+                        @if(tools.measurementObject; as target){
+                            @if(tools.measurements.distances||tools.measurements.perimeter){<span>{{tools.measurements.perimeter ? 'Perimeter' : 'Length'}} <strong>{{tools.format(tools.measurements.perimeter ? target.object.metrics?.perimeterMeters : target.object.metrics?.lengthMeters,tools.measurementUnit)}}</strong></span>}
+                            @if(tools.measurements.area){<strong>{{tools.formatArea(target.object.metrics?.areaSquareMeters,tools.measurementUnit)}}</strong>}
+                        } @else {
+                            @if(tools.measurements.distances){<span>Last <strong data-testid="measurement-segment">{{tools.format(tools.tailMeters,tools.measurementUnit)}}</strong></span><span>Total <strong data-testid="measurement-total">{{tools.format(tools.totalMeters + tools.tailMeters,tools.measurementUnit)}}</strong></span>}
+                            @if(tools.measurements.area){<strong data-testid="measurement-area">{{tools.formatArea(tools.areaSquareMeters,tools.measurementUnit)}}</strong>}
+                            @if(tools.measurements.perimeter){<span>Perimeter <strong data-testid="measurement-perimeter">{{tools.format(tools.perimeterMeters,tools.measurementUnit)}}</strong></span>}
+                            @if(tools.measurements.angles){<strong data-testid="measurement-angle">{{tools.angleDegrees === null ? 'Unavailable' : tools.angleDegrees.toFixed(2) + '°'}}</strong>}
+                        }
+                        @if(tools.mode!=='select'&&(tools.active||tools.points.length)){<span data-testid="measurement-points">{{tools.points.length}} positions</span>}
+                    </div>
+                }
+                @if(!tools.measurements.enabled&&tools.mode!=='select'&&(tools.active||tools.points.length)){<span data-testid="measurement-points">{{tools.points.length}} positions</span>}
+                @if(tools.shift){<span class="snap-indicator">45° constraint</span>}
+                @if(tools.snapTarget){<span>{{tools.snapTarget}}</span>}
+                @if(tools.placingVertex){<span>Click the vertex destination · Escape cancels</span>}
+            </div>
+            @if(tools.active&&tools.space==='3d'&&(tools.placementHint||tools.placementAction||tools.metricsHint)){<div class="context-notice" data-testid="drawing-placement-hint">{{tools.placementAction==='pick-height'?'Click map geometry to use its height · Escape cancels':tools.metricsHint||tools.placementHint}}</div>}
+            @if(tools.selectedHandle){<div class="measure-readout curve-controls"><button pButton type="button" [text]="true" [disabled]="busy||!tools.compatibleView" (click)="tools.placeSelectedVertex()">Move selected vertex</button><button pButton type="button" [text]="true" [disabled]="busy" (click)="tools.deleteSelectedVertex()">Delete selected vertex</button></div>}
+            @if(tools.editing?.object?.feature?.['erdblick:drawing']?.kind==='polyline'){
+                <div class="measure-readout curve-controls" data-testid="drawing-curve-controls">
+                    @if(tools.selectedSegment!==undefined){<span>Segment {{tools.selectedSegment! + 1}}</span><button pButton type="button" [text]="true" [disabled]="busy" (click)="tools.curveSegment(!tools.selectedSegmentCurved)">{{tools.selectedSegmentCurved ? 'Straighten segment' : 'Add curve handles'}}</button>@if(tools.selectedSegmentCurved){<span>Drag either curve handle to bend the line.</span>}}
+                    @else{<span>Click a segment diamond to bend the line.</span>}
+                    @if(tools.canContinueLine){<button pButton type="button" [text]="true" [disabled]="busy" (click)="tools.continueLine()">Continue line</button>}
+                </div>
+            }
+            @if(tools.active&&!tools.editing&&tools.hasSegmentHandles){<div class="measure-readout">Click a segment diamond to bend the line.</div>}
+            @if(!tools.compatibleView){<div class="context-notice">Drawing view unavailable. Activate drawing in an available map view.</div>}
+        </section>
+        @if(documents.trayVisible){<drawing-tray [collapsed]="tools.state.trayCollapsed.value" [minimumWidth]="toolbarWidth" [availableWidth]="availableWidth"/>}
+    </div>
+    <p-popover #options appendTo="body" [baseZIndex]="30000" (onShow)="focusPanel()" (onHide)="focusOptions()">
+        <div class="tool-options" [attr.data-testid]="panel==='menu'?'drawing-options':panel==='measurements'?'drawing-measurements-panel':'drawing-'+panel+'-settings'" (keydown.escape)="$event.stopPropagation();options.hide()">
+            @switch(panel){
+                @case('menu'){<p-menu [model]="menuItems"/>}
+                @case('tools'){
+                    <strong>Drawing tools</strong><div class="tool-choices">@for(item of modes;track item.id){<button pButton type="button" [text]="true" [disabled]="busy" [attr.data-testid]="'drawing-tool-'+item.id" (click)="select(item.id);options.hide()"><span class="material-symbols-outlined" aria-hidden="true">{{item.icon}}</span>{{item.label}}</button>}</div>
+                }
+                @case('measurements'){
+                    <strong>Measurement settings</strong><p>{{tools.measurementObject || tools.points.length ? 'Current object · also used for new objects' : 'New-object defaults'}}</p>
+                    @if(!tools.measurementFamily){<p>This tool has no measurements. The ruler remembers your preference for new lines and areas.</p>}
+                    @for(item of measurementOptions;track item.key){<label><p-checkbox [binary]="true" [disabled]="busy" [ngModel]="tools.configuredMeasurements[item.key] || false" [ariaLabel]="item.label" (onChange)="measurementOption(item.key,$event.checked)"/>{{item.label}}</label>}
+                    <label>Units <p-select [options]="units" optionLabel="label" optionValue="value" [disabled]="busy" [ngModel]="tools.measurementUnit" (onChange)="measurement({},$event.value)" appendTo="body" [overlayOptions]="{baseZIndex:30010}" ariaLabel="Drawing measurement units"/></label>
+                    @if(tools.configuredMeasurements.ticks&&tools.measurementFamily){<label>Interval ({{tools.measurementUnit==='miles'?'mi':'m'}})<input pInputText aria-label="Measurement marker interval" type="number" min="0.000001" [disabled]="busy" [value]="measurementInterval" (change)="interval($event)"/></label><label>Marker <p-select [options]="['point','tick']" [disabled]="busy" [ngModel]="tools.configuredMeasurements.marker || 'point'" (onChange)="measurement({marker:$event.value})" appendTo="body" ariaLabel="Measurement marker style"/></label>}
+                }
+                @case('snap'){
+                    <strong>Geometry snapping</strong><label><p-checkbox [binary]="true" [(ngModel)]="tools.snapPoints" (onChange)="tools.changed.next()" ariaLabel="Snap to points"/>Points</label><label><p-checkbox [binary]="true" [(ngModel)]="tools.snapSegments" (onChange)="tools.changed.next()" ariaLabel="Snap to segments"/>Segments</label>
+                    <label>Tolerance (px)<input pInputText aria-label="Snap tolerance" type="number" min="2" max="30" [ngModel]="tools.snapTolerance" (change)="tolerance($event)"/></label><p>Hold Shift for 45° angles. Geometry targets must also satisfy that constraint.</p>
+                }
+                @case('surface'){
+                    <strong>3D placement</strong>
+                    <div class="placement-choices" role="group" aria-label="Placement source"><button pButton type="button" [text]="true" [attr.aria-pressed]="tools.placement==='height'" (click)="placement('height')">Height</button><button pButton type="button" [text]="true" [attr.aria-pressed]="tools.placement==='map'" (click)="placement('map')">Map geometry</button></div>
+                    <label>Next height (m)<input pInputText aria-label="Next vertex height" type="number" [ngModel]="tools.elevation" (change)="elevation($event)"/></label><p>Height above the WGS84 ellipsoid. Each vertex keeps its own height.</p>
+                    <button pButton type="button" [text]="true" (click)="tools.pickHeight();options.hide()">Pick height from map</button>
+                    <div class="placement-choices"><button pButton type="button" [text]="true" (click)="tools.improveView()">Improve view</button>@if(tools.canRestoreView){<button pButton type="button" [text]="true" (click)="tools.restoreView()">Restore view</button>}</div>
+                    @if(tools.editing?.object?.feature?.['erdblick:drawing']?.kind==='polygon'){<label><p-checkbox [binary]="true" [ngModel]="tools.editing?.object?.feature?.['erdblick:drawing']?.showSurfaceTriangles||false" (onChange)="surfaceTriangles()" ariaLabel="Show surface triangles"/>Show surface triangles</label>}
+                }
+                @case('height'){
+                    @if(tools.heightEdit){<form class="height-editor" (ngSubmit)="applyHeight()" data-testid="drawing-height-editor">
+                        <strong>Vertex height</strong><p>Height above the WGS84 ellipsoid. Longitude and latitude stay fixed.</p>
+                        <label>Height (m)<input pInputText type="number" name="vertexHeight" aria-label="Vertex height" [ngModel]="tools.heightEdit.position[2]" (ngModelChange)="height($event)"/></label>
+                        <label>Change by (m)<input pInputText type="number" name="heightDelta" aria-label="Vertex height change" [(ngModel)]="heightDelta" (ngModelChange)="height($event,true)"/></label>
+                        <div class="placement-choices"><button pButton type="submit">Apply</button><button pButton type="button" [text]="true" (click)="options.hide()">Cancel</button></div>
+                        <button pButton type="button" [text]="true" (click)="moveHeightVertex()">Move horizontally by clicking</button>
+                    </form>}
+                }
+                @case('color'){
+                    <strong>{{tools.mode==='select'?'Selected object color':'New object color'}}</strong><p-colorpicker [inline]="true" [ngModel]="tools.color" format="hex" [disabled]="busy" (onChange)="color($event)"/>
+                    <label>Color (hex)<input pInputText aria-label="Drawing color hex" [value]="tools.color" maxlength="7" (change)="colorText($event)"/></label>
+                }
+            }
+        </div>
+    </p-popover>
+}

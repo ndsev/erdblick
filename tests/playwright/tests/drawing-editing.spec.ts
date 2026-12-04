@@ -46,12 +46,14 @@ test('edits curves, saves the existing document and exits editing without a seco
     const id=(await action(page,'objects',{mapId})).rows[0].id;
     const feature=()=>action(page,'feature',{mapId,objectId:id});
     await tray.getByRole('button',{name:'Edit object in map',exact:true}).click();
-    await expect(toolbar.getByTestId('drawing-curve-controls')).toContainText('Click a line segment');
+    await expect(toolbar.getByTestId('drawing-curve-controls')).toContainText('Click a segment diamond');
+    await canvas.focus();await page.keyboard.press('Escape'); // Dismiss the aggregate helper before picking beneath it.
     await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
     await page.mouse.click(a.x+35,a.y); // A line pick keeps the explicit toolbar action available.
     await expect(tray.getByRole('button',{name:'Toggle Objects tray'})).toHaveAttribute('aria-expanded','true');
     await expect(tray.locator(`[id="tray-${mapId}-${id}"]`)).toHaveAttribute('aria-selected','true');
-    await toolbar.getByRole('button',{name:'Add curve handles',exact:true}).click();
+    await page.mouse.click(a.x+90,a.y); // The explicit midpoint Bend action creates controls.
+
     await expect.poll(async()=>Object.keys((await feature())['erdblick:drawing'].curves??{}).length).toBe(1);
     await expect(toolbar).toContainText('Drag either curve handle');
     const before=(await feature())['erdblick:drawing'].curves['0'];
@@ -62,14 +64,14 @@ test('edits curves, saves the existing document and exits editing without a seco
     const curveAction=toolbar.getByRole('button',{name:'Straighten segment',exact:true});
     expect(await curveAction.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('curve-editing.png')});
-    await tray.getByRole('button',{name:'Save workspace',exact:true}).click();
+    await tray.getByRole('button',{name:'Save document',exact:true}).click();
     await expect.poll(async()=>(await action(page,'list')).documents[0].dirty).toBe(false);
     await expect(page.getByRole('dialog',{name:/Save (document|workspace)/})).toHaveCount(0);
     expect((await action(page,'list')).documents).toMatchObject([{mapId,name:'Existing survey',saved:true,dirty:false}]);
     await toolbar.getByRole('button',{name:'Done editing',exact:true}).click();
     await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
-    await page.getByRole('button',{name:'Hide Objects tray',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);
     await page.mouse.click(b.x,b.y-80); // Ordinary inspection also reveals the selected row.
     await expect(tray).toBeVisible();
@@ -78,6 +80,9 @@ test('edits curves, saves the existing document and exits editing without a seco
     await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toHaveCount(0);
     await page.screenshot({path:testInfo.outputPath('angle-inside-corner.png')});
     await tray.getByRole('button',{name:'Edit object in map',exact:true}).click();
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    await canvas.focus();await page.keyboard.press('Escape'); // Keep editing, uncover the first vertex.
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
     const revision=(await action(page,'objects',{mapId})).revision;
     await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(a.x-20,a.y+20,{steps:5});await page.mouse.up();
     await expect.poll(async()=>(await action(page,'objects',{mapId})).revision).toBeGreaterThan(revision);
@@ -96,9 +101,9 @@ test('opens a collapsed tray and scrolls to a picked object beyond the first vir
     const features=Array.from({length:250},(_,i)=>({type:'Feature',properties:{name:`Object ${i}`},geometry:{type:'Point',coordinates:i===249?[0,0]:[120,50]}}));
     await page.getByLabel('Choose drawing file').setInputFiles({name:'Many objects.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify({type:'FeatureCollection',features}))});
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.getByTestId('drawing-save')).toBeVisible();
-    await editor.getByTestId('drawing-save').click();
+    await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeDisabled();
     await expect(page.getByRole('dialog',{name:'Save document',exact:true})).toHaveCount(0);
-    await editor.getByRole('button',{name:'Open collection in Objects tray',exact:true}).click();
+    await editor.getByRole('button',{name:'Open document in Objects tray',exact:true}).click();
     await editor.getByTestId('surface-close-button').click();
     await expect(editor).toHaveCount(0);
     const tray=page.getByTestId('drawing-objects-tray');await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
@@ -109,11 +114,11 @@ test('opens a collapsed tray and scrolls to a picked object beyond the first vir
     await page.mouse.click(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
     const row=tray.locator(`[id="tray-${mapId}-${id}"]`);
     await expect(row).toBeVisible();await expect(row).toHaveAttribute('aria-selected','true');
-    expect(await tray.getByRole('grid',{name:'Workspace objects'}).evaluate(element=>element.scrollTop)).toBeGreaterThan(8000);
+    expect(await tray.getByRole('grid',{name:'Drawing objects'}).evaluate(element=>element.scrollTop)).toBeGreaterThan(8000);
     expect(await tray.getByRole('row').count()).toBeLessThan(30);
 });
 
-test('edits a segment diamond while placing and continues the same measured line with Enter',async({page},testInfo)=>{
+test('edits a segment diamond while placing and continues the same measured line with its explicit action',async({page},testInfo)=>{
     await navigateToStateSnapshotRoot(page);
     const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Measure distance$/}).click();
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
@@ -123,7 +128,7 @@ test('edits a segment diamond while placing and continues the same measured line
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('segment-diamond.png')});
     await page.mouse.click(a.x+90,a.y);
     await expect(toolbar.getByRole('button',{name:'Straighten segment',exact:true})).toBeVisible();
-    await expect(toolbar.getByRole('button',{name:'Continue line (Enter)',exact:true})).toBeEnabled();
+    await expect(toolbar.getByRole('button',{name:'Continue line',exact:true})).toBeEnabled();
     const mapId=(await action(page,'list')).activeId,id=(await action(page,'objects',{mapId})).rows[0].id;
     const feature=()=>action(page,'feature',{mapId,objectId:id});
     expect((await feature())['erdblick:drawing'].points).toHaveLength(2);
@@ -131,7 +136,7 @@ test('edits a segment diamond while placing and continues the same measured line
     await page.mouse.move(a.x+60,a.y);await page.mouse.down();await page.mouse.move(a.x+60,a.y-55,{steps:6});await page.mouse.up();
     await expect.poll(async()=>(await feature())['erdblick:drawing'].curves['0']).not.toEqual(before);
     const controls=(await feature())['erdblick:drawing'].curves['0'];
-    await page.keyboard.press('Enter');
+    await toolbar.getByRole('button',{name:'Continue line',exact:true}).click();
     await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
     await expect(toolbar.getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();
     await page.mouse.click(b.x+120,b.y-80);

@@ -5,6 +5,10 @@ import {ViewerActionFailure} from '../action/viewer-action-relay.contract';
 
 export const drawingPositionSchema = z.array(z.number().finite()).min(2).max(3);
 
+/** Native semantic identities shared by selection automation and map helpers. */
+export const drawingTargetSchema=z.strictObject({mapId:z.string().min(1).max(128),objectId:z.string().min(1).max(128),
+    kind:z.enum(['object','vertex','curve','segment','annotation']),path:z.string().max(4096).default(''),position:z.tuple([z.number(),z.number(),z.number().optional()]).optional()});
+
 /** Normalize domain diagnostics once for local, relay and document adapters. */
 export function drawingActions(registry: AppActionRegistration): AppActionRegistration {
     return {
@@ -21,7 +25,7 @@ export function drawingActions(registry: AppActionRegistration): AppActionRegist
                 if (/quota|storage|browser copy/i.test(message)) rejectAction(message, 'not_available', 'storage_unavailable');
                 if (/busy|idle|valid.*document|saving/.test(message)) rejectAction(message, 'busy', 'document_busy');
                 if (/not found|no longer exists|missing|expired/i.test(message)) rejectAction(message, 'not_available', 'missing_target');
-                if (/view|Mercator|authoring space/i.test(message)) rejectAction(message, 'not_available', 'view_unavailable');
+                if (/view|Mercator/i.test(message)) rejectAction(message, 'not_available', 'view_unavailable');
                 rejectAction(message, 'invalid_arguments', 'drawing_validation');
             }
         }, candidates)

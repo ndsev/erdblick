@@ -1,8 +1,9 @@
 import {Component, Input, OnChanges, OnDestroy, Output, EventEmitter, ChangeDetectorRef} from '@angular/core';
 import {Subscription} from 'rxjs';
 import {DrawingDocumentsService} from './drawing-documents.service';
-import {DrawingObject, DrawingMeasurements, DrawingRow, DrawingObjectEdit, DrawingAuthoring, DrawingBranch, recognizedDrawingAuthoring} from './drawing.model';
+import {DrawingObject, DrawingMeasurements, DrawingRow, DrawingObjectEdit, DrawingAuthoring, DrawingBranch, DrawingControlPage, recognizedDrawingAuthoring} from './drawing.model';
 import {DrawingToolsService} from './drawing-tools.service';
+import {drawingMeasurementFamily, drawingMeasurementOptions, effectiveDrawingMeasurements} from './drawing-measurements.util';
 
 /** Quick is a paged semantic GeoJSON tree and typed inspector backed by the shared workspace selection. */
 @Component({selector: 'drawing-quick', standalone: false, template: `
@@ -10,9 +11,9 @@ import {DrawingToolsService} from './drawing-tools.service';
         <div class="quick-layout">
             <nav class="object-page" aria-label="Drawing objects">
                 @for (row of rows; track row.id) {
-                    <button pButton type="button" [text]="true" class="object-row" [class.selected]="documents.selectedObjectId === row.id && documents.activeId === mapId"
-                        (click)="select(row)" (mouseenter)="hover.emit(row)" (mouseleave)="hover.emit(undefined)">
-                        <i class="pi pi-map-marker" aria-hidden="true"></i><span>{{row.description || row.geometryType || 'Empty geometry'}}<small>{{row.geometryType}} · {{row.space || 'Imported'}}</small></span>
+                    <button pButton type="button" [text]="true" class="object-row" [class.selected]="isSelected(row)"
+                        (click)="select(row,$event.shiftKey)" (keydown.enter)="enterRow($event,row)" (mouseenter)="hover.emit(row)" (mouseleave)="hover.emit(undefined)">
+                        <i class="pi pi-map-marker" aria-hidden="true"></i><span>{{row.description || row.geometryType || 'Empty geometry'}}<small>{{row.geometryType}} · XYZ</small></span>
                     </button>
                 }
                 <div class="paging"><button pButton type="button" [text]="true" aria-label="Previous objects" [disabled]="offset === 0" (click)="page(-1)"><i class="pi pi-angle-left"></i></button>
@@ -22,14 +23,13 @@ import {DrawingToolsService} from './drawing-tools.service';
             <section class="object-detail" aria-label="Object inspector">
                 @if (selected; as object) {
                     <div class="detail-actions"><strong>{{branch?.row?.description || branch?.row?.geometryType}}</strong>
-                        <button pButton type="button" [text]="true" [disabled]="disabled || !author" (click)="editView()">Edit in view</button>
+                        <button pButton type="button" [text]="true" [disabled]="disabled" (click)="editView()">Edit in view</button>
                         <button pButton type="button" [text]="true" (click)="fit(object)">Fit</button></div>
-                    @if (!author) { <p>Choose the space used for editing and measurements. Imported GeoJSON keeps its coordinate-linear path.</p> }
-                    <label class="field">Space <p-select [options]="spaces" optionLabel="label" optionValue="value" placeholder="Choose space" appendTo="body"
-                        [disabled]="disabled" [ngModel]="author?.space" (onChange)="setAuthor({space:$event.value})" ariaLabel="Authoring space"/></label>
-                    @if (author?.space === '3d' && branch?.row?.heightState !== 'present') { <p>3D measurements need a height at every vertex. Assign missing heights below or choose 2D.</p>
-                        <label class="field">Missing height (m) <input pInputText type="number" [(ngModel)]="missingHeight"/></label>
-                        <button pButton type="button" [text]="true" [disabled]="disabled" (click)="apply([{type:'height',id:object.id,meters:missingHeight}])">Assign missing heights</button> }
+                    <p>{{tools.measurementBasis === 'ground' ? 'Ground measurements' : '3D measurements'}} · XYZ geometry</p>
+                    @if (tools.measurementBasis === 'physical' && canMeasureArea && author) {
+                        <p>Surface area uses physical triangles. Different triangulations of a warped polygon can have different areas.</p>
+                        <label><p-checkbox [binary]="true" [disabled]="disabled" [ngModel]="author.showSurfaceTriangles || false" ariaLabel="Show surface triangles" (onChange)="setAuthor({showSurfaceTriangles:$event.checked})"/> Show surface triangles</label>
+                    }
                     <label class="field">Name <input pInputText [disabled]="disabled" [ngModel]="object.feature.properties?.['name'] || ''" (change)="property('name',$any($event.target).value)" (keydown.escape)="restoreField($event,object.feature.properties?.['name'] || '')" (keydown.enter)="commitField($event)"/></label>
                     <div class="field"><label for="drawing-object-color">Color</label>
                         <p-colorpicker [ngModel]="colorDraft" format="hex" appendTo="body" [overlayOptions]="{baseZIndex:31000}" [disabled]="disabled" [pt]="{preview:{'aria-label':'Object color'}}" (onChange)="pickColor($event)" (keydown.escape)="$event.stopPropagation()"/>
@@ -37,45 +37,43 @@ import {DrawingToolsService} from './drawing-tools.service';
                         <button pButton type="button" [text]="true" [disabled]="disabled || !validColor || colorDraft === object.feature.properties?.['color']" (click)="property('color',colorDraft)">Apply color</button></div>
                     <label class="field"><p-checkbox [binary]="true" [ngModel]="branch?.row?.visible !== false" [disabled]="disabled" ariaLabel="Object visible" (onChange)="apply([{type:'visibility',id:object.id,visible:$event.checked}])"/> Visible</label>
                     @if (author?.kind === 'annotation') {
-                        <label class="field">Text <input pInputText [ngModel]="author?.text" [disabled]="disabled" (change)="setAuthor({text:$any($event.target).value})" (keydown.escape)="restoreField($event,author?.text)" (keydown.enter)="commitField($event)"/></label>
                         <label class="field">Text size (px) <input pInputText type="number" min="8" max="48" [disabled]="disabled" [ngModel]="author?.fontSize || 13" (change)="setAuthor({fontSize:+$any($event.target).value})" (keydown.escape)="restoreField($event,author?.fontSize || 13)" (keydown.enter)="commitField($event)"/></label>
                     }
-                    @if (author && availableMeasurements.length) {
+                    @if (availableMeasurements.length) {
                         <fieldset><legend>Measurements</legend>
+                            <label><p-checkbox [binary]="true" [disabled]="disabled" [ngModel]="effectiveMeasurements.enabled" ariaLabel="Show object measurements" (onChange)="measurement('enabled',$event.checked)"/> Show measurements</label>
                             @for (item of availableMeasurements; track item.key) {
                                 <label><p-checkbox [binary]="true" [disabled]="disabled" [ngModel]="measurements[item.key] || false" [ariaLabel]="item.label" (onChange)="measurement(item.key,$event.checked)"/> {{item.label}}</label>
                             }
-                            <label class="field">Units <p-select [options]="units" optionLabel="label" optionValue="value" [ngModel]="author.unit || 'meters'" [disabled]="disabled" (onChange)="setAuthor({unit:$event.value})" appendTo="body" ariaLabel="Object measurement units"/></label>
+                            <label class="field">Units <p-select [options]="units" optionLabel="label" optionValue="value" [ngModel]="author?.unit || 'meters'" [disabled]="disabled" (onChange)="setAuthor({unit:$event.value})" appendTo="body" ariaLabel="Object measurement units"/></label>
                             @if (measurements.ticks) {
-                                <label class="field">Interval ({{author.unit === 'miles' ? 'mi' : 'm'}}) <input pInputText type="number" min="0.000001" [disabled]="disabled" [ngModel]="interval" (change)="setMeasurements({intervalMeters:+$any($event.target).value * unitFactor})" (keydown.escape)="restoreField($event,interval)" (keydown.enter)="commitField($event)"/></label>
+                                <label class="field">Interval ({{author?.unit === 'miles' ? 'mi' : 'm'}}) <input pInputText type="number" min="0.000001" [disabled]="disabled" [ngModel]="interval" (change)="setMeasurements({intervalMeters:+$any($event.target).value * unitFactor})" (keydown.escape)="restoreField($event,interval)" (keydown.enter)="commitField($event)"/></label>
                                 <label class="field">Marker <p-select [options]="markers" optionLabel="label" optionValue="value" [disabled]="disabled" [ngModel]="measurements.marker || 'point'" (onChange)="setMeasurements({marker:$event.value})" appendTo="body" ariaLabel="Interval marker style"/></label>
                             }
                         </fieldset>
                     }
                     @if (object.metrics; as metrics) {
+                        @if(metrics.warning){<p role="status">{{metrics.warning}}</p>}
                         <dl class="metrics">
                             @if (availableMeasurements.length) { <dt>Length</dt><dd>{{tools.format(metrics.lengthMeters, author?.unit)}}</dd> }
-                            @if (measurements.area) { <dt>Area</dt><dd>{{tools.formatArea(metrics.areaSquareMeters, author?.unit)}}</dd> }
+                            @if (measurements.area) { <dt>{{tools.measurementBasis === 'physical' ? 'Surface area (triangulated)' : 'Area'}}</dt><dd>{{tools.formatArea(metrics.areaSquareMeters, author?.unit)}}</dd> }
                             @if (measurements.angles) { <dt>Angles</dt><dd>@for (angle of metrics.anglesDegrees; track $index) { <span>{{angle === null ? 'Unavailable' : angle.toFixed(2) + '°'}} </span> }</dd> }
                         </dl>
                         @if ((metrics.angleCount || 0) > 100 && measurements.angles) { <p>Showing the first 100 vertex angles of {{metrics.angleCount}}.</p> }
                         @if (measurements.ticks) { <p>Markers follow the saved interval. At low zoom, a spaced subset is shown across the visible path.</p> }
                     }
-                    @if (author?.kind === 'polyline') {
-                        @if (selectedSegment !== undefined && selectedSegment < (branch?.controlCount || 0) - 1) {
-                        <div class="detail-actions"><span>Segment {{selectedSegment + 1}}</span>
-                            <button pButton type="button" [text]="true" [disabled]="disabled" (click)="curve(true)">Add curve handles</button>
-                            <button pButton type="button" [text]="true" [disabled]="disabled" (click)="curve(false)">Straighten</button></div>
-                        <p>Use Edit in map, then drag either curve handle to bend the line.</p>
-                        } @else { <p>To add a curve, select a segment under Control vertices, or use Edit in map and click the line.</p> }
-                    }
-                    <div role="tree" aria-label="GeoJSON structure" (keydown)="treeKey($event)" (focusin)="treeFocus($event)">
-                        @if (author && author.kind !== 'ordinary') {
-                            <drawing-value label="Control vertices" path="/erdblick:drawing/points" [mapId]="mapId" [objectId]="object.id" [revision]="object.revision" [disabled]="disabled" (edit)="apply([$event])" (segment)="segment($event)"/>
-                            @if (branch?.curveCount) { <drawing-value label="Curve handles" path="/erdblick:drawing/curves" [mapId]="mapId" [objectId]="object.id" [revision]="object.revision" [disabled]="disabled" (edit)="apply([$event])"/> }
-                        } @else {
-                            <drawing-value label="Geometry · parts and rings" path="/geometry" [geometryType]="branch?.row?.geometryType || ''" [mapId]="mapId" [objectId]="object.id" [revision]="object.revision" [disabled]="disabled" (edit)="apply([$event])" (segment)="segment($event)"/>
+                    <section aria-label="Geometry controls" (keydown.escape)="resetControls($event)">
+                        @if (controls; as page) {
+                            <drawing-control-rows [mapId]="mapId" [objectId]="object.id" [revision]="page.revision" [rows]="page.entries" [disabled]="disabled"/>
+                            @if (page.kind === 'ordinary') {<p>Imported edges retain their original geometry. Curves are available on authored paths.</p>}
+                            @if (controlOffset || page.nextOffset !== null) {
+                                <div class="paging"><button pButton type="button" [text]="true" [disabled]="!controlOffset || disabled" aria-label="Previous controls" (click)="controlPage(-1)"><i class="pi pi-chevron-left"></i></button>
+                                    <span>Controls {{controlOffset + 1}}–{{controlOffset + page.entries.length}}</span>
+                                    <button pButton type="button" [text]="true" [disabled]="page.nextOffset === null || disabled" aria-label="Next controls" (click)="controlPage(1)"><i class="pi pi-chevron-right"></i></button></div>
+                            }
                         }
+                    </section>
+                    <div role="tree" aria-label="GeoJSON properties" (keydown)="treeKey($event)" (focusin)="treeFocus($event)">
                         <drawing-value label="Properties" path="/properties" [mapId]="mapId" [objectId]="object.id" [revision]="object.revision" [disabled]="disabled" (edit)="apply([$event])"/>
                     </div>
                     @if (author && author.kind !== 'ordinary') { <button pButton type="button" [text]="true" [disabled]="disabled" (click)="apply([{type:'convert',id:object.id}])">Convert to sampled GeoJSON geometry</button> }
@@ -89,31 +87,32 @@ export class DrawingQuickComponent implements OnChanges, OnDestroy {
     @Output() hover = new EventEmitter<DrawingRow | undefined>();
     @Output() editInView = new EventEmitter<DrawingObject>();
     rows: DrawingRow[] = []; selected?: DrawingObject; branch?: DrawingBranch; offset = 0;
-    selectedSegment?: number;
+    controls?:DrawingControlPage;
+    controlOffset=0;
+    private controlOffsets:number[]=[];
+    private controlObject='';
     missingHeight = 0;
     colorDraft = '#ff8a24';
     private serial = 0; private signature = '';
     private readonly subscription: Subscription;
-    readonly spaces = [{label:'2D · ellipsoid',value:'2d'},{label:'3D · ellipsoidal height',value:'3d'}];
+    get canMeasureArea():boolean { return this.availableMeasurements.some(option=>option.key==='area'); }
     readonly units = [{label:'Meters',value:'meters'},{label:'Miles',value:'miles'}];
     readonly markers = [{label:'Points',value:'point'},{label:'Ticks',value:'tick'}];
-    readonly measurementOptions: {key: 'distances' | 'angles' | 'area' | 'perimeter' | 'ticks'; label: string}[] = [
-        {key:'distances',label:'Distances'},{key:'angles',label:'Angles'},{key:'area',label:'Area'}, {key:'perimeter',label:'Perimeter'},{key:'ticks',label:'Interval markers'}
-    ];
     /** Observe the shared selection and accepted revision instead of retaining an independent target. */
     constructor(public readonly documents: DrawingDocumentsService, private readonly cdr: ChangeDetectorRef, public readonly tools: DrawingToolsService) {
-        this.subscription = documents.changed.subscribe(() => { if (this.key !== this.signature) void this.refresh(); this.cdr.markForCheck(); });
+        this.subscription = tools.changed.subscribe(() => { if(this.key !== this.signature)void this.refresh(); this.cdr.markForCheck(); });
+        this.subscription.add(tools.helpers.changed.subscribe(()=>this.cdr.markForCheck()));
+        this.subscription.add(documents.changed.subscribe(() => { if (this.key !== this.signature) void this.refresh(); this.cdr.markForCheck(); }));
     }
-    get key(): string { return `${this.mapId}:${this.documents.sources.sources.get(this.mapId)?.summary.revision}:${this.documents.activeId}:${this.documents.selectedObjectId}:${this.documents.selectedPath}`; }
+    get key(): string { return `${this.tools.measurementBasis}:${this.mapId}:${this.documents.sources.sources.get(this.mapId)?.summary.revision}:${this.documents.activeId}:${this.documents.selectedObjectId}:${this.documents.selectedPath}`; }
     get availableMeasurements() {
-        const kind=this.author?.kind, type=this.branch?.row?.geometryType ?? '';
-        const polygon=kind === 'polygon' || kind === 'ellipse' || type.includes('Polygon'), line=kind === 'polyline' || type.includes('LineString');
-        return this.measurementOptions.filter(item => polygon ? ['area','perimeter','ticks'].includes(item.key) : line ? ['distances','angles','ticks'].includes(item.key) : false);
+        return drawingMeasurementOptions(drawingMeasurementFamily(this.author?.kind,this.branch?.row?.geometryType));
     }
     get document() { return this.documents.documents.get(this.mapId); }
     get count(): number { return this.documents.sources.sources.get(this.mapId)?.summary.rowCount ?? 0; }
     get author() { return recognizedDrawingAuthoring(this.selected?.feature['erdblick:drawing']); }
     get measurements(): DrawingMeasurements { return this.author?.measurements ?? {}; }
+    get effectiveMeasurements(): DrawingMeasurements {return effectiveDrawingMeasurements(this.measurements,drawingMeasurementFamily(this.author?.kind,this.branch?.row?.geometryType));}
     get unitFactor(): number { return this.author?.unit === 'miles' ? 1609.344 : 1; }
     get interval(): number { return (this.measurements.intervalMeters ?? 100) / this.unitFactor; }
     get validColor(): boolean { return /^#[0-9a-f]{6}$/i.test(this.colorDraft); }
@@ -126,7 +125,7 @@ export class DrawingQuickComponent implements OnChanges, OnDestroy {
     /** Escape restores the accepted value without publishing an intermediate swatch. */
     resetColor(): void { this.colorDraft=String(this.selected?.feature.properties?.['color'] ?? '#ff8a24'); }
     get disabled(): boolean { return !this.document || !!this.document.error || this.document.busy || this.document.saving || !!this.documents.workspaceBusy; }
-    /** Rebind the view without making an implicit workspace selection. */
+    /** Refresh the inspector without changing the active document. */
     ngOnChanges(): void { this.hover.emit(undefined); this.offset=0; this.selected=undefined; void this.refresh(); }
     /** Read bounded rows and only the selected object's small inspector summary. */
     async refresh(): Promise<void> {
@@ -136,19 +135,29 @@ export class DrawingQuickComponent implements OnChanges, OnDestroy {
             const rows=await this.documents.sources.rows(this.mapId,this.offset,50);
             if (serial !== this.serial) return; this.rows=rows;
             const id=this.documents.activeId === this.mapId ? this.documents.selectedObjectId : '';
-            const branch=id ? await this.documents.sources.branch(this.mapId,{id,count:1}) : undefined;
+            const branch=id ? await this.documents.sources.branch(this.mapId,{id,count:1,measurementBasis:this.tools.measurementBasis}) : undefined;
             if (serial !== this.serial) return;
             this.branch=branch; this.selected=branch?.object;
             this.resetColor();
-            const segment=this.documents.selectedPath.match(/^\/erdblick:drawing\/points\/(\d+)$/);this.selectedSegment=segment?+segment[1]:undefined;
+            if(this.controlObject!==id){this.controlObject=id;this.controlOffset=0;this.controlOffsets=[];}
+            const controls=id&&branch?await this.tools.helpers.page(this.mapId,id,branch.revision,this.controlOffset):undefined;
+            if(serial!==this.serial)return;this.controls=controls;
             if (branch?.object?.metrics?.warning) this.documents.notify('metrics',branch.object.metrics.warning);
         } catch (error) { if(serial === this.serial){this.selected=undefined;this.documents.notify('quick',String(error));} }
         this.cdr.markForCheck();
     }
     /** Selection is shared with the tray, map handles and history commands. */
-    async select(row: DrawingRow): Promise<void> { this.selectedSegment=undefined; await this.documents.selectObject(this.mapId,row.id); }
+    async select(row: DrawingRow,shift=false): Promise<void> { try{await this.documents.selectTarget({mapId:this.mapId,objectId:row.id,kind:'object',path:''},shift?'toggle':'replace');if(shift&&this.tools.helpers.hasOpen)this.tools.helpers.openSelection(false);}catch(error){this.documents.notify('quick',String(error));} }
+    /** Whole-object highlighting includes a selected child of that object. */
+    isSelected(row:DrawingRow):boolean{return this.documents.selection.targets.some(target=>target.mapId===this.mapId&&target.objectId===row.id);}
+    /** Enter deliberately opens helpers instead of the button's ordinary selection click. */
+    async enterRow(event:Event,row:DrawingRow):Promise<void>{event.preventDefault();event.stopPropagation();if(!this.isSelected(row))await this.select(row);await this.tools.openSelectedHelpers();}
+    /** Quick uses the same reset boundary without closing the editor. */
+    resetControls(event:Event):void{event.preventDefault();event.stopPropagation();this.tools.helpers.cancel();}
+    /** Remember actual native offsets because a byte-limited page may contain fewer than 50 rows. */
+    controlPage(direction:number):void{if(direction>0){const next=this.controls?.nextOffset;if(next===undefined||next===null)return;this.controlOffsets.push(this.controlOffset);this.controlOffset=next;}else this.controlOffset=this.controlOffsets.pop()??0;void this.refresh();}
     /** Full controls are requested only for an explicit edit-in-view operation. */
-    async editView(): Promise<void> { if(!this.selected)return; try {await this.tools.editTarget(this.mapId,this.selected.id);} catch(error){this.documents.notify('edit',String(error));} }
+    async editView(): Promise<void> { if(!this.selected)return; try {await this.tools.openSelectedHelpers();} catch(error){this.documents.notify('edit',String(error));} }
     /** Fit the selected object's renderable geographic extent in its captured view. */
     fit(object: DrawingObject): void { void this.tools.fitObject(this.mapId,object.id,this.document!.viewId).catch(error=>this.documents.notify('fit',String(error))); }
     /** Bound list reads to one page at a time. */
@@ -163,13 +172,14 @@ export class DrawingQuickComponent implements OnChanges, OnDestroy {
     property(key: string, value: string): void {if(this.selected)void this.apply([{type:'set',id:this.selected.id,path:'/properties/'+key,value}]);}
     /** Store display toggles separately from sampled geometry. */
     measurement(key: keyof DrawingMeasurements, checked: boolean): void { this.setMeasurements({[key]:checked}); }
-    setMeasurements(value: Partial<DrawingMeasurements>): void {this.setAuthor({measurements:{...this.measurements,...value}});}
-    /** Imported geometry requires a deliberate space choice before authoring flags. */
+    async setMeasurements(value: Partial<DrawingMeasurements>): Promise<void> {
+        if(!this.selected||this.disabled)return;
+        const family=drawingMeasurementFamily(this.author?.kind,this.branch?.row?.geometryType);
+        try {await this.documents.measurementEdit(this.mapId,this.selected.id,value,this.selected.revision,undefined,false,family?this.tools.state.measurementPreferences.value[family]:undefined);await this.refresh();}
+        catch(error){this.documents.notify('quick',String(error));}
+    }
+    /** Imported geometry gains ordinary XYZ authoring without resampling its source. */
     setAuthor(value: Partial<DrawingAuthoring>): void {if(this.selected)void this.apply([{type:'author',id:this.selected.id,value}]);}
-    /** Tree segment selection is a source address, never a free-form numeric segment field. */
-    segment(value: {path:string;index:number}): void {this.selectedSegment=value.path === '/erdblick:drawing/points' ? value.index : undefined; if(this.selected)void this.documents.selectObject(this.mapId,this.selected.id,`${value.path}/${value.index}`);}
-    /** Let the native evaluator create or remove controls using the object's interpolation. */
-    curve(enabled: boolean): void {if(this.selected && this.selectedSegment !== undefined)void this.apply([{type:'curve',id:this.selected.id,index:this.selectedSegment,enabled}]);}
     /** Arrow navigation moves tree focus; Enter enters a leaf's ordinary editing control. */
     treeKey(event:KeyboardEvent):void {
         const target=event.target as HTMLElement,tree=event.currentTarget as HTMLElement,node=target.closest<HTMLElement>('[role="treeitem"]');

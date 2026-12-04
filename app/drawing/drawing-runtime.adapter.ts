@@ -8,7 +8,7 @@ export class DrawingRuntime {
 
     /** Execute an ordered operation; native import failure retains the previous accepted model. */
     execute(operation: DrawingOperation): DrawingReply {
-        if (operation.type === "compose") return {sources: JSON.parse(coreLib.drawingCompose(JSON.stringify(operation.collection || operation.ordinary ? {sources: operation.sources, collection: operation.collection, ordinary: operation.ordinary} : operation.sources), operation.separate))};
+        if (operation.type === "ordinary") return {text: coreLib.drawingToOrdinary(operation.text)};
         if (operation.type === "convert-coordinates") return {text: coreLib.drawingCoordinatesToGeoJson(operation.text)};
         const mapId = operation.mapId;
         if (operation.type === "remove") {
@@ -24,7 +24,7 @@ export class DrawingRuntime {
                     ? native.restore(operation.text, operation.checkpoint) : native.replace(operation.text));
                 this.sources.set(mapId, {native, revision: summary.revision, bom: operation.text.startsWith('\ufeff'), transient: !!operation.transient});
                 return {
-                    summary, text: operation.text, checkpoint: native.checkpoint(),
+                    summary, text: (operation.text.startsWith('\ufeff') ? '\ufeff' : '') + native.source(), checkpoint: native.checkpoint(),
                     schema: uint8ArrayFromWasm(out => native.schema(out))!,
                     dictionary: uint8ArrayFromWasm(out => native.dictionary(out))!
                 };
@@ -49,8 +49,11 @@ export class DrawingRuntime {
             return {revision: entry.revision};
         }
         if (operation.type === "cancel") { native.cancelStage(); entry.preparedBom = undefined; return {revision: entry.revision}; }
-        if (operation.type === "object") return {object: JSON.parse(native.object(operation.id)), revision: entry.revision};
-        if (operation.type === "branch") return {branch: JSON.parse(native.branch(JSON.stringify(operation.request))), revision: entry.revision};
+        if (operation.type === "object") return {object: JSON.parse(native.object(operation.id, operation.measurementBasis ?? "physical")), revision: entry.revision};
+        if (operation.type === "branch") {
+            const result=JSON.parse(native.branch(JSON.stringify(operation.request)));
+            return operation.request.controls ? {controls:result,revision:entry.revision} : {branch:result,revision:entry.revision};
+        }
         if (operation.type === "rows") return {rows: JSON.parse(native.rows(operation.offset, operation.count)), revision: entry.revision};
         if (operation.type === "filter" || operation.type === "snapshot") {
             const bytes = uint8ArrayFromWasm(out => operation.type === "filter"
@@ -68,7 +71,7 @@ export class DrawingRuntime {
         entry.revision = summary.revision;
         if (operation.type === 'replace') entry.bom = operation.text.startsWith('\ufeff');
         if (operation.type === 'commit') { entry.bom = entry.preparedBom ?? entry.bom; entry.preparedBom = undefined; }
-        let text = operation.type === 'replace' ? operation.text : native.source();
+        let text = native.source();
         // Embind's UTF-8 decoder consumes a leading BOM. Structured native edits preserve it,
         // so restore that known source prefix at the JS string boundary, without reformatting text.
         if (entry.bom && !text.startsWith('\ufeff')) text = '\ufeff' + text;

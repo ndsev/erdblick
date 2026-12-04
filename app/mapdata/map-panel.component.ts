@@ -1001,7 +1001,7 @@ export class MapPanelComponent {
         this.toggleMenuItems = [
             ...(this.drawingDocuments.documents.has(mapId) ? [
                 {label: 'Open in Editor', command: () => this.drawingDocuments.open(mapId)},
-                {label: 'Open objects tray', command: () => this.drawingDocuments.openTray([mapId])},
+                {label: 'Open objects tray', command: () => this.drawingDocuments.openTray(mapId)},
                 {label: 'Remove local map', command: () => { void this.drawingDocuments.remove(mapId); }},
                 {separator: true}
             ] : []),

@@ -96,7 +96,7 @@ export function locationOverlayPolygons(area: LocationArea): LocationPolygon[] {
  * size or when neither orientation contains all four corners at the minimum zoom.
  */
 export function fitLocationArea(
-    bounds: RenderRectangle, current: DeckMapCameraState, width: number, height: number, orthographic: boolean
+    bounds: RenderRectangle, current: DeckMapCameraState, width: number, height: number, orthographic: boolean, heightBounds?: [number,number]
 ): DeckMapCameraState | undefined {
     if (![width, height].every(Number.isFinite) || width < 1 || height < 1)
         return undefined;
@@ -113,7 +113,17 @@ export function fitLocationArea(
         position: [0, 0, 0]
     };
 
-    const corners = [[bounds.west, south, 0], [bounds.west, north, 0], [bounds.east, north, 0], [bounds.east, south, 0]];
+    // A conservative box in Mercator common coordinates contains elevated geometry as well
+    // as ground bounds. Height scale varies with latitude, including its extremum at zero.
+    const projection=createDeckMapViewport(base,width,height,orthographic);
+    const heights=heightBounds ?? [0,0];
+    const latitudes=[south,north,Math.max(south,Math.min(north,0))];
+    const zs=latitudes.flatMap(latitude=>heights.map(z=>projection.projectPosition([base.longitude,latitude,z])[2]));
+    if(!zs.every(Number.isFinite))return undefined;
+    const zMin=Math.min(...zs),zMax=Math.max(...zs);
+    const cornerA=projection.projectPosition([bounds.west,south,0]),cornerB=projection.projectPosition([bounds.east,north,0]);
+    const corners=[cornerA[0],cornerB[0]].flatMap(x=>[cornerA[1],cornerB[1]].flatMap(y=>[zMin,zMax].map(z=>projection.unprojectPosition([x,y,z]))));
+    base.position=[0,0,projection.unprojectPosition([projection.center[0],projection.center[1],(zMin+zMax)/2])[2]];
     const fits = (state: DeckMapCameraState): boolean => {
         const viewport = createDeckMapViewport(state, width, height, orthographic);
         return corners.every(corner => {
@@ -124,7 +134,7 @@ export function fitLocationArea(
         });
     };
 
-    // Ground projection is projective: keeping all envelope corners inside also contains its edges/interior.
+    // Common-coordinate projection is projective: containing the box corners contains its interior.
     for (const orientation of [base, {...base, pitch: 0, bearing: 0}]) {
         let low = LOCATION_MIN_MAP_ZOOM, high = 22;
         if (!fits({...orientation, zoom: low}))

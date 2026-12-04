@@ -2,7 +2,7 @@ name: Drawing
 version: 2
 layer: '^Drawing$'
 options:
-  - {id: drawingColor, label: Drawing color, type: color, default: '#20a6d2'}
+  - {id: drawingColor, label: Default, type: color, default: '#20a6d2'}
 interaction-effects:
   hover: {tint: yellow, tint-mix: 0.65, edge-width: 2}
   selection: {tint: white, tint-mix: 0.7, edge-width: 3}
@@ -15,7 +15,7 @@ rules:
     filter: "not any(attributes.user.preview == true)"
     color-expression: "attributes.user.color or drawingColor"
     width: 3
-  - geometry: [polygon]
+  - geometry: [polygon, mesh]
     color-expression: "attributes.user.color or drawingColor"
     opacity: 0.2
   - geometry: [line]

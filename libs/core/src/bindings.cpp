@@ -591,7 +591,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("snapshot", &DrawingSource::snapshot);
     em::function("drawingDistance", &drawingDistance);
     em::function("drawingCoordinatesToGeoJson", &drawingCoordinatesToGeoJson);
-    em::function("drawingCompose", &drawingCompose);
+    em::function("drawingToOrdinary", &drawingToOrdinary);
     em::function("drawingEvaluate", &drawingEvaluate);
     em::function("drawingPointDistance", &drawingPointDistance);
     em::function("drawingPlane", &drawingPlane);

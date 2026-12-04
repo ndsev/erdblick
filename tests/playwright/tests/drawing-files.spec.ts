@@ -11,10 +11,26 @@ async function fileMenu(page: Page, name: string): Promise<void> {
     await menu.getByRole('menuitem', {name: new RegExp(name + '$')}).click();
 }
 
-/** Measurement presets live in the compact toolbar's contextual options. */
+/** Select a shape and configure measurements through the visible toolbar controls. */
 async function selectTool(page:Page, mode:string):Promise<void>{
-    if(['distance','angle','area'].includes(mode))await page.getByTestId('drawing-options-toggle').click();
-    await page.getByTestId('drawing-tool-'+mode).click();
+    const shape=mode==='area'?'polygon':['distance','angle'].includes(mode)?'polyline':mode;
+    if(!await page.getByTestId('drawing-tool-'+shape).isVisible())await page.getByRole('button',{name:'Choose drawing tool',exact:true}).click();
+    await page.getByTestId('drawing-tool-'+shape).last().click();
+    await expect(page.getByTestId('drawing-toolbar').getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();
+    if(['distance','angle','area'].includes(mode)){
+        const toggle=page.getByTestId('drawing-measurements-toggle');
+        if(await toggle.getAttribute('aria-pressed')!=='true')await toggle.click();
+        await page.getByTestId('drawing-measurements-settings').click();
+        const panel=page.getByTestId('drawing-measurements-panel');
+        await expect(panel).toBeVisible();
+        if(mode!=='area'){
+            await panel.getByRole('checkbox',{name:'Distances',exact:true}).setChecked(mode==='distance');
+            await panel.getByRole('checkbox',{name:'Angles',exact:true}).setChecked(mode==='angle');
+            // Selecting the last option after clearing the previous one keeps the master off.
+            if(await toggle.getAttribute('aria-pressed')!=='true'){await page.keyboard.press('Escape');await toggle.click();return;}
+        }
+        await page.keyboard.press('Escape');
+    }
 }
 
 /** Reveal a restored file through its public map-tree menu. */
@@ -42,6 +58,7 @@ async function localOnly(page: Page): Promise<string[]> {
 /** Save through the shared name dialog, preserving the document identity. */
 async function saveEditor(page: Page, editor: import('@playwright/test').Locator, name: string): Promise<void> {
     const unsaved=await page.evaluate(async()=>{const value=await window.ebDebug.executeAction('viewer_drawing_list',{}) as any;return value.documents.some((doc:any)=>doc.editing&&!doc.saved);});
+    if(await editor.getByTestId('drawing-save').getByRole('button').isDisabled())return;
     await editor.getByTestId('drawing-save').click();
     if(unsaved)await saveDialog(page,name);
     else await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeDisabled();
@@ -99,7 +116,7 @@ test('imports coordinates, renders native subsets, edits and restores source wit
     expect(errors).toEqual([]);
 });
 
-test('imports GeoJSON with inert foreign members and creates independent editors', async ({page}) => {
+test('imports GeoJSON with inert foreign members and keeps only the active drawing editor', async ({page}) => {
     const requests = await localOnly(page);
     await fileMenu(page, 'New GeoJSON');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'local.geojson', mimeType: 'application/geo+json',
@@ -109,7 +126,7 @@ test('imports GeoJSON with inert foreign members and creates independent editors
     await expect(first.getByRole('table')).toHaveCount(0);
     await fileMenu(page, 'New coordinates');
     await page.getByRole('button', {name: 'Create empty', exact: true}).click();
-    await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(2);
+    await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(1);
     expect(requests).toEqual([]);
 });
 
@@ -135,11 +152,11 @@ test('measures a live tail, undoes to empty, and finishes without committing the
     await canvas.focus();
     await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace');
     await expect(widget.getByTestId('measurement-total')).toHaveText('0 m');
-    await widget.getByTestId('drawing-options-toggle').click();
-    await page.getByRole('combobox',{name:'New drawing measurement units'}).click();
+    await widget.getByTestId('drawing-measurements-settings').click();
+    await page.getByRole('combobox',{name:'Drawing measurement units'}).click();
     await page.getByRole('option',{name:'Miles',exact:true}).click();
-    await page.getByRole('combobox',{name:'New drawing measurement units'}).press('Escape');
-    await expect(page.getByTestId('drawing-options')).toBeHidden();
+    await page.getByRole('combobox',{name:'Drawing measurement units'}).press('Escape');
+    await expect(page.locator('.p-popover')).toBeHidden();
     await expect(widget.getByRole('button', {name: 'Finish drawing', exact: true})).toBeVisible();
     await expect(widget.getByTestId('measurement-total')).toHaveText('0 mi');
     expect(requests).toEqual([]);
@@ -214,13 +231,6 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await editor.locator('.cm-content').fill('unfinished coordinate draft');
     await expect(editor.getByRole('alert')).toContainText('last valid revision');
     await expect(editor.getByTestId('drawing-persistence')).toContainText('Draft kept in this browser');
-    await fileMenu(page, 'New GeoJSON');
-    const geojson = '{"type":"Feature","id":9007199254740993,"geometry":{"type":"Point","coordinates":[0.1,0]},"properties":{"name":"Persistent GeoJSON"}}\r\n';
-    await page.getByLabel('Choose drawing file').setInputFiles({name: 'feature.geojson', mimeType: 'application/geo+json', buffer: Buffer.from(geojson)});
-    await expect(editor).toHaveCount(2);
-    await expect(editor.last().getByTestId('drawing-persistence')).toContainText('Draft kept in this browser');
-    await fileMenu(page, 'Measure distance');
-    await expect(page.getByTestId('measurement-widget')).toBeVisible();
     await page.reload(); await waitForAppReady(page);
     await expect(editor).toHaveCount(0);
     await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
@@ -241,7 +251,10 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     expect(coordinates.features[0].properties.description).toBe('Persistent café');
     if (await editor.getByTestId('drawing-save').getByRole('button').isEnabled()) await saveEditor(page, editor, 'persistent.geojson');
     await editor.getByTestId('surface-close-button').click();
-    await localMapAction(page, 'feature.geojson', 'Open in Editor');
+    await fileMenu(page, 'New GeoJSON');
+    const geojson = '{"type":"Feature","id":9007199254740993,"geometry":{"type":"Point","coordinates":[0.1,0,0]},"properties":{"name":"Persistent GeoJSON"}}\r\n';
+    await page.getByLabel('Choose drawing file').setInputFiles({name:'feature.geojson',mimeType:'application/geo+json',buffer:Buffer.from(geojson)});
+    await expect(editor).toHaveCount(1);
     await expect(editor.locator('.cm-content')).toContainText('9007199254740993');
     const geojsonDownload = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
@@ -292,6 +305,7 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     const box = (await page.locator('canvas').first().boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.7);
     await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
+    await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.7);
     await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.7);
     await expect(widget.getByTestId('measurement-segment')).not.toHaveText('0 m');
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(1);
@@ -369,7 +383,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await expect(editor.getByRole('table')).toHaveCount(0);
     await expect(editor.locator('.cm-content')).toContainText('erdblick:drawing');
     const stored = await storedDocuments(page);
-    expect(stored).toHaveLength(1); expect(stored[0].schemaVersion).toBe(2); expect(stored[0].kind).toBeUndefined();
+    expect(stored).toHaveLength(1); expect(stored[0].schemaVersion).toBe(3); expect(stored[0].kind).toBeUndefined();
     expect(JSON.parse(stored[0].source).type).toBe('FeatureCollection');
     const downloadPromise = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
@@ -405,14 +419,15 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
     await page.mouse.down(); await page.mouse.move(handle.x + handle.width / 2 - 480, handle.y + handle.height / 2 - 100, {steps: 12}); await page.mouse.up();
     await expect.poll(async () => (await toolbar.boundingBox())!.x).toBeLessThan(before.x - 100);
-    const colorPicker = toolbar.getByRole('textbox', {name: 'New object color', exact: true});
-    const initialColor = await colorPicker.evaluate(element => getComputedStyle(element).backgroundColor);
+    const colorPicker = toolbar.getByRole('button', {name: 'New object color', exact: true});
+    await expect(colorPicker).toBeEnabled();
+    const initialColor = await colorPicker.evaluate(element => getComputedStyle(element.querySelector('.color-swatch')!).backgroundColor);
     await colorPicker.press('Space');
     await expect(page.locator('.p-colorpicker-panel')).toBeInViewport({ratio: 1});
     await page.locator('.p-colorpicker-color-selector').click({position: {x: 75, y: 75}});
-    await expect(colorPicker).not.toHaveCSS('background-color', initialColor);
+    await expect(colorPicker.locator('.color-swatch')).not.toHaveCSS('background-color', initialColor);
     const pickedColor = await colorPicker.evaluate(element => {
-        const rgb = getComputedStyle(element).backgroundColor.match(/\d+/g)!;
+        const rgb = getComputedStyle(element.querySelector('.color-swatch')!).backgroundColor.match(/\d+/g)!;
         return '#' + rgb.slice(0, 3).map(value => Number(value).toString(16).padStart(2, '0')).join('');
     });
     await page.keyboard.press('Escape');
@@ -460,11 +475,14 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await expect(toolbar.getByTestId('measurement-angle')).toContainText('90.');
     for (const mode of ['polygon', 'ellipse', 'point']) {
         await toolbar.getByTestId('drawing-tool-' + mode).click();
+        await expect(toolbar.getByTestId('drawing-tool-' + mode)).toHaveAttribute('aria-pressed','true');
+        await expect(toolbar.getByTestId('measurement-points')).toHaveText('0 positions');
         await click(a, 1);
         if (mode !== 'point') await click(c, 2);
         if (mode === 'polygon') await click(b, 3);
     }
     await toolbar.getByTestId('drawing-tool-pen').click();
+    await expect(toolbar.getByTestId('drawing-tool-pen')).toHaveAttribute('aria-pressed','true');
     const cameraBeforePen = await page.evaluate(() => window.ebDebug!.getCamera(0));
     await page.mouse.move(a.x, a.y); await page.mouse.down();
     await page.mouse.move(b.x, b.y, {steps: 20}); await page.mouse.move(c.x, c.y, {steps: 20}); await page.mouse.up();
@@ -535,15 +553,15 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     }))).toBe(true);
     await selectTool(page,'area');
     await expect(toolbar.getByTestId('measurement-area')).toBeVisible();
-    const colorPicker = toolbar.getByRole('textbox', {name: 'New object color', exact: true});
+    const colorPicker = toolbar.getByRole('button', {name: 'New object color', exact: true});
     await colorPicker.click();
     await expect(page.locator('.p-colorpicker-panel')).toBeInViewport({ratio: 1});
     await page.keyboard.press('Escape');
     await expect(page.locator('.p-colorpicker-panel')).toBeHidden();
-    await toolbar.getByTestId('drawing-options-toggle').click();
-    await expect(page.getByRole('combobox',{name:'New drawing measurement units'})).toBeInViewport();
-    await page.getByRole('combobox',{name:'New drawing measurement units'}).press('Escape');
-    await expect(page.getByTestId('drawing-options')).toBeHidden();
+    await toolbar.getByTestId('drawing-measurements-settings').click();
+    await expect(page.getByRole('combobox',{name:'Drawing measurement units'})).toBeInViewport();
+    await page.getByRole('combobox',{name:'Drawing measurement units'}).press('Escape');
+    await expect(page.locator('.p-popover')).toBeHidden();
     await expect(toolbar.getByRole('button', {name: 'Finish drawing', exact: true})).toBeVisible();
     await page.mouse.move(0, 0);
     await page.screenshot({path: testInfo.outputPath('drawing-toolbar-narrow.png')});

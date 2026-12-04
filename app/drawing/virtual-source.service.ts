@@ -91,12 +91,12 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         return source;
     }
 
-    /** Reveal a prepared source only after its collection envelope has committed. */
+    /** Publish a prepared local source into the catalog. */
     publishSource(mapId: string): void {
         const source=this.sources.get(mapId),reply=source?.unpublished;
         if(!source||!reply)return;
         this.maps.registerVirtualSource({...source.summary.metadata,sourceId:mapId,displayName:source.displayName,
-            renderLane:source.preview?'drawing-preview':undefined,transient:source.preview||source.hidden},
+            drawingMissingColorCount:source.summary.missingColorCount,renderLane:source.preview?'drawing-preview':undefined,transient:source.preview||source.hidden},
             {schemaId:source.summary.metadata.schemaId!,bytes:reply.schema!},reply.dictionary!);
         source.unpublished=undefined;this.changed.next(mapId);
     }
@@ -138,7 +138,11 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
             reply = await this.execute({type: 'commit', mapId: operation.mapId, filters: filters.map(filter => filter.request)});
         }
         if (this.sources.get(operation.mapId) !== source) throw new Error("Local document was removed.");
-        if (reply.summary) source.summary = reply.summary;
+        if (reply.summary) {
+            const changed=source.summary.missingColorCount!==reply.summary.missingColorCount;
+            source.summary = reply.summary;
+            if(changed&&!source.preview)this.maps.updateDrawingColorCapability(source.mapId,reply.summary.missingColorCount);
+        }
         if (reply.text !== undefined) source.text = reply.text;
         if (reply.checkpoint !== undefined) source.checkpoint = reply.checkpoint;
         if (reply.dictionary) this.maps.installVirtualDictionary(source.mapId, reply.dictionary);
@@ -159,7 +163,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         source.previewRequest = text;
         this.maps.installVirtualDictionary(mapId, reply.dictionary);
         this.publishFilters(source, filters, reply.filters);
-        // Cursor revisions do not change workspace membership, document history or the map tree.
+        // Cursor revisions do not change document selection, history or the map tree.
         return reply;
     }
 
@@ -186,10 +190,10 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     }
 
     /** Return bounded file-order rows without reparsing source in TypeScript. */
-    async object(mapId: string, id: string) {
+    async object(mapId: string, id: string, measurementBasis: 'ground'|'physical' = 'physical') {
         const source = this.sources.get(mapId);
         if (!source) throw new Error('Drawing no longer exists.');
-        return (await this.execute({type: 'object', mapId, id}, source.preview)).object!;
+        return (await this.execute({type: 'object', mapId, id, measurementBasis}, source.preview)).object!;
     }
     /** Read a bounded feature branch and exact leaf lexemes for Quick and MCP. */
     async branch(mapId: string, request: Extract<DrawingOperation, {type: 'branch'}>['request']) {
@@ -197,8 +201,15 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         if (!source) throw new Error('Drawing no longer exists.');
         return (await this.execute({type: 'branch', mapId, request}, source.preview)).branch!;
     }
-    async compose(sources: string[], separate: boolean, collection?: Extract<DrawingOperation, {type:'compose'}>['collection'], ordinary = false): Promise<string[]> {
-        return (await this.execute({type: 'compose', sources, separate, collection, ordinary})).sources!;
+    /** Read semantic coordinate/curve pages without transferring full feature geometry. */
+    async controls(mapId: string, request: Extract<DrawingOperation, {type:'branch'}>['request']) {
+        const source=this.sources.get(mapId);
+        if(!source)throw new Error('Drawing no longer exists.');
+        return (await this.execute({type:'branch',mapId,request:{...request,controls:true}},source.preview)).controls!;
+    }
+    /** Convert a raw edited draft in native code, preserving exact foreign property values. */
+    async toOrdinary(text: string): Promise<string> {
+        return (await this.execute({type: 'ordinary', text})).text!;
     }
 
     async rows(mapId: string, offset: number, count: number): Promise<DrawingRow[]> {

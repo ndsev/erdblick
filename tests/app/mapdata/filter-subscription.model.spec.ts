@@ -69,7 +69,7 @@ describe("FilterSubscriptionRef", () => {
     it("refreshes viewport-dependent local decorations without changing object coverage", () => {
         const owner={updateFilterSubscription:vi.fn(),releaseFilterSubscription:vi.fn()};
         const partitions=[objectPartition('0')];
-        const drawingViewport={west:0,south:0,width:1,height:1,metersPerPixel:10};
+        const drawingViewport={west:0,south:0,width:1,height:1,metersPerPixel:10,measurementBasis:'ground' as const};
         const ref=new FilterSubscriptionRef(owner,'local',definition(),{partitions,drawingViewport},{onTile:acceptedInstall()});
         ref.setCoverage({partitions,drawingViewport:{...drawingViewport}});
         expect(ref.generation).toBe(1);expect(owner.updateFilterSubscription).not.toHaveBeenCalled();

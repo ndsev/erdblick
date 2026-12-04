@@ -1,0 +1,57 @@
+@if (cards.length) {
+    <svg class="helper-leaders" aria-hidden="true">
+        @for (card of cards; track card.key) {
+            @if (card.leader) {<polyline [attr.points]="card.leader"/>}
+        }
+    </svg>
+}
+@if (cards.length > 1) {
+    <nav #navigation class="helper-navigation" aria-label="Drawing helper navigation" [style.left.px]="navLeft" [style.top.px]="navTop">
+        <button pButton type="button" [text]="true" aria-label="Previous helper" (click)="cycle(-1)"><i class="pi pi-chevron-left" aria-hidden="true"></i></button>
+        <span>{{cards.length}} helpers</span>
+        <button pButton type="button" [text]="true" aria-label="Next helper" (click)="cycle(1)"><i class="pi pi-chevron-right" aria-hidden="true"></i></button>
+    </nav>
+}
+@for (card of cards; track card.key) {
+    <section #surface class="drawing-helper" role="dialog" aria-modal="false" tabindex="-1"
+        [attr.aria-label]="card.helper ? (card.helper.name ? card.helper.name + ' · ' : '') + card.helper.title : 'Add annotation'" [attr.data-helper-key]="card.key"
+        [attr.data-testid]="card.helper ? 'drawing-helper' : 'drawing-annotation-popover'"
+        [class.focused]="focused === card.key" [style.left.px]="card.left" [style.top.px]="card.top"
+        [style.width.px]="card.width" [style.max-height.px]="maxHeight" [style.z-index]="focused === card.key ? 196 : 190"
+        (pointerdown)="activate(card)" (focusin)="activate(card)" (keydown)="key($event,card)">
+        <header>
+            <div class="helper-title"><strong>{{card.helper?.title || 'Add annotation'}}</strong>@if (card.helper?.name) {<small>{{card.helper?.name}}</small>}</div>
+            @if (card.helper) {<button pButton type="button" [text]="true" aria-label="Center object" pTooltip="Center object" (click)="center(card)"><i class="pi pi-map-marker" aria-hidden="true"></i></button>}
+            <button pButton type="button" [text]="true" aria-label="Close helper" pTooltip="Close · Esc" (click)="close(card)"><i class="pi pi-times" aria-hidden="true"></i></button>
+        </header>
+        <div class="helper-content">
+            @if (card.outside) {<p class="helper-hint">Outside view</p>}
+            @if (card.helper; as helper) {
+                <p class="helper-hint">{{tools.space === '2d' ? 'Altitude is stored; the 2D view ignores it.' : 'Altitude above the WGS84 ellipsoid.'}}</p>
+                @if (helper.loading) {<p role="status">Loading controls…</p>}
+                @if (helper.error) {<p class="helper-error" role="status">{{helper.error}}</p>}
+                <drawing-control-rows [mapId]="helper.target.mapId" [objectId]="helper.target.objectId"
+                    [revision]="helper.revision" [rows]="helper.rows"
+                    [disabled]="helper.loading || !!documents.activeDocument?.error || !!documents.activeDocument?.busy || !!documents.activeDocument?.saving"/>
+                @if (helper.kind === 'ordinary') {<p class="helper-hint">Imported edges retain their original geometry. Curves are available on authored paths.</p>}
+                @if (helper.offset || helper.nextOffset !== null) {
+                    <div class="helper-paging">
+                        <button pButton type="button" [text]="true" [disabled]="!helper.offset || helper.loading" aria-label="Previous controls"
+                            (click)="tools.helpers.pageHelper(helper,-1)"><i class="pi pi-chevron-left" aria-hidden="true"></i></button>
+                        <span>Controls {{helper.offset+1}}–{{helper.offset+helper.rows.length}}</span>
+                        <button pButton type="button" [text]="true" [disabled]="helper.nextOffset === null || helper.loading" aria-label="Next controls"
+                            (click)="tools.helpers.pageHelper(helper,1)"><i class="pi pi-chevron-right" aria-hidden="true"></i></button>
+                    </div>
+                }
+            } @else {
+                <drawing-label-field [value]="tools.annotation" (valueChange)="tools.previewAnnotation($event)" (apply)="addAnnotation()"/>
+                @if (annotationError) {<p class="helper-error" role="status">{{annotationError}}</p>}
+                <div class="annotation-actions">
+                    <button pButton type="button" data-testid="drawing-annotation-add" aria-label="Add annotation" [disabled]="!tools.annotation.trim() || !!annotationError" (click)="addAnnotation()">Add</button>
+                    <button pButton type="button" [text]="true" severity="danger" data-testid="drawing-annotation-delete" aria-label="Delete annotation" (click)="close(card)">Delete</button>
+                </div>
+                <p class="helper-hint">Enter to add · Esc to discard</p>
+            }
+        </div>
+    </section>
+}

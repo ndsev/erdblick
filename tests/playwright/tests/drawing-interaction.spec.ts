@@ -58,11 +58,7 @@ test('hands inspection back on pause and applies tool cursors without the 3D nav
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'inspection.txt', mimeType: 'text/plain',
         buffer: Buffer.from('0 0 "Inspection target"\n')});
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
-    await editor.getByTestId('drawing-save').click();
-    const save = page.getByRole('dialog', {name: 'Save document', exact: true});
-    await save.getByLabel('Name', {exact: true}).fill('Inspection target');
-    await save.getByTestId('drawing-save-confirm').click();
-    await expect(save).toBeHidden();
+    await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeDisabled();
     await editor.getByTestId('surface-close-button').click();
     await expect(editor).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.ebDebug.subsetRenderPresentation().activeContributions)).toBeGreaterThan(0);
@@ -127,8 +123,8 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     await page.mouse.click(start.x + 100, start.y + 40);
     await expect(page.getByTestId('measurement-points')).toHaveText('2 positions');
     await expect.poll(async () => (await drawingState(page, draft.mapId)).total).toBe(1);
-    await page.getByRole('button', {name: 'Save workspace', exact: true}).click();
-    const dialog = page.getByRole('dialog', {name: 'Save workspace', exact: true});
+    await page.getByRole('button', {name: 'Save document', exact: true}).click();
+    const dialog = page.getByRole('dialog', {name: 'Save document', exact: true});
     await dialog.getByLabel('Name', {exact: true}).fill('Saved measurement');
     await dialog.getByTestId('drawing-save-confirm').click();
     await expect(dialog).toBeHidden();

@@ -2,6 +2,7 @@ import {Injectable} from '@angular/core';
 import {z} from 'zod';
 import {Boolish} from '../appstate/appstate.model';
 import {AppStateService} from '../appstate/appstate.service';
+import {DEFAULT_DRAWING_MEASUREMENTS, drawingMeasurementPreferencesSchema} from './drawing-measurements.util';
 
 /** Display units and browser-local placement of the drawing toolbar. */
 @Injectable({providedIn: 'root'})
@@ -10,8 +11,13 @@ export class DrawingState {
     readonly toolbarPosition;
     readonly traySize;
     readonly trayCollapsed;
+    readonly measurementPreferences;
     /** Register before application hydration, including the headless catalog build. */
     constructor(state: AppStateService) {
+        this.measurementPreferences = state.registerState({name:'drawingMeasurementPreferences',
+            defaultValue:structuredClone(DEFAULT_DRAWING_MEASUREMENTS),schema:drawingMeasurementPreferencesSchema,
+            // The shared API schema validates JSON booleans, so retain them in this local record.
+            toStorage:value=>value,snapshotPersist:false,configDefault:false});
         this.unit = state.registerState<'meters' | 'miles'>({name: 'measurementUnit', defaultValue: 'meters',
             schema: z.enum(['meters', 'miles']), configDefault: true, snapshotPersist: true});
         this.trayCollapsed = state.registerState<boolean>({name:'drawingTrayCollapsed',defaultValue:false,schema:Boolish,snapshotPersist:false,configDefault:false});

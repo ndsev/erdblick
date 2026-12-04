@@ -470,7 +470,7 @@ export class ViewLayerController {
         const viewState = this.viewState.viewStateFor(this.viewIndex);
         const parts = [String(viewState?.coverageVersion ?? -1)];
         if ([...this.mapInfo.mapgetLayers()].some(layer => layer.origin === 'virtual'))
-            parts.push(JSON.stringify(viewState?.viewport), String(viewState?.metersPerPixel));
+            parts.push(JSON.stringify(viewState?.viewport), String(viewState?.metersPerPixel),String(this.viewState.state.mode2dState.getValue(this.viewIndex)));
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {
@@ -2260,7 +2260,7 @@ export class ViewLayerController {
         }
         const state=this.viewState.viewStateFor(this.viewIndex),view=state?.viewport;
         layer.setPartitionCoverage(partitions, priorityPartitions,undefined,
-            layer.mapgetLayer.origin === 'virtual' && view ? {west:view.west,south:view.south,width:view.width,height:view.height,metersPerPixel:state?.metersPerPixel ?? 1} : undefined);
+            layer.mapgetLayer.origin === 'virtual' && view ? {west:view.west,south:view.south,width:view.width,height:view.height,metersPerPixel:state?.metersPerPixel ?? 1,measurementBasis:this.viewState.state.mode2dState.getValue(this.viewIndex)?'ground':'physical'} : undefined);
         this.regularCoverageByLayer.set(layer, {
             partitions,
             priorityPartitions

@@ -1,3 +1,4 @@
+import {AppResizeController} from './app-resize.controller';
 import { NgTemplateOutlet } from '@angular/common';
 import {
     Component,
@@ -25,18 +26,6 @@ import {
 import { AppDialogLayout } from "./layout.model";
 import { LayoutService } from "./layout.service";
 import { AppStateService } from "../appstate/appstate.service";
-
-interface AppDialogResizeSession {
-    pointerId: number;
-    corner: AppDialogResizeCorner;
-    startPointerX: number;
-    startPointerY: number;
-    startBounds: AppDialogBounds;
-    limits: AppDialogResizeLimits;
-    handle: HTMLElement;
-    bodyCursor: string;
-    bodyUserSelect: string;
-}
 
 @Component({
     selector: 'app-dialog',
@@ -148,7 +137,8 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
     private detachDockCuePointerUp?: () => void;
     private resizeHandles: HTMLElement[] = [];
     private detachResizeHandleListeners: Array<() => void> = [];
-    private resizeSession?: AppDialogResizeSession;
+    private readonly resizeController = new AppResizeController();
+    private get resizeSession(): boolean { return this.resizeController.active; }
     private unregisterResizeTarget?: () => void;
     private resizedLayout?: AppDialogLayout;
 
@@ -328,87 +318,22 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
 
     /** Starts one pointer-captured corner-resize gesture from the current rendered bounds. */
     private beginResize(event: PointerEvent, corner: AppDialogResizeCorner, handle: HTMLElement): void {
-        if (event.button !== 0 || this.resizeSession) {
-            return;
-        }
-        const container = this.container();
-        if (!container) {
-            return;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
-        const rect = container.getBoundingClientRect();
-        const computedStyle = window.getComputedStyle(container);
-        const body = document.body;
-        this.resizeSession = {
-            pointerId: event.pointerId,
-            corner,
-            startPointerX: event.clientX,
-            startPointerY: event.clientY,
-            startBounds: {
-                left: rect.left,
-                top: rect.top,
-                width: rect.width,
-                height: rect.height
-            },
-            limits: this.resizeLimits(computedStyle),
-            handle,
-            bodyCursor: body.style.cursor,
-            bodyUserSelect: body.style.userSelect
-        };
-
-        this.applyPosition(container, { left: rect.left, top: rect.top });
-        container.style.width = `${rect.width}px`;
-        container.style.height = `${rect.height}px`;
-        body.style.cursor = window.getComputedStyle(handle).cursor;
-        body.style.userSelect = "none";
-        handle.setPointerCapture(event.pointerId);
+        const container=this.container();if(!container)return;
+        const rect=container.getBoundingClientRect();
+        if(!this.resizeController.begin(event,handle,corner,rect))return;
+        this.applyPosition(container,{left:rect.left,top:rect.top});
+        container.style.width=`${rect.width}px`;container.style.height=`${rect.height}px`;
         this.onResizeInit.emit(event);
     }
-
-    /** Applies the latest pointer delta to the active resize session. */
     private continueResize(event: PointerEvent): void {
-        const session = this.resizeSession;
-        if (!session || session.pointerId !== event.pointerId) {
-            return;
-        }
-        const container = this.container();
-        if (!container) {
-            return;
-        }
-
-        event.preventDefault();
-        const bounds = resizeAppDialogBounds(
-            session.startBounds,
-            event.clientX - session.startPointerX,
-            event.clientY - session.startPointerY,
-            session.corner,
-            {
-                ...session.limits,
-                viewportWidth: window.innerWidth,
-                viewportHeight: window.innerHeight
-            }
-        );
-        container.style.left = `${bounds.left}px`;
-        container.style.top = `${bounds.top}px`;
-        container.style.width = `${bounds.width}px`;
-        container.style.height = `${bounds.height}px`;
+        const container=this.container();if(!container)return;
+        const bounds=this.resizeController.move(event,this.resizeLimits(getComputedStyle(container)));
+        if(!bounds)return;
+        container.style.left=`${bounds.left}px`;container.style.top=`${bounds.top}px`;
+        container.style.width=`${bounds.width}px`;container.style.height=`${bounds.height}px`;
     }
-
-    /** Completes or cancels the active resize gesture and preserves the final valid rectangle. */
     private finishResize(event: PointerEvent): void {
-        const session = this.resizeSession;
-        if (!session || session.pointerId !== event.pointerId) {
-            return;
-        }
-        this.resizeSession = undefined;
-        if (session.handle.hasPointerCapture(session.pointerId)) {
-            session.handle.releasePointerCapture(session.pointerId);
-        }
-        document.body.style.cursor = session.bodyCursor;
-        document.body.style.userSelect = session.bodyUserSelect;
-        this.handleOnResizeEnd(event);
+        if(this.resizeController.finish(event))this.handleOnResizeEnd(event);
     }
 
     /** Reads finite CSS resize constraints and clamps them to the current viewport. */
@@ -437,12 +362,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
 
     /** Removes custom handles and restores body interaction styles if a resize was interrupted. */
     private removeResizeHandles(): void {
-        const session = this.resizeSession;
-        if (session) {
-            this.resizeSession = undefined;
-            document.body.style.cursor = session.bodyCursor;
-            document.body.style.userSelect = session.bodyUserSelect;
-        }
+        this.resizeController.finish();
         this.detachResizeHandleListeners.forEach(detach => detach());
         this.detachResizeHandleListeners = [];
         for (const handle of this.resizeHandles) {

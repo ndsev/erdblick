@@ -2,10 +2,35 @@ import '@angular/compiler';
 import {describe, expect, it} from 'vitest';
 import {WebMercatorViewport} from '@deck.gl/core';
 import {coreLib} from '../../../app/integrations/wasm.adapter';
-import {drawingPlanePosition, drawingSnapCandidate} from '../../../app/mapview/deck/deck-drawing.util';
+import {drawingPlanePosition, drawingSnapCandidate, drawingHeightHandle, drawingHeightPosition, drawingMeshPosition} from '../../../app/mapview/deck/deck-drawing.util';
 import {EditorService} from '../../../app/editor/editor.service';
 
 describe('Drawing physical projection and shared history', () => {
+    it('changes height at fixed longitude/latitude and preserves the initial pointer grab offset',()=>{
+        const origin:[number,number,number]=[11,48,125];
+        const view=new WebMercatorViewport({width:1200,height:800,longitude:11,latitude:48,zoom:16,pitch:60,bearing:25});
+        const a=view.project(origin),b=view.project([11,48,157]);
+        const start:[number,number]=[a[0]+7,a[1]-32];
+        const actual=drawingHeightPosition(view,[start[0]+b[0]-a[0],start[1]+b[1]-a[1]],start,origin)!;
+        expect(actual.slice(0,2)).toEqual(origin.slice(0,2));expect(actual[2]).toBeCloseTo(157,2);
+        expect(drawingHeightHandle(view,origin)?.[2]).toBeGreaterThan(125);
+        const top=new WebMercatorViewport({width:800,height:600,longitude:11,latitude:48,zoom:16,pitch:0});
+        expect(drawingHeightHandle(top,origin)).toBeUndefined();
+        expect(drawingHeightPosition(top,[401,300],[400,300],origin)).toBeUndefined();
+    });
+    it('picks the physical point inside a sloped mesh rather than the average feature height',()=>{
+        const a:[number,number,number]=[11,48,100],b:[number,number,number]=[11.001,48,130],c:[number,number,number]=[11,48.001,110];
+        const plane=JSON.parse(coreLib.drawingPlane(JSON.stringify({action:'through',points:[a,b,c]})));
+        const local=(position:number[])=>JSON.parse(coreLib.drawingPlane(JSON.stringify({action:'local',plane,position})));
+        const lb=local(b),lc=local(c);
+        const expected=JSON.parse(coreLib.drawingPlane(JSON.stringify({action:'global',plane,position:[lb[0]*.15+lc[0]*.2,lb[1]*.15+lc[1]*.2]})));
+        const view=new WebMercatorViewport({width:1200,height:800,longitude:11,latitude:48,zoom:17,pitch:60,bearing:20});
+        const screen=view.project(expected),parts=[{points:[a,b,c],mesh:true,line:false,closed:false}];
+        const actual=drawingMeshPosition(view,[screen[0],screen[1]],parts)!;
+        expect(actual[0]).toBeCloseTo(expected[0],6);expect(actual[1]).toBeCloseTo(expected[1],6);expect(actual[2]).toBeCloseTo(expected[2],1);
+        expect(Math.abs(actual[2]!-(100+130+110)/3)).toBeGreaterThan(5);
+        expect(drawingMeshPosition(view,[-100,-100],parts)).toBeUndefined();
+    });
     it('inverts the actual pitched Mercator camera on horizontal, tilted and vertical planes', () => {
         const origin = [11,48,100];
         const horizontal = JSON.parse(coreLib.drawingPlane(JSON.stringify({action:'horizontal',origin})));
@@ -31,6 +56,13 @@ describe('Drawing physical projection and shared history', () => {
         expect(snapped?.key).toContain(':s0'); expect(snapped?.position[2]).toBeCloseTo(60,2);
         expect(drawingSnapCandidate(view,[middle[0],middle[1]+30],parts,'a',options)).toBeUndefined();
         expect(drawingSnapCandidate(view,[middle[0],middle[1]],parts,'a',{...options,snapSegments:false})).toBeUndefined();
+    });
+    it('does not turn a missing segment height into an acquired zero height',()=>{
+        const view=new WebMercatorViewport({width:800,height:600,longitude:0,latitude:0,zoom:15});
+        const parts=[{line:true,closed:false,points:[[0,0],[.01,0]] as [number,number][]}];
+        const p=view.project([.005,0]),options={snapPoints:true,snapSegments:true,tolerance:10};
+        expect(drawingSnapCandidate(view,[p[0],p[1]],parts,'missing',options)?.position).toHaveLength(2);
+        expect(drawingSnapCandidate(view,[p[0],p[1]],parts,'missing',{...options,requireHeight:true})).toBeUndefined();
     });
     it('retains one undo history before and after a raw editor attaches and preserves CRLF', () => {
         const editors = new EditorService(); editors.createSession({id:'a',source:'one\r\ntwo\r\n',language:'json',preserveLineEndings:true});

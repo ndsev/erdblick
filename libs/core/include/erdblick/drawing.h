@@ -21,7 +21,7 @@ public:
     ~DrawingShapeSession();
     /** Evaluate changed segments and return bounded preview geometry without JSON serialization. */
     nlohmann::json evaluate(nlohmann::json author, nlohmann::json const& ordinary,
-                            double toleranceMeters, bool tailOnly, bool visible = true);
+                            double toleranceMeters, bool tailOnly, bool visible = true, std::string const& measurementBasis = "physical");
     /** Release samples when the current input has too few controls to form a path. */
     void clear();
 private:
@@ -63,7 +63,7 @@ public:
     /** Release a prepared candidate without changing accepted geometry or identities. */
     void cancelStage();
     /** Read one exact logical feature and its derived metrics without copying the document. */
-    std::string object(std::string const& id) const;
+    std::string object(std::string const& id, std::string const& measurementBasis = "physical") const;
     /** Page one semantic JSON branch, retaining exact leaf lexemes and bounded response size. */
     std::string branch(std::string const& request) const;
     /** Export the exact immutable schema used by the model. */
@@ -84,13 +84,20 @@ private:
         bool generatedJoin = false;
         nlohmann::json value;
         nlohmann::json geometry;
+        nlohmann::json presentation;
         nlohmann::json feature;
         nlohmann::json properties;
         nlohmann::json decorations;
         nlohmann::json metrics;
         nlohmann::json markerPaths;
+        nlohmann::json surface;
+        mutable nlohmann::json ground;
+        std::vector<mapget::Point> surfaceMesh;
+        std::vector<std::vector<mapget::Point>> surfaceEdges;
         std::string identity;
     };
+    /** Cache only alternate metric presentation, once per accepted object revision. */
+    nlohmann::json const& groundPresentation(Row const& row) const;
     /** Unpublished native transaction; accepted filters/reads keep using the previous model. */
     struct Prepared {
         uint32_t revision;
@@ -126,12 +133,25 @@ private:
 nlohmann::json drawingPolygonGeometry(nlohmann::json ring);
 /** Rebuild visible interval markers from cached evaluated samples, without parsing or resampling source. */
 nlohmann::json drawingMarkerDecorations(nlohmann::json const& paths, nlohmann::json const& author, nlohmann::json const& viewport = nullptr);
-nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary = nullptr);
+nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary = nullptr, std::string const& measurementBasis = "physical");
 /** Smooth freehand jitter and simplify controls within a captured physical error budget. */
 nlohmann::json filterDrawingStroke(nlohmann::json author, double toleranceMeters);
+/** Normalize XY controls and a repeated polygon closure in place; report whether source changed. */
+bool normalizeDrawingControls(nlohmann::json& author);
+/** Number of logical edges in an authored polyline/polygon with unique control vertices. */
+size_t drawingPathSegmentCount(nlohmann::json const& author);
+/** Native midpoint and endpoints of one logical edge, including polygon closure. */
+nlohmann::json drawingPathSegment(nlohmann::json const& author, size_t index);
+/** Recognize only supported native authoring versions and kinds, preserving unknown foreign data. */
+bool hasDrawingAuthoring(nlohmann::json const& feature);
+/** Bounded semantic coordinate/curve rows shared by Quick, helpers and action clients. */
+nlohmann::json drawingControlPage(nlohmann::json const& feature, nlohmann::json const& request);
+/** Bounded primary-object selection handles using the same semantic paths as control pages. */
+nlohmann::json drawingControlHandles(nlohmann::json const& feature);
 /** Edit control vertices/curves using the same physical/geodesic interpolation as evaluation. */
 nlohmann::json editDrawingControls(nlohmann::json author, nlohmann::json const& operation);
-std::string drawingCompose(std::string const& text, bool separate);
+/** Convert one edited document to ordinary GeoJSON while preserving exact property values. */
+std::string drawingToOrdinary(std::string const& text);
 std::string drawingEvaluate(std::string const& text);
 std::string drawingPlane(std::string const& text);
 

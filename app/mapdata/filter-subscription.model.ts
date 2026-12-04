@@ -56,7 +56,7 @@ export interface FilterSubscriptionDefinition {
 /** Mutable output demand for one filter definition. Order is significant. */
 export interface FilterSubscriptionCoverage {
     /** Client-only derived drawing demand; never changes accepted GeoJSON or remote filters. */
-    drawingViewport?: {west:number;south:number;width:number;height:number;metersPerPixel:number};
+    drawingViewport?: {west:number;south:number;width:number;height:number;metersPerPixel:number;measurementBasis:'ground'|'physical'};
     partitions: PartitionId[];
     priorityPartitions?: PartitionId[];
     roots?: Array<{

@@ -1,4 +1,4 @@
-import type {DrawingPosition, DrawingPlane, DrawingHandle} from '../drawing/drawing.model';
+import type {DrawingPosition, DrawingHandle} from '../drawing/drawing.model';
 import { type PointCloudPolicy, pointCloudPolicySchema } from "./point-cloud-policy.model";
 import { Injectable } from "@angular/core";
 import {
@@ -127,15 +127,18 @@ export class MapViewService implements AppActionContributor {
         project(position: DrawingPosition): [number, number] | undefined;
         metersPerPixel(position: DrawingPosition): number | undefined;
         focus(): void;
+        improveView?():()=>void;
     }>();
     drawingInput?: {
-        configuration(viewId: string): {active: boolean; placing?: boolean; cursor?: string; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; projectSnapToPlane?: boolean; editedPosition?: DrawingPosition; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; plane?: DrawingPlane; handles: DrawingHandle[]} | undefined;
+        configuration(viewId: string): {active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; editedPosition?: DrawingPosition; excludeEditedObject?: boolean; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; handles: DrawingHandle[];
+            placement?:'height'|'map';heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
+        placementHint?(message:string):void;
         diagnostic?(message: string): void;
         snapTarget?(target: string): void;
-        select?(viewId:string, targets: {mapTileKey:string;featureId:string}[], position?:DrawingPosition): Promise<boolean>;
+        select?(viewId:string, targets: {mapTileKey:string;featureId:string}[], position?:DrawingPosition,shift?:boolean): Promise<boolean>;
         click(viewId: string, point: DrawingPosition, shift?: boolean): boolean;
         move(viewId: string, point?: DrawingPosition, shift?: boolean): void;
-        down(viewId: string, point: DrawingPosition, shift?: boolean, handle?: string): boolean;
+        down(viewId: string, point: DrawingPosition, shift?: boolean, handle?: DrawingHandle): boolean;
         up(viewId: string, point?: DrawingPosition): void;
         cancel(): void;
         leave(viewId: string): void;
@@ -144,7 +147,7 @@ export class MapViewService implements AppActionContributor {
     /** Announces an accepted asynchronous navigation before its data/camera is ready. */
     readonly navigationStarted = new Subject<void>();
     readonly moveToWgs84PositionTopic = new Subject<{ targetView: number, x: number, y: number, z?: number }>();
-    readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle }>();
+    readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle; heightBounds?: [number,number] }>();
     readonly moveToLocationAreaTopic = new Subject<{ targetView: number; area: LocationArea }>();
     readonly clearLocationHighlightTopic = new Subject<number>();
     readonly locationBoundaryUnavailableTopic = new Subject<void>();

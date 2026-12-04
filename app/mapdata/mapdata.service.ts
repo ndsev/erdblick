@@ -274,6 +274,13 @@ export class MapDataService implements AppActionContributor {
         this.reconcileReadySources();
     }
 
+    /** Update local style capability only on an accepted document revision, never per frame. */
+    updateDrawingColorCapability(mapId:string,count:number):void {
+        const source=this.virtualSources.get(mapId);if(!source || source.drawingMissingColorCount===count)return;
+        const next={...source,drawingMissingColorCount:count};this.virtualSources.set(mapId,next);
+        this.publishSourceCatalogTree(this.sourceCatalogEntries.map(entry=>entry.mapId===mapId?next:entry));
+    }
+
     /** Append dictionary fields before any local subset/snapshot is admitted. */
     installVirtualDictionary(mapId: string, dictionary: Uint8Array): void {
         if (!this.virtualSources.has(mapId)) return;
@@ -655,7 +662,7 @@ export class MapDataService implements AppActionContributor {
     private sourceMetadata(source: MapInfoItem): MapInfoItem {
         const metadata = { ...source };
         for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage",
-            "origin", "displayName", "transient", "renderLane"]) {
+            "origin", "displayName", "transient", "renderLane", "drawingMissingColorCount"]) {
             delete metadata[field];
         }
         metadata.layers = Object.fromEntries(Object.entries(metadata.layers).map(([id, layer]) => {
