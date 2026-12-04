@@ -924,6 +924,26 @@ FeatureStyleRule::expressionUses() const
     return result;
 }
 
+static std::optional<glm::fvec4> expressionColor(simfil::Value const& value, float alpha)
+{
+    if (value.isa(simfil::ValueType::Int)) {
+            auto colorInt = value.as<simfil::ValueType::Int>();
+            auto a = static_cast<float>(colorInt & 0xff) / 255.;
+            colorInt >>= 8;
+            auto b = static_cast<float>(colorInt & 0xff) / 255.;
+            colorInt >>= 8;
+            auto g = static_cast<float>(colorInt & 0xff) / 255.;
+            colorInt >>= 8;
+            auto r = static_cast<float>(colorInt & 0xff) / 255.;
+            return glm::fvec4{r, g, b, a};
+        }
+    else if (value.isa(simfil::ValueType::String)) {
+            auto colorStr = value.as<simfil::ValueType::String>();
+            return Color(colorStr.c_str()).toFVec4(alpha);
+        }
+    return std::nullopt;
+}
+
 std::optional<glm::fvec4> FeatureStyleRule::color(BoundEvalFun const& evalFun) const
 {
     if (colorScale_) {
@@ -1060,21 +1080,7 @@ std::optional<glm::fvec4> FeatureStyleRule::color(BoundEvalFun const& evalFun) c
     }
     if (!colorExpression_.empty()) {
         auto colorVal = evalFun.evaluate(colorExpression_);
-        if (colorVal.isa(simfil::ValueType::Int)) {
-            auto colorInt = colorVal.as<simfil::ValueType::Int>();
-            auto a = static_cast<float>(colorInt & 0xff) / 255.;
-            colorInt >>= 8;
-            auto b = static_cast<float>(colorInt & 0xff) / 255.;
-            colorInt >>= 8;
-            auto g = static_cast<float>(colorInt & 0xff) / 255.;
-            colorInt >>= 8;
-            auto r = static_cast<float>(colorInt & 0xff) / 255.;
-            return glm::fvec4{r, g, b, a};
-        }
-        else if (colorVal.isa(simfil::ValueType::String)) {
-            auto colorStr = colorVal.as<simfil::ValueType::String>();
-            return Color(colorStr.c_str()).toFVec4(color_.a);
-        }
+        if (auto color = expressionColor(colorVal, color_.a)) return color;
         else
         {
             if (evalFun.hasIssueReporter()) {

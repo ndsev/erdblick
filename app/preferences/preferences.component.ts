@@ -89,6 +89,14 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                 </p-tablist>
                 <p-tabpanels>
                     <p-tabpanel value="general">
+                        @for (viewId of viewSettings.viewIds; track viewId; let index = $index) {
+                            <div class="slider-container">
+                                <label [for]="'map-scale-' + viewId">Map scale{{viewSettings.viewIds.length > 1 ? ' · View ' + (index + 1) : ''}}</label>
+                                <p-toggleswitch [inputId]="'map-scale-' + viewId" [attr.data-testid]="'map-scale-preference-' + index"
+                                    [ngModel]="viewSettings.viewScaleState.getValue(viewId)"
+                                    (ngModelChange)="viewSettings.viewScaleState.next(viewId, $event)"/>
+                            </div>
+                        }
                         <div class="slider-container">
                             <label [for]="mapZoomStepInput">Zoom Speed
                                 <i class="pi pi-info-circle"

@@ -1,5 +1,7 @@
 import '@angular/compiler';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
+import {Subject} from 'rxjs';
+import {AppStateService} from '../../../app/appstate/appstate.service';
 import {stateOwners, testPersistence} from '../../support/state-owners';
 import {coreLib} from '../../../app/integrations/wasm.adapter';
 
@@ -18,6 +20,33 @@ describe('Drawing state isolation', () => {
         expect(JSON.stringify(url.serialize({}))).not.toContain('drawingToolbarPosition');
         expect(drawing.toolbarPosition.configDefault).toBe(false);
         persistence.ngOnDestroy();
+    });
+    it('round-trips measurement defaults locally without importing them through shared state', () => {
+        const persistence=testPersistence(),{drawing,url}=stateOwners(persistence);
+        const preferred={...drawing.measurementPreferences.value,enabled:true,line:{distances:true,angles:true,ticks:true,intervalMeters:125,marker:'tick' as const}};
+        drawing.measurementPreferences.next(preferred);
+        const stored=drawing.measurementPreferences.serialize(false)!;
+        const restored=testPersistence(),other=stateOwners(restored);
+        other.drawing.measurementPreferences.deserialize(stored['drawingMeasurementPreferences']!);
+        expect(other.drawing.measurementPreferences.value).toEqual(preferred);
+        expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingMeasurementPreferences');
+        expect(JSON.stringify(url.serialize({}))).not.toContain('drawingMeasurementPreferences');
+        expect(drawing.measurementPreferences.configDefault).toBe(false);
+        persistence.ngOnDestroy();restored.ngOnDestroy();
+    });
+    it('reports a failed preference write and retains the live choice and previous browser copy',async()=>{
+        const key='drawingMeasurementPreferences';localStorage.removeItem(key);
+        const messages={showError:vi.fn()},router={events:new Subject(),routerState:{snapshot:{root:{queryParams:{}}}},navigate:vi.fn().mockResolvedValue(true)};
+        const persistence=new AppStateService(router as never,messages as never),{drawing}=stateOwners(persistence);
+        persistence.initializePersistence();drawing.measurementPreferences.next({...drawing.measurementPreferences.value,enabled:true});
+        await vi.waitFor(()=>expect(JSON.parse(localStorage.getItem(key)!).enabled).toBe(true));
+        const stored=localStorage.getItem(key),write=Storage.prototype.setItem;
+        const spy=vi.spyOn(Storage.prototype,'setItem').mockImplementation(function(this:Storage,key,value){if(key==='drawingMeasurementPreferences')throw new Error('test quota');write.call(this,key,value);});
+        try {
+            drawing.measurementPreferences.next({...drawing.measurementPreferences.value,enabled:false});
+            await vi.waitFor(()=>expect(messages.showError).toHaveBeenCalledWith(expect.stringContaining('Could not remember browser preferences'),{scope:'state-storage:drawingMeasurementPreferences'}));
+            expect(drawing.measurementPreferences.value.enabled).toBe(false);expect(localStorage.getItem(key)).toBe(stored);
+        } finally {spy.mockRestore();persistence.ngOnDestroy();localStorage.removeItem(key);}
     });
     it('keeps virtual visibility and options separate from snapshots and layer dictionaries', () => {
         const persistence = testPersistence(), {layerState: state, viewSettings} = stateOwners(persistence);

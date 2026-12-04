@@ -3,7 +3,11 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {coreLib, uint8ArrayToWasmOrThrow} from '../../../app/integrations/wasm.adapter';
 import {Subject} from 'rxjs';
 import {DrawingToolsService} from '../../../app/drawing/drawing-tools.service';
-import type {MapViewService} from '../../../app/mapview/mapview.service';
+import {DrawingHelpersController} from '../../../app/drawing/drawing-helpers.controller';
+import type {DrawingTarget} from '../../../app/drawing/drawing.model';
+import {DrawingWorkspaceComponent} from '../../../app/drawing/drawing-workspace.component';
+import {DrawingTrayComponent} from '../../../app/drawing/drawing-tray.component';
+import {type MapViewService, ViewRecalculationReason} from '../../../app/mapview/mapview.service';
 import {DrawingRuntime} from '../../../app/drawing/drawing-runtime.adapter';
 import {DrawingWorkerClient, DrawingWorkerStoppedError} from '../../../app/drawing/drawing-worker.client';
 import {VirtualSourceService} from '../../../app/drawing/virtual-source.service';
@@ -20,13 +24,18 @@ const disposers: Array<() => void> = [];
 afterEach(() => {
     for (const dispose of disposers.splice(0).reverse()) dispose();
     vi.restoreAllMocks();
-    for (const key of Object.keys(localStorage)) if (key.startsWith('drawingDocumentData:')) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if ((key.startsWith('drawingDocumentData:') || key.startsWith('drawingCollectionData:'))) localStorage.removeItem(key);
 });
 
 /** Exercise real WASM documents and parser, substituting only the asynchronous Worker transport. */
 function fixture() {
-    let runtime = new DrawingRuntime();
-    const request = vi.spyOn(DrawingWorkerClient.prototype, 'request').mockImplementation(async operation => runtime.execute(operation));
+    const runtimes = [new DrawingRuntime(), new DrawingRuntime()];
+    const owners = new Map<string, number>();
+    const run = (operation: DrawingOperation) => {
+        if (operation.type === 'create') owners.set(operation.mapId, operation.transient ? 1 : 0);
+        return runtimes['mapId' in operation ? owners.get(operation.mapId) ?? 0 : 0].execute(operation);
+    };
+    const request = vi.spyOn(DrawingWorkerClient.prototype, 'request').mockImplementation(async operation => run(operation));
     const parser = new coreLib.TileLayerParser();
     const maps = {
         tileLayerParser: parser,
@@ -38,12 +47,12 @@ function fixture() {
         installVirtualDictionary: vi.fn((_mapId, dictionary) => uint8ArrayToWasmOrThrow(bytes => parser.addFieldDict(bytes), dictionary)),
         removeVirtualSource: vi.fn(mapId => uint8ArrayToWasmOrThrow(bytes => parser.applyDataSourceChanges(bytes),
             new TextEncoder().encode(JSON.stringify({removedMapIds: [mapId], addedSources: []})))),
-        renameVirtualSource: vi.fn()
+        updateDrawingColorCapability: vi.fn(), renameVirtualSource: vi.fn(), revealVirtualSource: vi.fn()
     };
     const service = new VirtualSourceService(maps as never);
-    disposers.push(() => { service.ngOnDestroy(); runtime.destroy(); parser.delete(); });
-    return {service, maps, parser, request, run: (operation: DrawingOperation) => runtime.execute(operation),
-        crash: () => { runtime.destroy(); runtime = new DrawingRuntime(); }};
+    disposers.push(() => { service.ngOnDestroy(); for (const runtime of runtimes) runtime.destroy(); parser.delete(); });
+    return {service, maps, parser, request, run,
+        crash: (preview = false) => { const index = preview ? 1 : 0; runtimes[index].destroy(); runtimes[index] = new DrawingRuntime(); }};
 }
 
 const definition = {mapId: 'drawing-test', layerId: 'Drawing', channels: [{channelId: 'points', scope: 'feature' as const,
@@ -137,11 +146,407 @@ describe('Drawing editor transactions', () => {
 function documentFixture() {
     const {service, maps} = fixture();
     const persistence = testPersistence(), owners = stateOwners(persistence), editors = new EditorService();
-    const workspace = {open: vi.fn(), entries: [] as Array<{descriptor: {target: string}}>, requestClose: vi.fn()};
+    owners.viewSettings.mode2dState.next(0, true);
+    const workspace = {open: vi.fn(), entries: [] as Array<{descriptor: {target: string; kind?:string}}>, requestClose: vi.fn()};
     const docs = new DrawingDocumentsService(service, editors, workspace as never, {} as never, owners.viewSettings);
     disposers.push(() => { docs.ngOnDestroy(); persistence.ngOnDestroy(); });
-    return {docs, editors, service, workspace, owners};
+    return {docs, editors, service, workspace, owners, persistence, maps};
 }
+
+/** Real document/geometry owners with a minimal view boundary for input lifetime tests. */
+function toolFixture() {
+    const f = documentFixture();
+    const views = {drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),moveToRectangleTopic:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+    const tools = new DrawingToolsService(f.owners.drawing,f.service,f.docs,views,f.owners.viewSettings);
+    disposers.push(()=>tools.ngOnDestroy());
+    return {...f, tools, views, input:views.drawingInput!, view:f.owners.viewSettings.viewIdAt(0)};
+}
+
+describe('Drawing input ownership and implicit sources', () => {
+    it.each(['polyline','polygon'] as const)('undoes each rapid %s vertex across the minimum geometry threshold and continues after redo',async mode=>{
+        const f=toolFixture();await f.tools.select(mode);
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);f.input.click(f.view,[.001,.001]);
+        await vi.waitFor(()=>expect(f.tools.pendingUpdates).toBe(false));
+        const doc=f.docs.activeDocument!,identity=JSON.parse(doc.draft).features[0]['erdblick:object'];
+        for(let count=2;count>=0;--count){await f.docs.history('undo');expect(f.tools.points).toHaveLength(count);expect(f.tools.active).toBe(true);expect((await f.service.rows(doc.mapId,0,10)).length).toBe(count>=(mode==='polygon'?3:2)?1:0);}
+        for(let count=1;count<=3;++count){await f.docs.history('redo');expect(f.tools.points).toHaveLength(count);}
+        expect(JSON.parse(doc.draft).features[0]['erdblick:object']).toBe(identity);
+        f.input.click(f.view,[0,.001]);await f.tools.pause();
+        expect(JSON.parse(doc.draft).features[0]['erdblick:object']).toBe(identity);
+        expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].points).toHaveLength(4);
+        await f.tools.editTarget(doc.mapId,(await f.service.rows(doc.mapId,0,1))[0].id);
+        await f.docs.history('undo');expect(f.tools.mode).toBe('select');expect(f.tools.editing).toBeDefined();expect(f.tools.active).toBe(true);
+        expect(f.tools.editing!.object.feature['erdblick:drawing']!.points).toHaveLength(3);
+    });
+    it('returns to the recovered pending vertex after undoing the first accepted segment',async()=>{
+        const f=toolFixture();await f.tools.select('distance');f.input.click(f.view,[1,2]);await f.tools.pause();f.docs.flushPersistence();
+        const second=toolFixture();await second.docs.restore();second.tools.start();await vi.waitFor(()=>expect(second.tools.points).toHaveLength(1));
+        second.input.click(second.view,[1.001,2]);await vi.waitFor(()=>expect(second.tools.pendingUpdates).toBe(false));
+        await second.docs.history('undo');expect(second.tools.points).toEqual([[1,2,0]]);expect((await second.service.rows(second.docs.activeId,0,1))).toHaveLength(0);
+        await second.docs.history('redo');expect(second.tools.points).toHaveLength(2);
+    });
+    it('removes a refused MCP New draft and retains the incomplete current document',async()=>{
+        const f=toolFixture();await f.tools.select('distance');f.input.click(f.view,[1,2]);await f.tools.pause();
+        const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
+        const registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.docs]);const target=f.docs.captureTarget()!;
+        await expect(registry.execute('viewer_drawing_workspace',{action:'new',target})).rejects.toThrow();
+        expect(f.docs.activeId).toBe(target.mapId);expect(f.docs.documents.size).toBe(1);expect(new DrawingStorageService().load().documents).toHaveLength(1);
+        expect(f.tools.points).toEqual([[1,2,0]]);
+    });
+    it('drains history before switching documents and releases the old controls and session',async()=>{
+        const f=toolFixture();await f.tools.select('distance');for(const p of [[0,0],[.001,0],[.001,.001]] as [number,number][])f.input.click(f.view,p);
+        await f.tools.pause();const previous=f.docs.activeDocument!,next=await f.docs.create('geojson','Other',geo('1 2 Other'),true,{openEditor:false});
+        const change=f.service.change.bind(f.service);let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+        const pending=vi.spyOn(f.service,'change').mockImplementationOnce(async(...args)=>{await gate;return change(...args);});
+        const undo=f.docs.history('undo');await vi.waitFor(()=>expect(pending).toHaveBeenCalled());const open=f.docs.openTray(next.mapId);
+        expect(f.docs.activeId).toBe(previous.mapId);release();await Promise.all([undo,open]);
+        expect(f.docs.activeId).toBe(next.mapId);expect(f.editors.hasSession(previous.sessionId)).toBe(false);expect(f.tools.points).toEqual([]);expect(f.tools.active).toBe(false);
+        expect(JSON.parse(previous.draft).features[0]['erdblick:drawing'].points).toHaveLength(2);expect(f.docs.dirty(previous)).toBe(false);
+    });
+    it('keeps only one editor session during repeated document switches',async()=>{
+        const f=documentFixture();const ids:string[]=[];
+        for(let i=0;i<16;++i){const doc=await f.docs.create('geojson',`Drawing ${i}`,geo(`${i} 0 Object`),true);ids.push(doc.mapId);}
+        for(const id of ids.reverse()){await f.docs.openTray(id);expect(ids.filter(candidate=>f.editors.hasSession(candidate))).toEqual([id]);expect(f.docs.canHistory('undo')).toBe(false);}
+    });
+    it('keeps an annotation provisional until Add and names the saved tray object from the accepted text',async()=>{
+        const f=toolFixture();await f.tools.select('annotation');f.input.click(f.view,[1,2]);await f.tools.pause();
+        const doc=f.docs.activeDocument!;expect((await f.service.rows(doc.mapId,0,10))).toEqual([]);
+        f.tools.completeAnnotation('Über <b>plain text</b>');await f.tools.pause();
+        const rows=await f.service.rows(doc.mapId,0,10);expect(rows).toHaveLength(1);expect(rows[0].description).toBe('Über <b>plain text</b>');
+        await f.docs.history('undo');expect((await f.service.rows(doc.mapId,0,10))).toEqual([]);
+        await f.docs.history('redo');expect((await f.service.rows(doc.mapId,0,10))[0].description).toBe('Über <b>plain text</b>');
+    });
+    it('toggles only the current object, retains its choices and remembers defaults for new shapes',async()=>{
+        const f=toolFixture();f.tools.start();await vi.waitFor(()=>expect(f.tools.preparing).toBe(false));
+        await f.tools.configureMeasurements({enabled:true,angles:true,ticks:true,intervalMeters:125});
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);f.input.click(f.view,[.001,.001]);await f.tools.pause();
+        const mapId=f.docs.activeId,doc=f.docs.documents.get(mapId)!;
+        const before=JSON.parse(f.service.sources.get(mapId)!.text).features[0];
+        await f.tools.configureMeasurements({enabled:false});
+        const off=JSON.parse(f.service.sources.get(mapId)!.text).features[0];
+        expect(off.geometry).toEqual(before.geometry);expect(off['erdblick:object']).toBe(before['erdblick:object']);
+        expect(off['erdblick:drawing'].measurements).toMatchObject({enabled:false,angles:true,ticks:true,intervalMeters:125});
+        expect(f.tools.measurements).toMatchObject({enabled:false,angles:false,ticks:false});
+        expect(f.tools.active).toBe(false);expect(doc.implicit).toBe(true);
+        await f.tools.configureMeasurements({enabled:true});
+        expect(f.tools.measurements).toMatchObject({enabled:true,angles:true,ticks:true});
+        await f.tools.newDrawing('polygon');
+        expect(f.tools.measurements).toMatchObject({enabled:true,area:true,perimeter:true});
+        expect(f.service.sources.get(mapId)!.summary.rowCount).toBe(1);
+    });
+    it('does not apply changed defaults to an existing placement or read preferences from selected documents',async()=>{
+        const f=toolFixture();await f.tools.select('distance');
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
+        const mapId=f.docs.activeId,id=(await f.service.rows(mapId,0,1))[0].id;
+        await f.tools.configureMeasurements({enabled:false},'miles',{defaultsOnly:true});
+        f.tools.start();f.input.click(f.view,[.001,.001]);await f.tools.pause();
+        let author=(await f.service.branch(mapId,{id,count:1})).object!.feature['erdblick:drawing']!;
+        expect(author.measurements?.enabled).toBe(true);expect(author.unit).toBe('meters');
+        await f.tools.editTarget(mapId,id);
+        expect(f.tools.measurementEnabled).toBe(true);
+        expect(f.owners.drawing.measurementPreferences.value.enabled).toBe(false);
+        const revision=f.service.sources.get(mapId)!.summary.revision;
+        await f.docs.measurementEdit(mapId,id,{enabled:false},revision);
+        await vi.waitFor(()=>expect(f.tools.measurementEnabled).toBe(false));
+        await f.docs.history('undo',mapId);
+        author=(await f.service.branch(mapId,{id,count:1})).object!.feature['erdblick:drawing']!;
+        expect(author.measurements?.enabled).toBe(true);
+        expect(f.owners.drawing.measurementPreferences.value.enabled).toBe(false);
+        await f.tools.newDrawing('polyline');expect(f.tools.measurementEnabled).toBe(false);
+    });
+    it('rejects stale measurement targets and keeps metadata through curve continuation',async()=>{
+        const f=toolFixture();await f.tools.select('distance');
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
+        const mapId=f.docs.activeId,id=(await f.service.rows(mapId,0,1))[0].id;
+        await expect(f.tools.configureMeasurements({enabled:false},undefined,{target:{mapId,objectId:id,revision:0}})).rejects.toThrow('changed');
+        expect(f.tools.measurementEnabled).toBe(true);
+        f.tools.start();const diamond=f.tools.handles.find(handle=>handle.kind==='segment')!;
+        f.input.down(f.view,diamond.position,false,diamond);f.input.up(f.view,diamond.position);
+        await vi.waitFor(()=>expect(f.tools.canContinueLine).toBe(true));
+        await vi.waitFor(()=>expect(f.tools.preparing).toBe(false));
+        await f.tools.configureMeasurements({enabled:false});await f.tools.continueLine();
+        f.input.click(f.view,[.002,.001]);await f.tools.pause();
+        const author=(await f.service.branch(mapId,{id,editing:true,count:1})).object!.feature['erdblick:drawing']!;
+        expect(author.measurements?.enabled).toBe(false);expect(author.curves?.['0']).toBeDefined();expect(author.points).toHaveLength(3);
+        expect(f.service.sources.get(mapId)!.summary.rowCount).toBe(1);
+    });
+    it('bends a midpoint without placing a point and continues the same line with accepted curve controls', async () => {
+        const f=toolFixture();await f.tools.select('distance');
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);
+        const diamond=f.tools.handles.find(handle=>handle.kind==='segment')!;
+        expect(diamond.path).toBe('segment/0');
+        expect(f.input.down(f.view,diamond.position,false,diamond)).toBe(true);
+        f.input.up(f.view,diamond.position);
+        await vi.waitFor(()=>expect(f.tools.preparing).toBe(false));
+        expect(f.tools.canContinueLine).toBe(true);expect(f.tools.selectedSegmentCurved).toBe(true);
+        const doc=f.docs.documents.get(f.docs.activeId)!,id=f.tools.editing!.object.id;
+        expect(f.tools.editing!.object.feature['erdblick:drawing']!.points).toHaveLength(2);
+        const handle=f.tools.handles.find(value=>value.path==='/erdblick:drawing/curves/0/0')!;
+        f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.0003,.0002]);f.input.up(f.view,[.0003,.0002]);
+        const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
+        const registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.tools]);
+        await registry.execute('viewer_drawing_tool',{action:'continue'});
+        expect(f.tools.editing).toBeUndefined();expect(f.tools.active).toBe(true);expect(f.tools.mode).toBe('distance');
+        f.input.click(f.view,[.002,0]);await f.tools.pause();
+        const rows=await f.service.rows(doc.mapId,0,10);expect(rows).toHaveLength(1);expect(rows[0].id).toBe(id);
+        const object=await f.service.object(doc.mapId,id),author=object.feature['erdblick:drawing']!;
+        expect(author.points).toHaveLength(3);expect(author.curves!['0'][0]).toEqual([.0003,.0002,0]);expect(author.measurements!.distances).toBe(true);
+        f.tools.start();f.tools.backspace();f.tools.backspace();await f.tools.pause();
+        expect((await f.service.rows(doc.mapId,0,10))).toHaveLength(0);
+    });
+
+    it('reduces a freehand stroke before storage and retains the final pointer position', async () => {
+        const f=toolFixture();await f.tools.select('pen');
+        f.input.down(f.view,[0,0]);
+        for(let i=1;i<=40;i++){
+            f.input.move(f.view,[i*.00002,Math.sin(i)*.000002]);
+            await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+        }
+        f.input.up(f.view,[.00082,0]);await f.tools.pause();
+        const doc=f.docs.documents.get(f.docs.activeId)!,source=JSON.parse(doc.draft);
+        expect(source.features).toHaveLength(1);
+        const points=source.features[0]['erdblick:drawing'].points;
+        expect(points.length).toBeLessThan(8);expect(points[0]).toEqual([0,0,0]);expect(points.at(-1)).toEqual([.00082,0,0]);
+        expect(f.tools.points).toEqual(points);expect(f.tools.pendingUpdates).toBe(false);
+    });
+
+    it('exits vertex editing on Escape without losing accepted work or committing a cancelled drag', async () => {
+        const f=toolFixture();
+        const doc=await f.docs.create('geojson','Point',geo('1 2 point'),true,{openEditor:false});
+        await f.docs.openTray(doc.mapId); const row=(await f.service.rows(doc.mapId,0,1))[0];
+        await f.docs.objectEdit(doc,[{type:'author',id:row.id,value:{version:2,kind:'ordinary'}}]);
+        await f.tools.editTarget(doc.mapId,row.id);
+        const accepted=doc.draft;
+        f.input.down(f.view,[1,2],false,f.tools.handles[0]); f.input.move(f.view,[3,4]);
+        const shell=new DrawingWorkspaceComponent(f.docs,f.tools,f.owners.viewSettings,{markForCheck:vi.fn()} as never);
+        disposers.push(()=>shell.ngOnDestroy());
+        const event=new KeyboardEvent('keydown',{key:'Escape',cancelable:true});shell.key(event);
+        expect(event.defaultPrevented).toBe(true);
+        expect(f.tools.editing).toBeUndefined();expect(f.tools.active).toBe(false);expect(f.tools.handles).toEqual([]);
+        expect(doc.draft).toBe(accepted);expect(f.docs.selectedObjectId).toBe(row.id);
+        f.input.up(f.view,[3,4]);await f.tools.pause();expect(doc.draft).toBe(accepted);
+        await f.tools.editTarget(doc.mapId,row.id); await f.tools.pause();
+        const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
+        const registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.tools]);
+        await registry.execute('viewer_drawing_tool',{action:'done'});
+        expect(f.tools.editing).toBeUndefined();expect(f.docs.dirty(doc)).toBe(true);
+    });
+
+    it('consumes local picks for read-only selection while leaving remote inspection input alone', async () => {
+        const f=toolFixture();
+        const doc=await f.docs.create('geojson','Picked',geo('1 2 point'),true,{openEditor:false});
+        const row=(await f.service.rows(doc.mapId,0,1))[0];
+        f.owners.drawing.trayCollapsed.next(true);
+        const handled=await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features',doc.mapId,'Drawing','object/0'),featureId:row.featureId}]);
+        expect(handled).toBe(true);expect(f.tools.active).toBe(false);expect(f.tools.editing?.object.id).toBe(row.id);expect(f.tools.handles).toHaveLength(1);
+        expect(f.docs.trayVisible).toBe(true);expect(f.owners.drawing.trayCollapsed.value).toBe(false);
+        expect(f.docs.selectedObjectId).toBe(row.id);expect(f.docs.trayReveal).toEqual({mapId:doc.mapId,objectId:row.id});
+        expect(await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features','remote','Roads','0'),featureId:'Road.1'}])).toBe(false);
+        await f.tools.openSelectedHelpers();expect(f.tools.active).toBe(true);
+        await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features',doc.mapId,'Drawing','object/0'),featureId:row.featureId}]);
+        expect(f.tools.active).toBe(false);expect(f.tools.helpers.hasOpen).toBe(false);
+    });
+
+    it('reveals an offscreen picked row with a bounded native lookup and clears a concealing filter', async () => {
+        const f=toolFixture();
+        const text=Array.from({length:250},(_,i)=>`1 2 Object ${i}`).join('\n');
+        const doc=await f.docs.create('geojson','Many objects',geo(text),true,{openEditor:false});
+        const row=(await f.service.rows(doc.mapId,249,1))[0];
+        await f.docs.selectObject(doc.mapId,row.id);f.docs.revealInTray(doc.mapId,row.id);
+        const tray=new DrawingTrayComponent(f.docs,f.tools,{markForCheck:vi.fn(),detectChanges:vi.fn()} as never);
+        disposers.push(()=>tray.ngOnDestroy());
+        tray.query='does not match';
+        const viewport=document.createElement('div');Object.defineProperty(viewport,'clientHeight',{value:180});
+        const rows=vi.spyOn(f.service,'rows'),branch=vi.spyOn(f.service,'branch');
+        tray.viewportElement={nativeElement:viewport};
+        await vi.waitFor(()=>expect(tray.visible.some(item=>item.row?.id===row.id)).toBe(true));
+        expect(viewport.scrollTop).toBeGreaterThan(8000);expect(tray.query).toBe('');
+        expect(tray.focusedKey).toBe(`tray-${doc.mapId}-${row.id}`);
+        expect(branch).toHaveBeenCalledWith(doc.mapId,{id:row.id,count:1});
+        expect(rows.mock.calls.length).toBeLessThan(5);
+        expect(rows.mock.calls.every(call=>call[2]<=100)).toBe(true);
+    });
+
+    it('adds and removes curve handles for the clicked segment through the shared history', async () => {
+        const f=toolFixture();await f.tools.select('distance');
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);f.input.click(f.view,[.001,.001]);await f.tools.pause();
+        const doc=f.docs.activeDocument!,row=(await f.service.rows(doc.mapId,0,1))[0];
+        await f.tools.select('select');
+        await f.input.select!(f.view,[{mapTileKey:coreLib.createMapTileKey('Features',doc.mapId,'Drawing','object/0'),featureId:row.featureId}],[.0004,0]);
+        await f.tools.openSelectedHelpers();f.tools.helpers.dismiss();
+        const diamond=f.tools.handles.find(handle=>handle.path==='segment/0')!;
+        f.input.down(f.view,diamond.position,true,diamond);f.input.up(f.view,diamond.position);
+        await vi.waitFor(()=>expect(f.tools.selectedSegment).toBe(0));
+        await f.tools.curveSegment(true);
+        expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].curves['0']).toHaveLength(2);
+        expect(f.tools.handles.some(handle=>handle.path.endsWith('curves/0/0'))).toBe(true);
+        const handle=f.tools.handles.find(handle=>handle.path.endsWith('curves/0/0'))!;
+        const originalPosition=[...handle.position];
+        f.input.down(f.view,handle.position,false,handle);
+        f.input.move(f.view,[handle.position[0],handle.position[1]+.001]);f.input.up(f.view);
+        await vi.waitFor(()=>expect(f.docs.selectedPath).toBe(handle.path));
+        expect(f.tools.selectedSegment).toBe(0);expect(f.tools.selectedSegmentCurved).toBe(true);
+        await f.docs.history('undo');
+        expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].curves['0'][0]).toEqual(originalPosition);
+        await f.docs.history('undo');
+        expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].curves?.['0']).toBeUndefined();
+        expect((await f.service.rows(doc.mapId,0,1))[0].id).toBe(row.id);
+    });
+
+    it('saves edited standalone documents in place from the tray and the close prompt', async () => {
+        const f=toolFixture();
+        const doc=await f.docs.create('geojson','Named survey',geo('1 2 original'),true,{openEditor:false});
+        await f.docs.openTray(doc.mapId);const row=(await f.service.rows(doc.mapId,0,1))[0];
+        await f.docs.objectEdit(doc,[{type:'set',id:row.id,path:'/properties/description',value:'Edited'}]);
+        const nameForm=vi.spyOn(f.docs,'requestSave');
+        expect(await f.docs.saveWorkspace()).toBe(true);expect(nameForm).not.toHaveBeenCalled();
+        expect(f.docs.activeId).toBe(doc.mapId);expect(f.docs.dirty(doc)).toBe(false);expect(doc.name).toBe('Named survey');
+        const storage=new DrawingStorageService();
+        expect(storage.load().documents.find(item=>item.mapId===doc.mapId)?.source).toContain('Edited');
+        await f.docs.objectEdit(doc,[{type:'set',id:row.id,path:'/properties/description',value:'Edited again'}]);
+        expect(f.docs.requestClose()).toBe(false);
+        const shell=new DrawingWorkspaceComponent(f.docs,f.tools,f.owners.viewSettings,{markForCheck:vi.fn()} as never);
+        disposers.push(()=>shell.ngOnDestroy());await shell.saveAndClose();
+        expect(nameForm).not.toHaveBeenCalled();expect(f.docs.dialog).toBeUndefined();expect(f.tools.visible).toBe(false);
+        expect(f.docs.dirty(doc)).toBe(false);expect(f.docs.documents.get(doc.mapId)).toBe(doc);
+    });
+
+    it('keeps the original save baseline and editing workspace when a direct save fails', async () => {
+        const f=toolFixture();
+        const doc=await f.docs.create('geojson','Named survey',geo('1 2 original'),true,{openEditor:false});
+        await f.docs.openTray(doc.mapId);const row=(await f.service.rows(doc.mapId,0,1))[0],baseline=doc.baseline;
+        await f.docs.objectEdit(doc,[{type:'set',id:row.id,path:'/properties/description',value:'Edited'}]);
+        const write=vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new DOMException('Storage full','QuotaExceededError');});
+        expect(await f.docs.saveWorkspace()).toBe(false);
+        expect(f.docs.workspaceBusy).toBeUndefined();expect(doc.baseline).toBe(baseline);expect(f.docs.dirty(doc)).toBe(true);
+        expect(f.docs.activeId).toBe(doc.mapId);expect(doc.storageError).toContain('Storage full');
+        write.mockRestore();expect(await f.docs.saveWorkspace()).toBe(true);
+        expect(f.docs.dirty(doc)).toBe(false);expect(f.docs.documents.get(doc.mapId)).toBe(doc);
+    });
+
+    it('continues the single active document after visiting its editor', async () => {
+        const f = toolFixture();
+        const imported = await f.docs.create('geojson','Imported',geo('1 2 existing'),true,{openEditor:false});
+        await f.docs.open(imported.mapId);
+        await f.tools.select('distance');
+        f.input.click(f.view,[0,0]); f.input.click(f.view,[.001,0]); await f.tools.pause();
+        const draft = f.docs.activeDocument!;
+        expect(draft.mapId).toBe(imported.mapId);
+        expect(draft.implicit).toBeUndefined(); expect(f.service.sources.get(draft.mapId)?.hidden).toBe(false);
+        expect((await f.service.rows(imported.mapId,0,10))).toHaveLength(2);
+        await f.docs.save(draft);
+        await f.tools.newDrawing('polyline');
+        f.input.click(f.view,[0,1]); f.input.click(f.view,[.001,1]); await f.tools.pause();
+        expect(f.docs.activeDocument!).toBe(draft);
+        expect(draft.stopInput).toBeDefined();
+        expect((await f.service.rows(draft.mapId,0,10))).toHaveLength(3);
+    });
+
+    it('does not reactivate a paused tool when pending draft recovery finishes', async () => {
+        const f = toolFixture();
+        const doc = await f.docs.create('geojson','Recovered',EMPTY_DRAWING,false,{openEditor:false,implicit:true});
+        doc.pendingObject = {mode:'polyline',color:'#2266cc',identity:'pending',authoring:{version:2,kind:'polyline',points:[[1,2,0]]}};
+        await f.docs.openTray(doc.mapId);
+        f.tools.start(); await f.tools.pause();
+        expect(f.tools.active).toBe(false);
+        expect(f.input.click(f.view,[3,4])).toBe(false);
+        f.tools.start();
+        await vi.waitFor(()=>expect(f.tools.points).toEqual([[1,2,0]]));
+        expect(f.tools.active).toBe(true);
+        await f.tools.pause();
+        await f.tools.select('polyline');
+        expect(f.tools.active).toBe(true);
+        expect(f.tools.points).toEqual([[1,2,0]]);
+        await f.tools.pause();
+        const {AppActionRegistry} = await import('../../../app/action/action-registry.service');
+        const registry = new AppActionRegistry(f.persistence); registry.registerContributors([f.tools]);
+        await registry.execute('viewer_drawing_tool',{action:'start',mode:'polyline',viewId:f.view});
+        expect(f.tools.active).toBe(true); expect(f.tools.points).toEqual([[1,2,0]]);
+    });
+
+    it('releases selection, dragging and keyboard input on pause and resumes the same edit target', async () => {
+        const f = toolFixture();
+        const doc = await f.docs.create('geojson','Point',geo('1 2 point'),true,{openEditor:false});
+        await f.docs.openTray(doc.mapId); const row = (await f.service.rows(doc.mapId,0,1))[0];
+        await f.docs.objectEdit(doc,[{type:'author',id:row.id,value:{version:2,kind:'ordinary'}}]);
+        await f.tools.editTarget(doc.mapId,row.id);
+        expect(f.input.configuration(f.view)).toMatchObject({active:true,placing:false,cursor:'default'});
+        const handle = f.tools.handles[0];
+        expect(f.input.down(f.view,[1,2],false,handle)).toBe(true);
+        f.input.move(f.view,[3,4]);
+        await f.tools.pause();
+        expect(f.input.configuration(f.view)).toMatchObject({active:false,placing:false});
+        expect(f.input.configuration(f.view)!.handles.length).toBeGreaterThan(0);
+        expect(f.input.down(f.view,[1,2],false,handle)).toBe(true);f.input.up(f.view,[1,2]);
+        expect(await f.input.select!(f.view,[{mapTileKey:'not-picked-while-paused',featureId:row.featureId}])).toBe(false);
+        const shell = new DrawingWorkspaceComponent(f.docs,f.tools,f.owners.viewSettings,{markForCheck:vi.fn()} as never);
+        disposers.push(()=>shell.ngOnDestroy());
+        for (const key of ['Escape','Backspace','Delete']) {
+            const event = new KeyboardEvent('keydown',{key,cancelable:true}); shell.key(event);
+            expect(event.defaultPrevented).toBe(false);
+        }
+        f.tools.start();
+        expect(f.tools.editing?.object.id).toBe(row.id);
+        expect(f.tools.handles[0].position.slice(0,2)).toEqual([1,2]);
+        expect(f.input.configuration(f.view)?.active).toBe(true);
+        expect(f.input.click(f.view,[5,6])).toBe(false); // Select routes a pick, never appends a drawing point.
+        expect(f.docs.documents.size).toBe(1);
+    });
+
+    it('ignores a handle selection that completes after Pause', async () => {
+        const f = toolFixture();
+        const doc = await f.docs.create('geojson','Point',geo('1 2 point'),true,{openEditor:false});
+        await f.docs.openTray(doc.mapId); const row = (await f.service.rows(doc.mapId,0,1))[0];
+        await f.docs.objectEdit(doc,[{type:'author',id:row.id,value:{version:2,kind:'ordinary'}}]);
+        const branch = f.service.branch.bind(f.service);
+        let release!:()=>void; const gate = new Promise<void>(resolve=>release=resolve);
+        vi.spyOn(f.service,'branch').mockImplementationOnce(async(...args)=>{const result=await branch(...args);await gate;return result;});
+        const edit = f.tools.editTarget(doc.mapId,row.id);
+        await f.tools.pause(); release(); await edit;
+        expect(f.tools.active).toBe(false); expect(f.tools.editing).toBeUndefined();
+    });
+
+    it('allows an explicit edit selection to transfer input between working documents', async () => {
+        const f = toolFixture();
+        const first = await f.docs.create('geojson','First',geo('1 2 first'),true,{openEditor:false});
+        const second = await f.docs.create('geojson','Second',geo('3 4 second'),true,{openEditor:false});
+        await f.docs.openTray(first.mapId);
+        for (const doc of [first,second]) {
+            const row = (await f.service.rows(doc.mapId,0,1))[0];
+            await f.docs.objectEdit(doc,[{type:'author',id:row.id,value:{version:2,kind:'ordinary'}}]);
+            await f.tools.editTarget(doc.mapId,row.id);
+            expect(f.tools.active).toBe(true);
+            expect(f.tools.editing?.mapId).toBe(doc.mapId);
+        }
+    });
+
+    it('keeps implicit sources hidden through recovery and a failed Save, then reveals the same source', async () => {
+        const f = toolFixture();
+        await f.tools.select('distance');
+        f.input.click(f.view,[0,0]); f.input.click(f.view,[.001,0]); await f.tools.pause();
+        const doc = f.docs.activeDocument!, source = f.service.sources.get(doc.mapId)!;
+        expect(doc.implicit).toBe(true); expect(source.hidden).toBe(true); expect(source.preview).toBe(false);
+        expect(f.maps.registerVirtualSource.mock.calls.find(([metadata])=>metadata.mapId===doc.mapId)![0]).toMatchObject({transient:true});
+        const restored = documentFixture(); await restored.docs.restore();
+        expect(restored.service.sources.get(doc.mapId)?.hidden).toBe(true);
+        const write = vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new Error('Storage full');});
+        expect(await f.docs.save(doc)).toBe(false); expect(source.hidden).toBe(true);
+        expect(f.maps.revealVirtualSource).not.toHaveBeenCalled(); write.mockRestore();
+        expect(await f.docs.save(doc)).toBe(true); expect(source.hidden).toBe(false);
+        expect(f.service.sources.get(doc.mapId)).toBe(source);
+        expect(f.maps.revealVirtualSource).toHaveBeenCalledExactlyOnceWith(doc.mapId);
+        expect(new DrawingStorageService().load().documents.find(record=>record.mapId===doc.mapId)?.saved).toBe(true);
+    });
+
+    it('reveals one implicit document only after a durable save',async()=>{
+ const f=toolFixture();f.tools.start();await vi.waitFor(()=>expect(f.tools.preparing).toBe(false));f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
+ const doc=f.docs.activeDocument!;expect(f.service.sources.get(doc.mapId)?.hidden).toBe(true);
+ const write=vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new DOMException('Full','QuotaExceededError');});
+ expect(await f.docs.save(doc)).toBe(false);expect(f.service.sources.get(doc.mapId)?.hidden).toBe(true);write.mockRestore();
+ expect(await f.docs.save(doc)).toBe(true);expect(f.docs.activeId).toBe(doc.mapId);expect(f.service.sources.get(doc.mapId)?.hidden).toBe(false);
+ expect(new DrawingStorageService().load().documents).toHaveLength(1);
+});
+});
 
 describe('Drawing browser persistence', () => {
     it('restores unified GeoJSON documents and joined polygons with their local-save baselines', async () => {
@@ -155,25 +560,27 @@ describe('Drawing browser persistence', () => {
         expect(first.service.sources.get(points.mapId)?.text).toBe(geo(coordinates));
         await first.docs.edit(points, {type: 'description', mapId: points.mapId, id: (await first.service.rows(points.mapId, 0, 1))[0].id, description: 'edited café'});
         await first.docs.edit(points, {type: 'join', mapId: points.mapId, ids: (await first.service.rows(points.mapId, 0, 3)).map(row => row.id)});
-        expect(points.notice).toBe('');
+        expect(points.notice).toBe('Saved locally.');
         expect(first.service.sources.get(points.mapId)?.summary.joined).toBe(true);
         const stored = new DrawingStorageService().load().documents;
         expect(stored).toHaveLength(2);
-        expect(stored.every(record => record.schemaVersion === 2 && !('kind' in record))).toBe(true);
-        expect(stored.find(row => row.mapId === feature.mapId)?.source).toBe(geojson);
+        expect(stored.every(record => record.schemaVersion === 3 && !('kind' in record))).toBe(true);
+        expect(stored.find(row => row.mapId === feature.mapId)?.source).toBe(feature.draft);
+        expect(feature.draft).toContain('9007199254740993');
+        expect(JSON.parse(feature.draft).geometry.coordinates).toEqual([2,3,0]);
         expect(stored.find(row => row.mapId === feature.mapId)?.baseline).toBeUndefined();
         const second = documentFixture();
         await second.docs.restore(); await second.docs.restore();
         expect(second.docs.documents.size).toBe(2);
         const restored = second.docs.documents.get(points.mapId)!;
         expect(restored.draft).toBe(points.draft);
-        expect(restored.baseline).toBe(geo(coordinates));
-        expect(second.docs.dirty(restored)).toBe(true);
+        expect(restored.baseline).toBe(points.draft);
+        expect(second.docs.dirty(restored)).toBe(false);
         expect(second.docs.dirty(second.docs.documents.get(feature.mapId)!)).toBe(false);
         expect(second.service.sources.get(points.mapId)?.summary.joined).toBe(true);
         expect(second.workspace.open).not.toHaveBeenCalled();
         expect(await second.docs.discard(restored)).toBe(true);
-        expect(second.service.sources.get(points.mapId)?.text).toBe(geo(coordinates));
+        expect(second.service.sources.has(points.mapId)).toBe(true);
         expect(second.docs.unloadUnsafe).toBe(false);
     });
 
@@ -191,6 +598,8 @@ describe('Drawing browser persistence', () => {
         await second.docs.restore();
         const restored = second.docs.documents.get(original.mapId)!;
         expect(restored.draft).toBe('unfinished draft');
+        expect(second.docs.trayVisible).toBe(true);
+        expect(second.docs.activeId).toBe(original.mapId);
         expect(restored.baseline).toBe(geo('0 0 baseline\n'));
         expect(restored.error).not.toBe('');
         expect((await second.service.rows(restored.mapId, 0, 1))[0].description).toBe('accepted');
@@ -218,12 +627,12 @@ describe('Drawing browser persistence', () => {
         const first = documentFixture();
         await first.docs.create('coordinates', 'remove.txt', '0 0 original\n', true);
         const doc = [...first.docs.documents.values()][0];
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
+        // The UI uses a managed confirmation; false below represents its confirmed command.
         const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
-        await first.docs.remove(doc.mapId);
+        await first.docs.remove(doc.mapId,false);
         expect(first.docs.documents.has(doc.mapId)).toBe(true);
         expect(doc.storageError).toContain('Could not remove');
-        remove.mockRestore(); await first.docs.remove(doc.mapId);
+        remove.mockRestore(); await first.docs.remove(doc.mapId,false);
         expect(first.docs.documents.size).toBe(0);
         const second = documentFixture(); await second.docs.restore();
         expect(second.docs.documents.size).toBe(0);
@@ -268,7 +677,7 @@ describe('Drawing browser persistence', () => {
         const doc = [...docs.documents.values()][0], change = service.change.bind(service);
         let release!: () => void;
         const wait = new Promise<void>(resolve => { release = resolve; });
-        vi.spyOn(service, 'change').mockImplementationOnce(async operation => { await wait; return change(operation); });
+        vi.spyOn(service, 'change').mockImplementationOnce(async (...args) => { await wait; return change(...args); });
         const edit = docs.edit(doc, {type: 'description', mapId: doc.mapId, id: (await service.rows(doc.mapId, 0, 1))[0].id, description: 'pending edit'});
         docs.flushPersistence();
         expect(docs.unloadUnsafe).toBe(true);
@@ -284,14 +693,17 @@ describe('Drawing browser persistence', () => {
             const doc = [...docs.documents.values()][0], change = service.change.bind(service);
             let release!: () => void;
             const wait = new Promise<void>(resolve => { release = resolve; });
-            vi.spyOn(service, 'change').mockImplementationOnce(async operation => { await wait; return change(operation); });
+            vi.spyOn(service, 'change').mockImplementationOnce(async (...args) => { await wait; return change(...args); });
             const edit = docs.edit(doc, {type: 'description', mapId: doc.mapId, id: (await service.rows(doc.mapId, 0, 1))[0].id, description: 'structured edit'});
             editors.updateSessionSource(doc.sessionId, draft);
-            release(); await edit;
-            expect(doc.draft).toBe(draft);
-            expect(editors.getSessionSource(doc.sessionId)).toBe(draft);
+            release(); await expect(edit).rejects.toThrow(/changed during editing|newer raw draft/);
+            const accepted=draft.startsWith('unfinished')?draft:service.sources.get(doc.mapId)!.text;
+            if(!draft.startsWith('unfinished'))expect(JSON.parse(accepted).coordinates).toEqual([2,2,0]);
+            expect(doc.draft).toBe(accepted);
+            expect(doc.busy).toBe(false);
+            expect(editors.getSessionSource(doc.sessionId)).toBe(accepted);
             const stored = new DrawingStorageService().load().documents[0];
-            expect(stored.draft ?? stored.source).toBe(draft);
+            expect(stored.draft ?? stored.source).toBe(accepted);
             expect(!!doc.error).toBe(draft.startsWith('unfinished'));
             expect(docs.unloadUnsafe).toBe(false);
         });
@@ -303,37 +715,37 @@ describe('Drawing browser persistence', () => {
 describe('Measurement GeoJSON documents', () => {
     it('retains and restores completed geometry, stops input before editing, and deletes stored results', async () => {
         const first = documentFixture();
-        const views = {viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
+        const views = {drawingChanged: new Subject(), drawingViewBounds: new Map(), viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
         const tools = new DrawingToolsService(first.owners.drawing, first.service, first.docs, views, first.owners.viewSettings);
         disposers.push(() => tools.ngOnDestroy());
-        tools.start();
+        await tools.select('distance');
         const view = first.owners.viewSettings.viewIdAt(0);
         views.drawingInput!.click(view, [179, 0]); views.drawingInput!.click(view, [-179, 0]);
         await tools.close(); // Includes the latest queued click before detaching the producer.
         expect(first.docs.documents.size).toBe(1);
         const doc = [...first.docs.documents.values()][0];
-        expect(doc.name).toBe('Measurement.geojson'); expect(doc.stopInput).toBeUndefined();
+        expect(doc.name).toBe('Untitled drawing'); expect(first.docs.closeDialog).toBe(true);
         const geojson = JSON.parse(doc.draft);
         expect(geojson.type).toBe('FeatureCollection');
-        expect(geojson.features.map((f: {properties: {role: string}}) => f.properties.role)).toEqual([
-            'measurement-point', 'measurement-point', 'measurement-label', 'measurement-path', 'measurement-label']);
-        expect(geojson.features[3].geometry.type).toBe('MultiLineString');
+        expect(geojson.features).toHaveLength(1);
+        expect(geojson.features[0]['erdblick:drawing'].measurements.distances).toBe(true);
+        expect(geojson.features[0].geometry.type).toBe('MultiLineString');
         expect(first.service.sources.has(doc.mapId)).toBe(true);
         const second = documentFixture(); await second.docs.restore();
         expect(second.docs.documents.get(doc.mapId)?.draft).toBe(doc.draft);
         // A new active measurement relinquishes its producer before the same Editor opens.
         const secondTools = new DrawingToolsService(second.owners.drawing, second.service, second.docs, views, second.owners.viewSettings);
         disposers.push(() => secondTools.ngOnDestroy());
-        secondTools.start(); views.drawingInput!.click(view, [0, 0]);
+        const fresh=await second.docs.create('geojson','New drawing',EMPTY_DRAWING,false,{openEditor:false});await second.docs.openTray(fresh.mapId); await secondTools.select('point'); views.drawingInput!.click(view, [0, 0]); await secondTools.pause();
         await vi.waitFor(() => expect(second.docs.documents.size).toBe(2));
         const active = [...second.docs.documents.values()].find(item => item.mapId !== doc.mapId)!;
         await second.docs.open(active.mapId);
-        expect(secondTools.active).toBe(false); expect(secondTools.visible).toBe(false);
-        expect(active.stopInput).toBeUndefined(); expect((await second.service.rows(active.mapId, 0, 10))).toHaveLength(1);
+        expect(secondTools.active).toBe(false); expect(secondTools.visible).toBe(true);
+        expect(active.stopInput).toBeDefined(); expect((await second.service.rows(active.mapId, 0, 10))).toHaveLength(1);
         await second.docs.edit(active, {type: 'description', mapId: active.mapId, id: (await second.service.rows(active.mapId, 0, 1))[0].id, description: 'measured point'});
         expect(JSON.parse(active.draft).features[0].properties.description).toBe('measured point');
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
-        await second.docs.remove(doc.mapId);
+        // The UI uses a managed confirmation; false below represents its confirmed command.
+        await second.docs.remove(doc.mapId,false);
         expect(localStorage.getItem('drawingDocumentData:' + doc.mapId)).toBeNull();
         expect(second.service.sources.has(doc.mapId)).toBe(false);
     });
@@ -347,10 +759,10 @@ describe('Local document deletion ownership', () => {
         const change = service.change.bind(service);
         let release!: () => void;
         const wait = new Promise<void>(resolve => { release = resolve; });
-        vi.spyOn(service, 'change').mockImplementationOnce(async operation => { await wait; return change(operation); });
+        vi.spyOn(service, 'change').mockImplementationOnce(async (...args) => { await wait; return change(...args); });
         const edit = docs.edit(doc, {type: 'description', mapId: doc.mapId, id: (await service.rows(doc.mapId, 0, 1))[0].id, description: 'updated'});
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
-        const remove = docs.remove(doc.mapId);
+        // The UI uses a managed confirmation; false below represents its confirmed command.
+        const remove = docs.remove(doc.mapId,false);
         expect(docs.documents.has(doc.mapId)).toBe(true);
         release(); await edit; await remove;
         expect(docs.documents.has(doc.mapId)).toBe(false);
@@ -360,10 +772,10 @@ describe('Local document deletion ownership', () => {
 
     it('drains a pending Clear before opening the active measurement document', async () => {
         const {docs, service, owners} = documentFixture();
-        const views = {viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
+        const views = {drawingChanged: new Subject(), drawingViewBounds: new Map(), viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
         const tools = new DrawingToolsService(owners.drawing, service, docs, views, owners.viewSettings);
         disposers.push(() => tools.ngOnDestroy());
-        tools.start(); views.drawingInput!.click(owners.viewSettings.viewIdAt(0), [0, 0]);
+        await tools.select('point'); views.drawingInput!.click(owners.viewSettings.viewIdAt(0), [0, 0]);
         await vi.waitFor(() => expect(JSON.parse([...docs.documents.values()][0]?.draft ?? '{}').features).toHaveLength(1));
         const doc = [...docs.documents.values()][0];
         const edit = docs.edit.bind(docs);
@@ -378,7 +790,7 @@ describe('Local document deletion ownership', () => {
         release(); await clear; await open;
         expect(tools.active).toBe(false); expect(tools.pendingUpdates).toBe(false);
         expect(JSON.parse(doc.draft).features).toEqual([]);
-        expect(doc.stopInput).toBeUndefined();
+        expect(doc.stopInput).toBeDefined();
     });
 });
 
@@ -399,8 +811,8 @@ describe('Deletion while raw validation advances', () => {
         editors.updateSessionSource(doc.sessionId, geo('1 1 first\n'));
         const firstValidation = docs.validate(doc);
         await Promise.resolve();
-        vi.spyOn(window, 'confirm').mockReturnValue(true);
-        const removal = docs.remove(doc.mapId);
+        // The UI uses a managed confirmation; false below represents its confirmed command.
+        const removal = docs.remove(doc.mapId,false);
         await Promise.resolve();
         editors.updateSessionSource(doc.sessionId, geo('2 2 second\n'));
         const secondValidation = docs.validate(doc);
@@ -416,10 +828,10 @@ describe('Deletion while raw validation advances', () => {
 describe('Drawing tool geometry', () => {
     it('snaps the live cursor and committed endpoint identically, and retains segment/total labels and color', async () => {
         const {docs, service, owners} = documentFixture();
-        const views = {viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
+        const views = {drawingChanged: new Subject(), drawingViewBounds: new Map(), viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
         const tools = new DrawingToolsService(owners.drawing, service, docs, views, owners.viewSettings);
         disposers.push(() => tools.ngOnDestroy());
-        tools.start(); tools.setColor('#123abc');
+        await tools.select('distance'); tools.setColor('#123abc');
         const view = owners.viewSettings.viewIdAt(0);
         views.drawingInput!.click(view, [0, 0]);
         views.drawingInput!.move(view, [1, .8], true);
@@ -431,22 +843,23 @@ describe('Drawing tool geometry', () => {
         await tools.close();
         const features = JSON.parse([...docs.documents.values()][0].draft).features;
         expect(features.every((f: {properties: {color: string}}) => f.properties.color === '#123abc')).toBe(true);
-        expect(features.filter((f: {properties: {role: string}}) => f.properties.role === 'measurement-label')).toHaveLength(2);
+        expect(features).toHaveLength(1); expect(features[0]['erdblick:drawing'].measurements.distances).toBe(true);
+        const evaluated = JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring: features[0]['erdblick:drawing']}))); expect(evaluated.decorations).toHaveLength(2);
     });
 
     it('measures area and angles, then captures a freehand stroke without taking clicks in another view', async () => {
         const {docs, service, owners} = documentFixture();
-        const views = {viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
+        const views = {drawingChanged: new Subject(), drawingViewBounds: new Map(), viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
         const tools = new DrawingToolsService(owners.drawing, service, docs, views, owners.viewSettings);
         disposers.push(() => tools.ngOnDestroy());
         const view = owners.viewSettings.viewIdAt(0);
         await tools.select('area');
         for (const point of [[0, 0], [1, 0], [1, 1], [0, 1]] as [number, number][]) views.drawingInput!.click(view, point);
-        expect(tools.areaSquareMeters).toBeCloseTo(12308778361.46945, 1);
+        await vi.waitFor(() => expect(tools.areaSquareMeters).toBeCloseTo(12308778361.46945, 1));
         owners.drawing.unit.next('miles'); expect(tools.formatArea(tools.areaSquareMeters)).toContain('mi²');
         await tools.select('angle');
         for (const point of [[0, 1], [0, 0], [1, 0]] as [number, number][]) views.drawingInput!.click(view, point);
-        expect(tools.angleDegrees).toBe(90); expect(tools.active).toBe(false);
+        await vi.waitFor(() => expect(tools.angleDegrees).toBe(90)); expect(tools.active).toBe(false);
         await tools.select('pen');
         expect(views.drawingInput!.down('other-view', [0, 0])).toBe(false);
         expect(views.drawingInput!.down(view, [0, 0])).toBe(true);
@@ -455,15 +868,16 @@ describe('Drawing tool geometry', () => {
         views.drawingInput!.up(view, [2, 1]);
         expect(tools.points).toHaveLength(3); expect(tools.active).toBe(false);
         await tools.close();
-        expect(docs.documents.size).toBe(3);
-        const pen = [...docs.documents.values()].find(doc => doc.name === 'Pen.geojson')!;
-        expect(JSON.parse(pen.draft).features[0].geometry.type).toBe('LineString');
+        expect(docs.documents.size).toBe(1);
+        const pen = [...docs.documents.values()][0];
+        expect(JSON.parse(pen.draft).features).toHaveLength(3);
+        expect(JSON.parse(pen.draft).features[2].geometry.type).toBe('LineString');
     });
 });
 
 it('does not clear a failed committed shape diagnostic when its cursor preview succeeds', async () => {
     const {docs, service, owners} = documentFixture();
-    const views = {viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
+    const views = {drawingChanged: new Subject(), drawingViewBounds: new Map(), viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
     const tools = new DrawingToolsService(owners.drawing, service, docs, views, owners.viewSettings);
     disposers.push(() => tools.ngOnDestroy());
     const view = owners.viewSettings.viewIdAt(0);
@@ -473,7 +887,7 @@ it('does not clear a failed committed shape diagnostic when its cursor preview s
     views.drawingInput!.click(view, [0, 1]);
     await vi.waitFor(() => expect(tools.error).toBe('Document update failed'));
     views.drawingInput!.move(view, [1, 1]);
-    await vi.waitFor(() => expect([...service.sources.values()].some(source => source.preview && source.text.includes('cursor-segment'))).toBe(true));
+    await vi.waitFor(() => expect([...service.sources.values()].some(source => source.preview && source.summary.rowCount > 0)).toBe(true));
     expect(tools.error).toBe('Document update failed');
     views.drawingInput!.click(view, [1, 1]);
     await vi.waitFor(() => expect(tools.error).toBe(''));
@@ -482,7 +896,7 @@ it('does not clear a failed committed shape diagnostic when its cursor preview s
 
 it('keeps completed angle and ellipse input stopped when reopening the palette', async () => {
     const {docs, service, owners} = documentFixture();
-    const views = {viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
+    const views = {drawingChanged: new Subject(), drawingViewBounds: new Map(), viewStateChanged: new Subject(), setMapLayerVisibility: vi.fn()} as unknown as MapViewService;
     const tools = new DrawingToolsService(owners.drawing, service, docs, views, owners.viewSettings);
     disposers.push(() => tools.ngOnDestroy());
     const view = owners.viewSettings.viewIdAt(0);
@@ -495,7 +909,608 @@ it('keeps completed angle and ellipse input stopped when reopening the palette',
         expect(tools.visible).toBe(true); expect(tools.active).toBe(false);
         expect(views.drawingInput!.click(view, [2, 2])).toBe(false);
         expect(tools.points).toHaveLength(count);
-        tools.backspace(); tools.start(); expect(tools.active).toBe(true);
+        tools.backspace(); tools.start(); expect(tools.active).toBe(true); await tools.clear();
     }
     await tools.close();
+});
+
+describe('Phase 0+ working sets and domain dispatch', () => {
+    it('recovers an incomplete draft separately from valid GeoJSON and discards it without a saved copy', async () => {
+        const first = documentFixture();
+        const views = {drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+        const tools = new DrawingToolsService(first.owners.drawing,first.service,first.docs,views,first.owners.viewSettings);
+        disposers.push(()=>tools.ngOnDestroy()); tools.start(); views.drawingInput!.click(first.owners.viewSettings.viewIdAt(0),[10,20]);
+        await tools.pause(); first.docs.flushPersistence();
+        const doc = first.docs.activeDocument!; expect(JSON.parse(doc.draft).features).toEqual([]);
+        expect(doc.pendingObject?.authoring.points).toEqual([[10,20,0]]);
+        const restored = documentFixture(); await restored.docs.restore();
+        const resumed = new DrawingToolsService(restored.owners.drawing,restored.service,restored.docs,views,restored.owners.viewSettings);
+        disposers.push(()=>resumed.ngOnDestroy()); resumed.start();
+        await vi.waitFor(()=>expect(resumed.points).toEqual([[10,20,0]]));
+        expect(await restored.docs.save(restored.docs.activeDocument!)).toBe(false);
+        await restored.docs.discardCurrent(); expect(new DrawingStorageService().load().documents).toEqual([]);
+    });
+    it('automatically saves on switch and releases inactive histories',async()=>{
+ const f=documentFixture();const first=await f.docs.create('geojson','First',geo('1 1 a\n2 2 b\n'));
+ await f.docs.objectEdit(first,[{type:'set',id:'1',path:'/properties/name',value:'Edited'}]);expect(f.docs.canHistory('undo')).toBe(true);
+ const second=await f.docs.create('geojson','Second',geo('3 3 c\n'));
+ expect(first.saved).toBe(true);expect(f.docs.dirty(first)).toBe(false);expect(f.editors.hasSession(first.sessionId)).toBe(false);expect(f.editors.hasSession(second.sessionId)).toBe(true);
+ await f.docs.openTray(first.mapId);expect(second.saved).toBe(true);expect(f.editors.hasSession(second.sessionId)).toBe(false);expect(f.docs.canHistory('undo')).toBe(false);
+ expect(JSON.parse(first.draft).features).toHaveLength(2);expect(JSON.parse(first.draft).features[0].properties.name).toBe('Edited');
+ const restored=documentFixture();await restored.docs.restore();expect(restored.docs.activeId).toBe(first.mapId);
+ expect([...restored.docs.documents.values()].filter(d=>restored.editors.hasSession(d.sessionId))).toHaveLength(1);
+});
+    it('uses actual registry and MCP dispatch for revisions, edits, undo, staged transfer and cancellation', async () => {
+        const {AppActionRegistry} = await import('../../../app/action/action-registry.service');
+        const {McpActionService} = await import('../../../app/action/mcp-action.service');
+        const f = documentFixture(), registry = new AppActionRegistry(f.persistence); registry.registerContributors([f.docs]);
+        const zone = {run:(fn:()=>unknown)=>fn(),runOutsideAngular:(fn:()=>unknown)=>fn()};
+        const mcp = new McpActionService(f.persistence,registry,zone as never,{} as never,{clear:vi.fn()} as never,{snapshot:{mcpEnabled:true}} as never);
+        const call = (name:string,args:Record<string,unknown>)=>mcp.invokeLocal(name,args,new AbortController().signal) as Promise<any>;
+        const workspace = await call('viewer_drawing_workspace',{action:'new'}), mapId=workspace.activeId;
+        const first = await call('viewer_drawing_objects',{mapId});
+        await call('viewer_drawing_edit',{mapId,revision:first.revision,operations:[{type:'insert',feature:{type:'Feature',geometry:null,properties:{name:'Label'},'erdblick:object':'stable','erdblick:drawing':{version:2,kind:'annotation',points:[[0,0]],text:'Plain <b>text</b>'}}}]});
+        const rows = await call('viewer_drawing_objects',{mapId}); expect(rows.total).toBe(1);
+        await expect(call('viewer_drawing_edit',{mapId,revision:first.revision,operations:[{type:'delete',id:rows.rows[0].id}]})).rejects.toThrow();
+        await call('viewer_drawing_edit',{mapId,revision:rows.revision,operations:[{type:'delete',id:rows.rows[0].id}]});
+        await call('viewer_drawing_history',{mapId,revision:(await call('viewer_drawing_objects',{mapId})).revision,direction:'undo'}); expect((await call('viewer_drawing_objects',{mapId})).rows[0].id).toBe(rows.rows[0].id);
+        const text=geo('10 10 imported\n'), staged=await call('viewer_drawing_transfer',{action:'begin',name:'Import',total:text.length});
+        await call('viewer_drawing_transfer',{action:'append',transferId:staged.transferId,offset:0,text});
+        const imported=await call('viewer_drawing_transfer',{action:'commit',transferId:staged.transferId});
+        expect((await call('viewer_drawing_read',{mapId:imported.mapId})).text).toBe(text);
+        const abort = new AbortController(); abort.abort(); expect(()=>registry.execute('viewer_drawing_workspace',{action:'new'},abort.signal)).toThrow();
+        mcp.ngOnDestroy();
+    });
+    it('rejects a transfer with unavailable storage, releases its source and allows retry',async()=>{
+        const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
+        const f=documentFixture(),registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.docs]);
+        const active=await f.docs.create('geojson','Current',geo('1 1 current\n'),true);
+        const call=(input:Record<string,unknown>)=>registry.execute('viewer_drawing_transfer',input) as Promise<any>;
+        const text=geo('2 2 imported\n'),transfer=await call({action:'begin',name:'Imported',total:text.length});
+        await call({action:'append',transferId:transfer.transferId,offset:0,text});
+        const failure=vi.spyOn(Storage.prototype,'getItem').mockImplementation(()=>{throw new Error('Storage unavailable');});
+        await expect(call({action:'commit',transferId:transfer.transferId})).rejects.toThrow('Browser copy not updated');
+        failure.mockRestore();
+        expect(f.docs.activeId).toBe(active.mapId);expect(f.docs.documents.size).toBe(1);expect(f.service.sources.size).toBe(1);
+        expect((await call({action:'status',transferId:transfer.transferId})).outcome).toBe('staged');
+        const imported=await call({action:'commit',transferId:transfer.transferId});
+        expect(imported.outcome).toBe('applied');expect(f.docs.activeId).toBe(active.mapId);
+        expect(JSON.parse(localStorage.getItem('drawingDocumentData:'+imported.mapId)!).saved).toBe(true);
+    });
+    it('adds and saves every object in the same standalone document',async()=>{
+ const f=documentFixture(),doc=await f.docs.create('geojson','Drawing',geo('1 1 a\n2 2 b\n'));
+ await f.docs.objectEdit(doc,[{type:'insert',feature:{type:'Feature',geometry:{type:'Point',coordinates:[3,3]},properties:{name:'Third'}}}]);
+ expect(await f.docs.save(doc)).toBe(true);expect(f.docs.documents.size).toBe(1);
+ const restored=documentFixture();await restored.docs.restore();expect(restored.docs.activeId).toBe(doc.mapId);expect(JSON.parse(restored.docs.activeDocument!.draft).features).toHaveLength(3);
+ expect(Object.keys(localStorage).filter(key=>key.startsWith('drawingCollectionData:'))).toEqual([]);
+});
+    it('does not append the committed ellipse handle again to its cursor preview', async () => {
+        const f = documentFixture();
+        const views = {drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+        const tools = new DrawingToolsService(f.owners.drawing,f.service,f.docs,views,f.owners.viewSettings);
+        disposers.push(()=>tools.ngOnDestroy());
+        const notice = vi.spyOn(f.docs, 'notify');
+        await tools.select('ellipse');
+        const view = f.owners.viewSettings.viewIdAt(0);
+        views.drawingInput!.click(view,[0,0]); await tools.pause(); tools.start();
+        views.drawingInput!.move(view,[1,1]);
+        await vi.waitFor(()=>expect([...f.service.sources.values()].some(source=>source.preview&&source.summary.rowCount>0)).toBe(true));
+        views.drawingInput!.click(view,[1,1]); await tools.pause();
+        expect(tools.error).toBe('');
+        expect(notice.mock.calls.filter(([scope,text])=>scope==='preview'&&!!text)).toEqual([]);
+    });
+});
+
+
+it('preserves imported altitude during a 2D drag and removes stale handles after deletion', async () => {
+    const f = documentFixture();
+    const views = {drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+    const tools = new DrawingToolsService(f.owners.drawing,f.service,f.docs,views,f.owners.viewSettings);
+    disposers.push(()=>tools.ngOnDestroy());
+    const doc = await f.docs.create('geojson','Height',JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:[1,2,123]},properties:{}}));
+    await f.docs.openTray(doc.mapId);
+    const row = (await f.service.rows(doc.mapId,0,1))[0];
+    await f.docs.objectEdit(doc,[{type:'author',id:row.id,value:{version:2,kind:'ordinary'}}]);
+    await tools.editTarget(doc.mapId,row.id);
+    const view = f.owners.viewSettings.viewIdAt(0), path=tools.handles[0].path;
+    expect(views.drawingInput!.down(view,[1,2,0],false,tools.handles.find(handle=>handle.path===path))).toBe(true);
+    views.drawingInput!.move(view,[3,4,0]);views.drawingInput!.up(view,[3,4,0]);
+    await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([3,4,123]));
+    await f.docs.history('undo');
+    expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([1,2,123]);
+    await f.docs.objectEdit(doc,[{type:'delete',id:row.id}]);
+    await vi.waitFor(()=>expect(tools.handles).toEqual([]));
+    expect(tools.editing).toBeUndefined();
+});
+
+it('cancels prepared native edits before publication without consuming identities', async () => {
+    const f=fixture();await f.service.create('drawing-test',geo('0 0 retained\n'),'Retained');
+    const original=f.service.sources.get('drawing-test')!.text,controller=new AbortController();
+    let release!:()=>void,prepared!:()=>void;
+    const waiting=new Promise<void>(resolve=>prepared=resolve),gate=new Promise<void>(resolve=>release=resolve);
+    f.request.mockImplementation(async operation=>{const reply=f.run(operation);if(operation.type==='prepare'){prepared();await gate;}return reply;});
+    const mutation=f.service.change({type:'append',mapId:'drawing-test',longitude:1,latitude:1,description:'Cancelled'},controller.signal);
+    await waiting;controller.abort();release();
+    await expect(mutation).rejects.toMatchObject({name:'AbortError'});
+    expect(f.service.sources.get('drawing-test')!.text).toBe(original);
+    expect(await f.service.rows('drawing-test',0,5)).toHaveLength(1);
+    await f.service.change({type:'append',mapId:'drawing-test',longitude:2,latitude:2,description:'Committed'});
+    expect((await f.service.rows('drawing-test',0,5))[1].id).toBe('2');
+});
+
+it('rejects stale document targets after automatic save and switching',async()=>{
+ const f=documentFixture(),first=await f.docs.create('geojson','First',geo('0 0 a\n'));
+ const target=f.docs.captureTarget()!;const second=await f.docs.create('geojson','Second',geo('1 1 b\n'));
+ expect(first.saved).toBe(true);expect(f.docs.activeId).toBe(second.mapId);expect(()=>f.docs.assertTarget({...target,revision:0})).toThrow();
+ await expect(f.docs.history('undo',first.mapId)).rejects.toThrow('active drawing');
+ await f.docs.selectObject(second.mapId,'1');await f.docs.objectEdit(second,[{type:'delete',id:'1'}]);await f.docs.history('undo');expect(await f.service.rows(second.mapId,0,5)).toHaveLength(1);
+});
+
+it('keeps the active document and continuation when automatic save fails',async()=>{
+ const f=toolFixture();f.tools.start();await vi.waitFor(()=>expect(f.tools.preparing).toBe(false));f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();f.tools.start();
+ const first=f.docs.activeDocument!,second=await f.docs.create('geojson','Second',geo('2 2 b\n'),true,{openEditor:false});
+ const write=vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new DOMException('Full','QuotaExceededError');});
+ await expect(f.docs.openTray(second.mapId)).rejects.toThrow();expect(f.docs.activeId).toBe(first.mapId);expect(f.tools.points).toHaveLength(2);expect(f.tools.active).toBe(true);expect(f.editors.hasSession(second.sessionId)).toBe(false);write.mockRestore();
+ await f.docs.openTray(second.mapId);expect(first.saved).toBe(true);expect(f.editors.hasSession(first.sessionId)).toBe(false);
+});
+
+it('enforces transfer Unicode, encoded-frame and cumulative UTF-8 limits without changing selection',async()=>{
+    const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
+    const f=documentFixture(),registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.docs]);
+    const call=(input:Record<string,unknown>)=>registry.execute('viewer_drawing_transfer',input) as Promise<any>;
+    const begun=await call({action:'begin',total:12_000_000});
+    await expect(call({action:'append',transferId:begun.transferId,offset:0,text:'\ud800'})).rejects.toThrow('Unicode');
+    await expect(call({action:'append',transferId:begun.transferId,offset:0,text:'\u0000'.repeat(16000)})).rejects.toThrow('byte budget');
+    const chunk='界'.repeat(15000);let offset=0;
+    while((offset+chunk.length)*3<=32*1024*1024){const next=await call({action:'append',transferId:begun.transferId,offset,text:chunk});offset=next.offset;}
+    await expect(call({action:'append',transferId:begun.transferId,offset,text:chunk})).rejects.toThrow('byte budget');
+    const status=await call({action:'status',transferId:begun.transferId});expect(status.bytes).toBe(offset*3);expect(status.offset).toBeLessThan(12_000_000);
+    expect((await call({action:'cancel',transferId:begun.transferId})).outcome).toBe('not_applied');
+    expect(f.docs.activeId).toBe('');expect(f.docs.documents.size).toBe(0);
+});
+
+it('moves a selected vertex by destination click, preserves height, cancels and deletes through shared history',async()=>{
+    const f=documentFixture();
+    const views={drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+    const tools=new DrawingToolsService(f.owners.drawing,f.service,f.docs,views,f.owners.viewSettings);
+    disposers.push(()=>tools.ngOnDestroy());
+    const doc=await f.docs.create('geojson','Click placement',JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:[1,2,123]},properties:{}}));
+    await f.docs.openTray(doc.mapId);const row=(await f.service.rows(doc.mapId,0,1))[0];
+    await f.docs.objectEdit(doc,[{type:'author',id:row.id,value:{version:2,kind:'ordinary'}}]);await tools.editTarget(doc.mapId,row.id);
+    const view=f.owners.viewSettings.viewIdAt(0),path=tools.handles[0].path;
+    await f.docs.selectObject(doc.mapId,row.id,path);tools.placeSelectedVertex();expect(tools.placingVertex).toBe(true);
+    expect(tools.canDeleteFocusedVertex).toBe(false);
+    views.drawingInput!.move(view,[3,4,0]);tools.cancelGesture();expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([1,2,123]);
+    tools.placeSelectedVertex();expect(views.drawingInput!.down(view,[3,4,0])).toBe(true);views.drawingInput!.up(view,[3,4,0]);
+    await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([3,4,123]));
+    await vi.waitFor(()=>expect(tools.editing?.object.revision).toBe(f.service.sources.get(doc.mapId)!.summary.revision));
+    views.drawingInput!.down(view,[3,4,123],false,tools.handles.find(handle=>handle.path===path));views.drawingInput!.up(view,[3,4,123]);
+    await vi.waitFor(()=>expect(tools.canDeleteFocusedVertex).toBe(true));await tools.deleteSelectedVertex();
+    expect((await f.service.rows(doc.mapId,0,5))).toEqual([]);await f.docs.history('undo');expect((await f.service.rows(doc.mapId,0,5))).toHaveLength(1);
+});
+
+it('edits imported XYZ vertices in either projection without rewriting on view changes',async()=>{
+ const f=toolFixture();const coordinates=[[0,0,0],[.001,0,10],[0,.001,20],[0,0,0]];
+ const doc=await f.docs.create('geojson','Tilted import',JSON.stringify({type:'Feature',geometry:{type:'Polygon',coordinates:[coordinates]},properties:{}}));
+ await f.tools.editTarget(doc.mapId,'1');const before=doc.draft;expect(f.tools.active).toBe(true);
+ f.owners.viewSettings.mode2dState.next(0,false);expect(f.tools.compatibleView).toBe(true);expect(doc.draft).toBe(before);
+ const handle=f.tools.handles[1];f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.002,0,10]);await f.input.up(f.view,[.002,0,10]);await f.tools.pause();
+ expect(JSON.parse(doc.draft).features[0].geometry.coordinates[0][1]).toEqual([.002,0,10]);
+});
+
+it('edits one vertex height provisionally and continues the same free 3D polygon',async()=>{
+    const f=documentFixture();f.owners.viewSettings.mode2dState.next(0,false);
+    const views={drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+    const tools=new DrawingToolsService(f.owners.drawing,f.service,f.docs,views,f.owners.viewSettings);disposers.push(()=>tools.ngOnDestroy());
+    await tools.select('polygon');const view=f.owners.viewSettings.viewIdAt(0);
+    const points:[[number,number,number],[number,number,number],[number,number,number]]=[[11,48,125],[11.001,48,132],[11.001,48.001,120]];
+    for(const p of points)views.drawingInput!.click(view,p);
+    await vi.waitFor(()=>expect(tools.pendingUpdates).toBe(false));
+    const doc=f.docs.activeDocument!,before=doc.draft,id=JSON.parse(doc.draft).features[0]['erdblick:objectId'];
+    expect(f.service.sources.get(doc.mapId)?.hidden).toBe(true);
+    tools.setElevation(140);expect(tools.points).toEqual(points);
+    const handle=tools.handles.find(item=>item.path==='/erdblick:drawing/points/1')!;
+    views.drawingInput!.down(view,handle.position,false,handle);views.drawingInput!.up(view,handle.position);
+    tools.beginHeightEdit();tools.previewHeight(150);
+    expect(doc.draft).toBe(before);tools.cancelHeightEdit();expect(tools.points).toEqual(points);
+    tools.beginHeightEdit();tools.previewHeight(147);await tools.applyHeightEdit();
+    expect(tools.points).toEqual([points[0],[11.001,48,147],points[2]]);
+    expect(tools.elevation).toBe(140);
+    views.drawingInput!.click(view,[11,48.001,140]);await tools.pause();
+    const feature=JSON.parse(doc.draft).features[0];
+    expect(feature['erdblick:objectId']).toBe(id);expect(feature['erdblick:drawing'].points).toHaveLength(4);
+    expect(feature['erdblick:drawing'].surface.triangles.length).toBeGreaterThan(0);
+    expect(tools.areaSquareMeters).toBeGreaterThan(0);
+    expect(await f.docs.save(f.docs.activeDocument!)).toBe(true);
+    expect(f.service.sources.get(doc.mapId)?.hidden).toBe(false);
+});
+
+it('centers accepted geometry while cancelling only a provisional height edit and keeping continuation',async()=>{
+    const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,false);
+    const move=vi.fn();f.views.moveToRectangleTopic.subscribe(move);
+    await f.tools.select('polyline');f.input.click(f.view,[11,48,125]);f.input.click(f.view,[11.001,48,130]);
+    await vi.waitFor(()=>expect(f.tools.pendingUpdates).toBe(false));
+    const doc=f.docs.activeDocument!,before=doc.draft,id=(await f.service.rows(doc.mapId,0,1))[0].id;
+    f.tools.beginHeightEdit();f.tools.previewHeight(200);expect(f.tools.heightEdit).toBeDefined();
+    await f.tools.fitObject(doc.mapId,id,f.view);
+    expect(move).toHaveBeenCalledOnce();expect(f.tools.heightEdit).toBeUndefined();expect(f.tools.active).toBe(true);expect(doc.draft).toBe(before);
+    f.input.click(f.view,[11.002,48,140]);await f.tools.pause();
+    expect((await f.service.rows(doc.mapId,0,1))[0].id).toBe(id);
+    expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].points).toHaveLength(3);
+});
+
+it('recovers incomplete XYZ controls and the next height without plane state',async()=>{
+ const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,false);await f.tools.select('polygon');f.input.click(f.view,[11,48,125]);f.input.click(f.view,[11.001,48,132]);f.tools.setElevation(140);await f.tools.pause();f.docs.flushPersistence();
+ const pending=f.docs.activeDocument!.pendingObject!;expect(pending.authoring.points).toHaveLength(2);expect(pending.placement).toEqual({mode:'height',height:140});
+ const restored=toolFixture();restored.owners.viewSettings.mode2dState.next(0,false);await restored.docs.restore();restored.tools.start();await vi.waitFor(()=>expect(restored.tools.points).toHaveLength(2));
+ expect(restored.tools.elevation).toBe(140);restored.input.click(restored.view,[11,48.001,140]);await restored.tools.pause();
+ const author=JSON.parse(restored.docs.activeDocument!.draft).features[0]['erdblick:drawing'];expect(author.points).toEqual([[11,48,125],[11.001,48,132],[11,48.001,140]]);expect(author.plane).toBeUndefined();expect(author.space).toBeUndefined();
+});
+
+it('persists height placement and rejects removed plane API fields',async()=>{
+ const {AppActionRegistry}=await import('../../../app/action/action-registry.service');const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,false);
+ const registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.tools]);
+ await registry.execute('viewer_drawing_tool',{action:'start',mode:'polygon',viewId:f.view});f.input.click(f.view,[11,48,125]);await f.tools.pause();
+ const result:any=await registry.execute('viewer_drawing_tool',{action:'configure',elevation:147});expect(result.measurementBasis).toBe('physical');expect(f.docs.activeDocument!.pendingObject?.placement?.height).toBe(147);
+ expect(()=>registry.execute('viewer_drawing_tool',{action:'configure',plane:{method:'horizontal',origin:[11,48,0]}})).toThrow();expect(f.tools.points).toEqual([[11,48,125]]);
+});
+
+
+describe('Independent native preview publication', () => {
+    const request = (cursor: number, visible = true) => JSON.stringify({
+        authoring: {version:2, kind: 'polyline', points: [[11,48,100]]},
+        cursor: [cursor,48,100], visible, color: '#2266cc', toleranceMeters: 20
+    });
+
+    it('delivers preview and commit subsets in their mutation reply without a filter round trip', async () => {
+        const f = fixture();
+        for (const preview of [true, false]) {
+            const mapId = preview ? 'preview' : 'document';
+            await f.service.create(mapId, EMPTY_DRAWING, mapId, preview);
+            const deliveries: TileSubsetDelivery[] = [];
+            const ref = f.service.subscribe({...definition, mapId}, coverage, {
+                onTile: tile => { deliveries.push(tile); return {status:'accepted', valueVersion:deliveries.length}; }
+            });
+            await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+            f.request.mockClear();
+            for (let i = 0; i < 2; ++i) {
+                if (preview) await f.service.updatePreview(mapId, request(12 + i), () => true);
+                else await f.service.change({type:'replace', mapId, text:geo(`${i} 0 point`)});
+                expect(deliveries).toHaveLength(2 + i);
+                expect(deliveries.at(-1)!.generation).toBe(ref.generation);
+                expect(ref.pendingPartitionCount).toBe(0);
+                const tile = uint8ArrayToWasmOrThrow(bytes => f.parser.readTileSubsetLayer(bytes), deliveries.at(-1)!.blob);
+                expect(tile.numEntries()).toBeGreaterThan(0); tile.delete();
+            }
+            expect(f.request.mock.calls.some(([operation]) => operation.type === 'filter')).toBe(false);
+        }
+    });
+
+    it.each(['replace', 'release', 'suspend'] as const)('rejects batched subsets after subscription %s', async change => {
+        const f = fixture();
+        await f.service.create('preview', EMPTY_DRAWING, 'Preview', true);
+        const deliveries: TileSubsetDelivery[] = [];
+        const ref = f.service.subscribe({...definition, mapId:'preview'}, coverage, {
+            onTile: tile => { deliveries.push(tile); return {status:'accepted', valueVersion:deliveries.length}; }
+        });
+        await vi.waitFor(() => expect(deliveries).toHaveLength(1));
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        f.request.mockImplementationOnce(async operation => { const reply = f.run(operation); await gate; return reply; });
+        const pending = f.service.updatePreview('preview', request(12), () => true);
+        if (change === 'replace') ref.replace({...definition, mapId:'preview', channels:[{
+            ...definition.channels[0], featureFilter:'false'
+        }]}, coverage);
+        else ref[change]();
+        release(); await pending;
+        if (change === 'replace') {
+            await vi.waitFor(() => expect(deliveries.length).toBeGreaterThan(1));
+            for (const delivery of deliveries.slice(1)) expect(delivery.numEntries).toBe(0);
+        } else expect(deliveries).toHaveLength(1);
+    });
+
+    it('rejects retired worker results before refreshing subscriptions or readouts', async () => {
+        const f = fixture();
+        const source = await f.service.create('preview', EMPTY_DRAWING, 'Preview', true);
+        await f.service.updatePreview('preview', request(12), () => true);
+        const accepted = source.summary, dictionaryCalls = f.maps.installVirtualDictionary.mock.calls.length;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        f.request.mockImplementationOnce(async operation => { const reply = f.run(operation); await gate; return reply; });
+        let current = true;
+        const pending = f.service.updatePreview('preview', request(13), () => current);
+        current = false; release();
+        expect(await pending).toBeUndefined();
+        expect(source.summary).toBe(accepted);
+        expect(f.maps.installVirtualDictionary).toHaveBeenCalledTimes(dictionaryCalls);
+        await f.service.updatePreview('preview', request(14, false), () => true);
+        expect(source.summary.rowCount).toBe(0);
+        expect(source.text).toBe(EMPTY_DRAWING);
+    });
+
+    it('restores a preview in its own worker and leaves accepted documents alone', async () => {
+        const f = fixture();
+        await f.service.create('document', geo('0 0 saved'), 'Document');
+        await f.service.create('preview', EMPTY_DRAWING, 'Preview', true);
+        await f.service.updatePreview('preview', request(12), () => true);
+        f.request.mockImplementationOnce(async () => { f.crash(true); throw new DrawingWorkerStoppedError('stopped'); });
+        const reply = await f.service.updatePreview('preview', request(12.1), () => true);
+        expect(reply?.metrics?.lengthMeters).toBeGreaterThan(70000);
+        expect(f.maps.removeVirtualSource).toHaveBeenCalledWith('preview', true);
+        expect(f.maps.removeVirtualSource).not.toHaveBeenCalledWith('document', true);
+        expect(f.maps.registerVirtualSource.mock.calls.at(-1)![0]).toMatchObject({renderLane:'drawing-preview', transient:true});
+        expect((await f.service.rows('document', 0, 1))[0].description).toBe('saved');
+    });
+
+    it('never uses a preview update to replace an accepted GeoJSON document', async () => {
+        const f = fixture();
+        await f.service.create('document', EMPTY_DRAWING, 'Document');
+        expect(() => f.run({type:'preview', mapId:'document', text:request(12)})).toThrow('transient');
+    });
+
+    it('does not restart a worker after its owner is destroyed during recovery', async () => {
+        const f = fixture();
+        await f.service.create('preview', EMPTY_DRAWING, 'Preview', true);
+        await f.service.updatePreview('preview', request(12), () => true);
+        let requestsAtClose = 0;
+        f.service.recovered.subscribe(() => { f.service.ngOnDestroy(); requestsAtClose = f.request.mock.calls.length; });
+        f.request.mockImplementationOnce(async () => { f.crash(true); throw new DrawingWorkerStoppedError('stopped'); });
+        await expect(f.service.updatePreview('preview', request(13), () => true)).rejects.toThrow('closed');
+        expect(f.request.mock.calls.length).toBe(requestsAtClose);
+    });
+
+    it.each(['Escape', 'mode change'])('coalesces cursor work and rejects a delayed tail after %s', async reason => {
+        const f = documentFixture();
+        const views = {drawingChanged:new Subject(),drawingViewBounds:new Map(),viewStateChanged:new Subject(),setMapLayerVisibility:vi.fn()} as unknown as MapViewService;
+        const tools = new DrawingToolsService(f.owners.drawing,f.service,f.docs,views,f.owners.viewSettings);
+        disposers.push(()=>tools.ngOnDestroy());
+        await tools.select('distance');
+        const view = f.owners.viewSettings.viewIdAt(0);
+        views.drawingInput!.click(view,[0,0]);
+        views.drawingInput!.click(view,[.001,0]);
+        await tools.pause(); tools.start();
+        const evaluate = vi.spyOn(coreLib,'drawingEvaluate');
+        const handles = vi.fn(); views.drawingChanged.subscribe(handles);
+        const update = f.service.updatePreview.bind(f.service);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve=>{release=resolve;});
+        const spy = vi.spyOn(f.service,'updatePreview').mockImplementationOnce(async (...args)=>{await gate;return update(...args);});
+        for(let i=0;i<100;++i)views.drawingInput!.move(view,[.002+i/100000,0]);
+        await vi.waitFor(()=>expect(spy).toHaveBeenCalledTimes(1));
+        expect(evaluate).not.toHaveBeenCalled();
+        if (reason === 'Escape') tools.finish();
+        else {
+            f.owners.viewSettings.mode2dState.next(0, false);
+            views.viewStateChanged.next(ViewRecalculationReason.Viewport);
+        }
+        release(); await tools.pause();
+        expect(tools.tailMeters).toBe(0);
+        expect(tools.active).toBe(false);
+        expect(evaluate.mock.calls).toHaveLength(reason==='Escape'?0:1);
+        expect(evaluate.mock.calls.every(([request])=>JSON.parse(String(request)).action==='segment-handles')).toBe(true);
+        expect(handles.mock.calls.length).toBeLessThan(10);
+        expect([...f.service.sources.values()].find(source=>source.preview)?.summary.rowCount).toBe(0);
+        expect(tools.totalMeters).toBeGreaterThan(100);
+    });
+});
+
+/** Authored controls and ordinary imports deliberately coexist in one editing document. */
+function helperSource():string {const source:any={type:'FeatureCollection',foreign:'exact-foreign-integer',features:[
+    {type:'Feature',properties:{name:'Ring'},geometry:null,'erdblick:drawing':{version:2,kind:'polygon',points:[[0,0,10],[.001,0,20],[0,.001,30]]}},
+    {type:'Feature',properties:{name:'Label'},geometry:null,'erdblick:drawing':{version:2,kind:'annotation',text:'Original label',points:[[.002,.002,75]]}},
+    {type:'Feature',properties:{name:'Imported'},geometry:{type:'Polygon',coordinates:[[[.01,0,1],[.02,0,2],[.02,.01,3],[.01,0,1]]]}}
+]};
+    for(const feature of source.features)if(feature['erdblick:drawing']){const result=JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:feature['erdblick:drawing']})));feature.geometry=result.geometry;feature['erdblick:drawing']=result.authoring;}
+    return JSON.stringify(source).replace('"exact-foreign-integer"','9223372036854775807');
+}
+
+describe('Shared drawing helpers and native control rows',()=>{
+    it('selects imported vertices read-only and enters editing without inserting authoring metadata',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
+        const before=doc.draft;await f.tools.editTarget(doc.mapId,'3',{active:false});
+        const handle=f.tools.handles[0];expect(handle.path).toBe('/geometry/coordinates/0/0');
+        f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.03,.03]);f.input.up(f.view,[.03,.03]);
+        await vi.waitFor(()=>expect(f.docs.selectedPath).toBe(handle.path));
+        expect(doc.draft).toBe(before);expect(f.tools.active).toBe(false);expect(f.tools.helpers.hasOpen).toBe(false);expect(f.tools.editing?.readOnly).toBe(true);
+        await f.tools.openSelectedHelpers();await vi.waitFor(()=>expect(f.tools.helpers.helpers[0].rows.length).toBe(1));
+        expect(f.tools.active).toBe(true);expect(doc.draft).toBe(before);expect(f.tools.editing?.readOnly).toBe(false);
+        expect(JSON.parse(doc.draft).features[2]['erdblick:drawing']).toBeUndefined();
+        f.tools.escape();expect(f.tools.helpers.hasOpen).toBe(false);expect(f.docs.selectedPath).toBe(handle.path);expect(f.tools.active).toBe(true);
+        f.tools.escape();expect(f.tools.active).toBe(false);await f.tools.openSelectedHelpers();expect(f.tools.helpers.hasOpen).toBe(true);
+    });
+
+    it('shares an exact XYZ draft between object and child helpers, commits once, and preserves foreign integers',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
+        await f.tools.editTarget(doc.mapId,'1');
+        const vertex=f.tools.handles.find(handle=>handle.path==='/erdblick:drawing/points/0')!;
+        f.input.down(f.view,vertex.position,true,vertex);f.input.up(f.view,vertex.position);
+        await vi.waitFor(()=>expect(f.docs.selection.size).toBe(2));expect(f.tools.helpers.hasOpen).toBe(false);
+        await f.tools.openSelectedHelpers();await vi.waitFor(()=>expect(f.tools.helpers.helpers.every(helper=>!helper.loading)).toBe(true));
+        expect(f.tools.helpers.helpers).toHaveLength(2);
+        const fields=f.tools.helpers,parent=fields.helpers.find(helper=>helper.target.kind==='object')!,child=fields.helpers.find(helper=>helper.target.kind==='vertex')!;
+        const row=child.rows[0],revision=child.revision,before=doc.draft,edit=vi.spyOn(f.docs,'objectEdit');
+        fields.input(doc.mapId,'1',revision,row,row.fields[0].path,0,'0.000123456789012345');
+        fields.input(doc.mapId,'1',revision,row,row.fields[0].path,2,'-4.25');
+        expect(fields.values(doc.mapId,'1',parent.rows[0],row.fields[0].path)).toEqual(['0.000123456789012345',row.fields[0].values[1],'-4.25']);
+        expect(doc.draft).toBe(before);await fields.apply();expect(edit).toHaveBeenCalledTimes(1);
+        expect(doc.draft).toContain('9223372036854775807');
+        expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].points[0]).toEqual([.000123456789012345,0,-4.25]);
+        expect(f.docs.selection.size).toBe(2);await f.docs.history('undo');expect(doc.draft).toBe(before);
+    });
+
+    it('applies valid fields before Save/switch and retains invalid fields when switching fails',async()=>{
+        const f=documentFixture(),first=await f.docs.create('geojson','First',helperSource()),fields=new DrawingHelpersController(f.docs);
+        disposers.push(()=>fields.destroy());
+        const second=await f.docs.create('geojson','Second',geo('2 3 second'),true,{openEditor:false});
+        const page=await f.service.controls(first.mapId,{id:'2'}),row=page.entries[0];
+        await f.docs.selectTarget({mapId:first.mapId,objectId:'2',kind:'annotation',path:row.path});fields.openSelection();
+        fields.inputText(first.mapId,'2',page.revision,row,'Saved label');expect(f.docs.dirty(first)).toBe(true);
+        expect(await f.docs.save(first)).toBe(true);expect(f.docs.dirty(first)).toBe(false);
+        const next=await f.service.controls(first.mapId,{id:'2'});
+        fields.input(first.mapId,'2',next.revision,next.entries[0],row.fields[0].path,1,'-');
+        await expect(f.docs.selectDocument(second.mapId)).rejects.toThrow('finite number');expect(f.docs.activeId).toBe(first.mapId);
+        expect(fields.pending(first.mapId)).toBe(true);expect(fields.hasOpen).toBe(true);
+        fields.input(first.mapId,'2',next.revision,next.entries[0],row.fields[0].path,1,'0.004');
+        await f.docs.selectDocument(second.mapId);expect(fields.hasOpen).toBe(false);expect(f.docs.activeId).toBe(second.mapId);
+        expect(JSON.parse(f.service.sources.get(first.mapId)!.text).features[1]['erdblick:drawing'].points[0][1]).toBe(.004);
+        expect(JSON.parse(localStorage.getItem('drawingDocumentData:'+first.mapId)!).source).toContain('Saved label');
+    });
+
+    it('retains invalid/stale drafts and never lets a conflicting operation silently discard them',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());await f.tools.editTarget(doc.mapId,'2');await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers[0].rows).toHaveLength(1));
+        const fields=f.tools.helpers,helper=fields.helpers[0],row=helper.rows[0];
+        fields.inputText(doc.mapId,'2',helper.revision,row,'界'.repeat(1366));await expect(fields.apply()).rejects.toThrow('UTF-8');
+        expect(f.input.down(f.view,[.002,.002,75],false,f.tools.handles[0])).toBe(true);expect(f.input.configuration(f.view)?.capturing).toBe(false);
+        await expect(f.docs.objectEdit(doc,[{type:'set',id:'2',path:'/properties/name',value:'Conflicting'}])).rejects.toThrow('pending fields');
+        fields.inputText(doc.mapId,'2',helper.revision,row,'Keep this correction');
+        f.editors.updateSessionSource(doc.sessionId,doc.draft.replace('Original label','Externally edited'));await f.docs.validate(doc);
+        await expect(fields.apply()).rejects.toThrow('changed');expect(fields.text(doc.mapId,'2',row)).toBe('Keep this correction');
+        f.tools.helpers.dismiss();expect(fields.pending(doc.mapId)).toBe(false);expect(doc.draft).toContain('Externally edited');
+    });
+
+    it('adds closing polygon curves and safely invalidates changed child addresses',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());await f.tools.editTarget(doc.mapId,'1');
+        await f.docs.selectTarget({mapId:doc.mapId,objectId:'1',kind:'segment',path:'segment/2'});await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers[0].rows).toHaveLength(1));
+        const helper=f.tools.helpers.helpers[0],row=helper.rows[0];expect(row.curve).toEqual({index:2,enabled:false});
+        await f.tools.helpers.action(doc.mapId,'1',helper.revision,row,'curve');
+        expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].curves['2']).toHaveLength(2);
+        expect(f.docs.selection.targets).toMatchObject([{kind:'object',objectId:'1'}]);
+        await f.docs.history('undo');expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].curves).toBeUndefined();
+    });
+
+    it('keeps one native transaction and immediate helper fields while a secondary selected label is dragged',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());await f.tools.editTarget(doc.mapId,'2');
+        const label=f.tools.handles[0];await f.docs.selectTarget({mapId:doc.mapId,objectId:'2',kind:'annotation',path:label.path});
+        await f.docs.selectTarget({mapId:doc.mapId,objectId:'1',kind:'object',path:''},'add');await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers.every(helper=>!helper.loading)).toBe(true));
+        const edits=vi.spyOn(f.docs,'objectEdit'),requests=vi.spyOn(f.service,'controls');
+        f.input.down(f.view,label.position,false,label);f.input.move(f.view,[.0025,.0025,90]);f.input.up(f.view,[.0025,.0025,90]);
+        await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[1]['erdblick:drawing'].points[0]).toEqual([.0025,.0025,75]));
+        expect(edits).toHaveBeenCalledTimes(1);expect(f.docs.selection.size).toBe(2);
+        await vi.waitFor(()=>expect(f.tools.pendingUpdates).toBe(false));
+        const current=f.tools.handles[0];requests.mockClear();
+        f.input.down(f.view,current.position,false,current);
+        for(let i=0;i<20;i++)f.input.move(f.view,[.0025+i*.00001,.0025,75]);
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const helper=f.tools.helpers.helpers.find(helper=>helper.target.kind==='annotation')!,row=helper.rows[0];
+        expect(Number(f.tools.helpers.values(doc.mapId,'2',row,row.fields[0].path)[0])).toBeCloseTo(.00269,9);
+        expect(requests).not.toHaveBeenCalled();f.tools.escape();
+        expect(f.input.configuration(f.view)?.capturing).toBe(false);expect(f.docs.selection.size).toBe(2);
+    });
+
+    it('uses the same typed selection and control descriptors through automation, including closure aliases',async()=>{
+        const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource()),registry=new AppActionRegistry(f.persistence);
+        registry.registerContributors([f.docs,f.tools]);const revision=f.service.sources.get(doc.mapId)!.summary.revision;
+        const targets:DrawingTarget[]=[{mapId:doc.mapId,objectId:'3',kind:'vertex',path:'/geometry/coordinates/0/3'},
+            {mapId:doc.mapId,objectId:'2',kind:'annotation',path:'/erdblick:drawing/text'}];
+        const result:any=await registry.execute('viewer_drawing_presentation',{action:'select',viewId:f.view,revision,targets});
+        expect(result.targets[0].path).toBe('/geometry/coordinates/0/0');expect(result.active).toBe(false);expect(result.total).toBe(2);
+        await registry.execute('viewer_drawing_presentation',{action:'edit',viewId:f.view});expect(f.tools.helpers.helpers).toHaveLength(2);
+        const controls:any=await registry.execute('viewer_drawing_branch',{mapId:doc.mapId,objectId:'1',revision,controls:true,count:2});
+        expect(controls.branch.entries).toHaveLength(2);expect(controls.branch.nextOffset).toBe(2);
+        await expect(registry.execute('viewer_drawing_presentation',{action:'select',viewId:f.view,revision:revision+1,targets})).rejects.toThrow();
+        expect(f.docs.selection.size).toBe(2);expect(f.service.sources.get(doc.mapId)!.summary.revision).toBe(revision);
+    });
+});
+
+it('discards unapplied fields through the direct Editor boundary even when accepted text already equals its saved baseline',async()=>{
+    const f=toolFixture(),doc=await f.docs.create('geojson','Saved',helperSource(),true);await f.tools.editTarget(doc.mapId,'2');await f.tools.openSelectedHelpers();
+    await vi.waitFor(()=>expect(f.tools.helpers.helpers[0].rows).toHaveLength(1));
+    const helper=f.tools.helpers.helpers[0],row=helper.rows[0];f.tools.helpers.inputText(doc.mapId,'2',helper.revision,row,'Do not save this');
+    expect(f.docs.dirty(doc)).toBe(true);await f.docs.discard(doc);expect(f.tools.helpers.pending(doc.mapId)).toBe(false);expect(f.docs.dirty(doc)).toBe(false);
+    expect(await f.docs.save(doc)).toBe(true);expect(doc.draft).not.toContain('Do not save this');
+});
+
+it('never applies a toolbar segment action to another object after a different helper becomes primary',async()=>{
+    const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
+    await f.docs.objectEdit(doc,[{type:'insert',feature:{type:'Feature',properties:{name:'Second path'},geometry:null,'erdblick:drawing':{version:2,kind:'polyline',points:[[.01,0,1],[.02,0,2]]}}}]);
+    const first:DrawingTarget={mapId:doc.mapId,objectId:'1',kind:'segment',path:'segment/0'};
+    await f.docs.selectTarget(first);await f.docs.selectTarget({mapId:doc.mapId,objectId:'4',kind:'object',path:''},'add');await f.tools.openSelectedHelpers();
+    expect(f.tools.editing?.object.id).toBe('4');f.docs.focusTarget(first);const before=doc.draft;
+    expect(f.tools.selectedSegment).toBeUndefined();await f.tools.curveSegment(true);expect(doc.draft).toBe(before);
+});
+
+it('previews a plain imported ring drag without writing authoring metadata',async()=>{
+    const f=toolFixture(),doc=await f.docs.create('geojson','Imported',helperSource());await f.tools.editTarget(doc.mapId,'3');
+    const before=doc.draft,handle=f.tools.handles[0],notice=vi.spyOn(f.docs,'notify');
+    f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.009,.001,1]);
+    await vi.waitFor(()=>expect([...f.service.sources.values()].some(source=>source.preview&&source.summary.rowCount>0)).toBe(true));
+    expect(doc.draft).toBe(before);expect(notice.mock.calls.filter(([scope,text])=>scope==='preview'&&!!text)).toEqual([]);
+    f.input.up(f.view,[.009,.001,1]);await f.tools.pause();
+    const feature=JSON.parse(doc.draft).features[2];expect(feature['erdblick:drawing']).toBeUndefined();
+    expect(feature.geometry.coordinates[0][0]).toEqual([.009,.001,1]);expect(feature.geometry.coordinates[0].at(-1)).toEqual([.009,.001,1]);
+});
+
+it('changes ellipse height atomically from either shared control, including delta and undo',async()=>{
+    const f=toolFixture(),evaluated=JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:{version:2,kind:'ellipse',points:[[0,0,20],[.001,.001,20]]}})));
+    const doc=await f.docs.create('geojson','Ellipse',JSON.stringify({type:'Feature',properties:{},geometry:evaluated.geometry,'erdblick:drawing':evaluated.authoring}));
+    const fields=f.tools.helpers,before=doc.draft,edits=vi.spyOn(f.docs,'objectEdit');
+    for(const index of [0,1]){
+        const page=await f.service.controls(doc.mapId,{id:'1'}),row=page.entries[index];
+        fields.inputDelta(doc.mapId,'1',page.revision,row,row.fields[0].path,'5.25');await fields.apply();
+        expect((await f.service.branch(doc.mapId,{id:'1',editing:true})).object!.feature['erdblick:drawing']!.points!.map(point=>point[2])).toEqual([25.25,25.25]);
+        await f.docs.history('undo');expect(doc.draft).toBe(before);
+    }
+    expect(edits).toHaveBeenCalledTimes(2);
+});
+
+describe('Shared shape editing feedback',()=>{
+    it('can change tools after placing and editing a single point',async()=>{
+        const f=toolFixture();await f.tools.select('point');f.input.click(f.view,[0,0]);await f.tools.pause();
+        await f.tools.openSelectedHelpers();await f.tools.select('pen');
+        expect(f.tools.mode).toBe('pen');expect(f.tools.active).toBe(true);expect(f.tools.points).toHaveLength(0);
+        expect((await f.service.rows(f.docs.activeId,0,10))).toHaveLength(1);
+    });
+    for(const space of ['2d','3d'])it.each(['point','polyline','ellipse'])('edits %s controls with live fields, height and one undo in '+space,async kind=>{
+        const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,space==='2d');
+        const points=kind==='point'?[[0,0,20]]:kind==='ellipse'?[[0,0,20],[.001,.001,20]]:[[0,0,20],[.001,0,30],[.002,.001,35]];
+        const evaluated=JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:{version:2,kind,points}})));
+        const doc=await f.docs.create('geojson','Shape',JSON.stringify({type:'Feature',properties:{},geometry:evaluated.geometry,'erdblick:drawing':evaluated.authoring}),true,{openEditor:false});
+        const before=doc.draft;await f.tools.editTarget(doc.mapId,'1',{active:false});await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers[0]?.loading).toBe(false));
+        const helper=f.tools.helpers.helpers[0],row=helper.rows[0],handle=f.tools.handles[0];
+        await f.tools.setPlacement('map');
+        const edits=vi.spyOn(f.docs,'objectEdit'),reads=vi.spyOn(f.service,'controls');
+        f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.0001,.0002,55]);
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const expected=[.0001,.0002,space==='2d'?20:55];
+        expect(f.tools.helpers.values(doc.mapId,'1',row,row.fields[0].path).map(Number)).toEqual(expected);
+        expect(reads).not.toHaveBeenCalled();expect(edits).not.toHaveBeenCalled();
+        if(kind==='ellipse'){
+            expect(f.tools.displayHandles[1].position[2]).toBe(expected[2]);
+            expect(Number(f.tools.helpers.values(doc.mapId,'1',helper.rows[1],helper.rows[1].fields[0].path)[2])).toBe(expected[2]);
+        }
+        f.input.up(f.view,expected as [number,number,number]);
+        await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0]['erdblick:drawing'].points[0]).toEqual(expected));
+        expect(edits).toHaveBeenCalledTimes(1);await f.tools.pause();await f.docs.history('undo');expect(doc.draft).toBe(before);
+        if(space==='3d'){
+            await f.tools.editTarget(doc.mapId,'1');await f.docs.selectTarget({mapId:doc.mapId,objectId:'1',kind:'vertex',path:handle.path});
+            expect(f.tools.heightTarget?.path).toBe(handle.path);f.tools.beginHeightEdit();f.tools.previewHeight(80);
+            await vi.waitFor(()=>expect(f.tools.heightEdit?.position[2]).toBe(80));f.tools.cancelHeightEdit();expect(doc.draft).toBe(before);
+        }
+    });
+
+    it('reuses the diamond helper for both curve controls without merging their selections',async()=>{
+        const f=toolFixture(),evaluated=JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:{version:2,kind:'polyline',points:[[0,0,0],[.001,0,0]],curves:{'0':[[.0003,.0002,0],[.0007,.0002,0]]}}})));
+        const doc=await f.docs.create('geojson','Curve',JSON.stringify({type:'Feature',properties:{},geometry:evaluated.geometry,'erdblick:drawing':evaluated.authoring}));
+        await f.tools.editTarget(doc.mapId,'1');
+        const targets=f.tools.handles.filter(handle=>handle.kind==='curve').map(handle=>({mapId:doc.mapId,objectId:'1',kind:'curve' as const,path:handle.path,position:handle.position}));
+        await f.docs.selectTarget(targets[0]);await f.docs.selectTarget(targets[1],'add');await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helpers[0]?.loading).toBe(false));
+        const helpers=f.tools.helpers;expect(helpers.helpers).toHaveLength(1);expect(f.docs.selection.size).toBe(2);
+        expect(helpers.helpers[0].target.path).toBe('segment/0');expect(helpers.helpers[0].anchor).toEqual(f.tools.handles.find(handle=>handle.kind==='segment')!.position);
+        helpers.focus(helpers.helpers[0]);expect(f.docs.selection.primary?.path).toBe(targets[1].path);
+        expect(targets.every(target=>helpers.isOpen(target))).toBe(true);helpers.dismissTarget(targets[0]);expect(helpers.hasOpen).toBe(false);
+        await f.tools.openSelectedHelpers();expect(helpers.helpers).toHaveLength(1);
+    });
+
+    it('opens a saved document for drawing without opening the raw Editor or allocating another source',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Map edit',geo('1 2 point'),true,{openEditor:false});
+        const open=vi.spyOn(f.workspace,'open'),count=f.docs.documents.size;
+        await f.tools.openDocument(doc.mapId);
+        expect(open).not.toHaveBeenCalled();expect(f.docs.documents.size).toBe(count);expect(f.tools.mode).toBe('select');expect(f.tools.active).toBe(true);expect(f.docs.trayVisible).toBe(true);
+    });
 });

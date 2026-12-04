@@ -618,7 +618,7 @@ export class MapLayerTree {
                 const options: StyleOptionNode[] = [];
                 for (const style of styleSheets) {
                     if (style.visible && style.featureLayerStyle?.hasLayerAffinity(layer.id)) {
-                        const visibleOptions = style.options.filter(option => !option.internal);
+                        const visibleOptions = style.options.filter(option => !option.internal && !(map.info.origin==='virtual' && layer.id==='Drawing' && !style.imported && !style.modified && /(?:^|\/)drawing-style\.yaml(?:[?#]|$)/.test(style.url) && option.id==='drawingColor' && map.info.drawingMissingColorCount===0));
                         for (const [index, option] of visibleOptions.entries()) {
                             options.push(new StyleOptionNode(
                                 layer.mapId,

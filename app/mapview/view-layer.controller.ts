@@ -129,7 +129,13 @@ export class ViewLayerController {
         this.coverage = new ViewLayerCoverage(
             level => viewState.visibleTileIdsForLevel(viewIndex, level),
             (layer, tiles) => tileStream.discoverObjectPartitions(layer, tiles),
-            () => this.scheduleReconcile()
+            () => this.scheduleReconcile(),
+            () => {
+                const state = viewState.viewStateFor(this.viewIndex), view = state?.viewport;
+                return view ? {west: view.west, south: view.south, width: view.width, height: view.height,
+                    metersPerPixel: state?.metersPerPixel ?? 1,
+                    measurementBasis: viewState.state.mode2dState.getValue(this.viewIndex) ? 'ground' : 'physical'} : undefined;
+            }
         );
         this.unregisterDiagnostics = diagnostics.register(
             viewIndex,
@@ -446,6 +452,8 @@ export class ViewLayerController {
     private viewportPresentationSignature(): string {
         const viewState = this.viewState.viewStateFor(this.viewIndex);
         const parts = [String(viewState?.coverageVersion ?? -1)];
+        if ([...this.mapInfo.mapgetLayers()].some(layer => layer.origin === 'virtual'))
+            parts.push(JSON.stringify(viewState?.viewport), String(viewState?.metersPerPixel),String(this.viewState.state.mode2dState.getValue(this.viewIndex)));
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {

@@ -166,6 +166,7 @@ export class MapViewState {
             this.showOccludedVerticesState,
             this.digitizationDirectionState,
             this.viewTileBordersState,
+            this.viewScaleState,
             this.viewTileGridModeState,
             this.viewTileGridLevelState,
             this.viewTileGridAutoLevelState,
@@ -339,6 +340,9 @@ export class MapViewState {
     readonly digitizationDirectionState = this.persistence.registerPerViewState<boolean>(
         {name: "digitizationDirection", defaultValue: false, schema: Boolish, urlParamName: "dd"}, () => this.viewIds
     );
+    readonly viewScaleState = this.persistence.registerPerViewState<boolean>({
+        name: 'mapScale', defaultValue: false, schema: Boolish, urlParamName: 'scale'
+    }, () => this.viewIds);
 
     readonly viewTileBordersState = this.persistence.registerPerViewState<boolean>(
         {

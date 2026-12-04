@@ -3,6 +3,7 @@
  * visible-tile array. Object layers discover members asynchronously at the
  * datasource’s association level, with expiry and retry scoped to this view.
  */
+import type {FilterSubscriptionCoverage} from "../mapdata/filter-subscription.model";
 import type {MapgetLayer} from "../mapdata/mapget-layer.model";
 import type {MapTileStreamService} from "../mapdata/map-tile-stream.service";
 import {tilePartition, type PartitionId} from "../mapdata/partition.model";
@@ -21,7 +22,8 @@ export class ViewLayerCoverage {
     constructor(
         private readonly visibleTiles: (level: number) => readonly number[],
         private readonly discover: MapTileStreamService["discoverObjectPartitions"],
-        private readonly scheduleReconcile: () => void
+        private readonly scheduleReconcile: () => void,
+        private readonly drawingViewport: () => FilterSubscriptionCoverage["drawingViewport"] = () => undefined
     ) {}
 
     dispose(): void {
@@ -150,11 +152,12 @@ export class ViewLayerCoverage {
         priorityPartitions: readonly PartitionId[]
     ): void {
         const previous = this.regularCoverageByLayer.get(layer);
-        if (previous?.partitions === partitions &&
+        if (layer.mapgetLayer.origin !== "virtual" && previous?.partitions === partitions &&
             previous.priorityPartitions === priorityPartitions) {
             return;
         }
-        layer.setPartitionCoverage(partitions, priorityPartitions);
+        layer.setPartitionCoverage(partitions, priorityPartitions, undefined,
+            layer.mapgetLayer.origin === "virtual" ? this.drawingViewport() : undefined);
         this.regularCoverageByLayer.set(layer, {
             partitions,
             priorityPartitions

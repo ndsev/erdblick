@@ -1,3 +1,4 @@
+import type {DrawingPosition, DrawingHandle} from '../drawing/drawing.model';
 import { type PointCloudPolicy, pointCloudPolicySchema } from "./point-cloud-policy.model";
 import { Injectable } from "@angular/core";
 import {
@@ -118,11 +119,29 @@ export class MapViewService implements AppActionContributor {
     private static readonly SEARCH_COVERAGE_TILE_LIMIT = 1 << 20;
 
     /** Optional full-UI drawing input owner, keyed by stable view identity. */
+    readonly mapScales = new Map<string, {width: number; meters: number}>();
+    readonly scaleChanged = new Subject<void>();
+    readonly drawingChanged = new Subject<void>();
+    readonly drawingViewBounds = new Map<string, () => DOMRect>();
+    /** Renderer-owned projection and focus, valid only for the captured canvas lifetime. */
+    readonly drawingViewGeometry = new Map<string, {
+        project(position: DrawingPosition): [number, number] | undefined;
+        metersPerPixel(position: DrawingPosition): number | undefined;
+        focus(): void;
+        improveView?():()=>void;
+    }>();
     drawingInput?: {
-        click(viewId: string, point: [number, number], shift?: boolean): boolean;
-        move(viewId: string, point?: [number, number], shift?: boolean): void;
-        down(viewId: string, point: [number, number], shift?: boolean): boolean;
-        up(viewId: string, point?: [number, number]): void;
+        labelReplacement?(viewId: string): import('./deck/gpu-scene.visualization').GpuLabelReplacement | undefined;
+        configuration(viewId: string): {active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; editedPosition?: DrawingPosition; excludeEditedObject?: boolean; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; handles: DrawingHandle[];
+            placement?:'height'|'map';heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
+        placementHint?(message:string):void;
+        diagnostic?(message: string): void;
+        snapTarget?(target: string): void;
+        select?(viewId:string, targets: {mapTileKey:string;featureId:string}[], position?:DrawingPosition,shift?:boolean): Promise<boolean>;
+        click(viewId: string, point: DrawingPosition, shift?: boolean): boolean;
+        move(viewId: string, point?: DrawingPosition, shift?: boolean): void;
+        down(viewId: string, point: DrawingPosition, shift?: boolean, handle?: DrawingHandle): boolean;
+        up(viewId: string, point?: DrawingPosition): void;
         cancel(): void;
         leave(viewId: string): void;
     };
@@ -133,7 +152,7 @@ export class MapViewService implements AppActionContributor {
     readonly moveToWgs84PositionTopic = new Subject<
         {targetView: number} & ({x: number; y: number; z?: number} | FeatureViewTarget)
     >();
-    readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle }>();
+    readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle; heightBounds?: [number,number] }>();
     readonly moveToLocationAreaTopic = new Subject<{ targetView: number; area: LocationArea }>();
     readonly clearLocationHighlightTopic = new Subject<number>();
     readonly locationBoundaryUnavailableTopic = new Subject<void>();
@@ -828,6 +847,9 @@ export class MapViewService implements AppActionContributor {
 
     /** Registers typed state readers and writers without exposing persistence keys. */
     registerControls(actions: AppActionRegistration): void {
+        actions.registerControl({name:'view.mapScale',description:'Show a local ground-distance scale using this view’s actual latitude, altitude and pitch.',
+            selectorSchema:z.strictObject({viewId:viewIdSchema}),valueSchema:z.boolean(),readable:true,writable:true,persistence:'url-and-local-storage',synchronization:'none'},
+            {read:selector=>this.state.viewScaleState.getValue(selector.viewId),write:(selector,value)=>this.state.viewScaleState.next(selector.viewId,value),defaultTargets:()=>this.state.viewIds.map(viewId=>({viewId}))});
         actions.registerControl(
             {
                 name: "app.preferences.rendering",

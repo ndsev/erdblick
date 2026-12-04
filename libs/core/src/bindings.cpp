@@ -637,12 +637,19 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::class_<DrawingSource>("DrawingSource")
         .constructor<std::string>()
         .function("replace", &DrawingSource::replace)
+        .function("preview", &DrawingSource::preview)
         .function("rows", &DrawingSource::rows)
         .function("describe", &DrawingSource::describe)
         .function("source", &DrawingSource::source)
         .function("checkpoint", &DrawingSource::checkpoint)
         .function("restore", &DrawingSource::restore)
         .function("editDescription", &DrawingSource::editDescription)
+        .function("editObjects", &DrawingSource::editObjects)
+        .function("stage", &DrawingSource::stage)
+        .function("commitStage", &DrawingSource::commitStage)
+        .function("cancelStage", &DrawingSource::cancelStage)
+        .function("object", &DrawingSource::object)
+        .function("branch", &DrawingSource::branch)
         .function("append", &DrawingSource::append)
         .function("join", &DrawingSource::join)
         .function("schema", &DrawingSource::schema)
@@ -651,6 +658,10 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("snapshot", &DrawingSource::snapshot);
     em::function("drawingDistance", &drawingDistance);
     em::function("drawingCoordinatesToGeoJson", &drawingCoordinatesToGeoJson);
+    em::function("drawingToOrdinary", &drawingToOrdinary);
+    em::function("drawingEvaluate", &drawingEvaluate);
+    em::function("drawingPointDistance", &drawingPointDistance);
+    em::function("drawingPlane", &drawingPlane);
     em::function("drawingToolGeoJson", &drawingToolGeoJson);
     em::function("drawingMetrics", &drawingMetrics);
     em::function("drawingSnap", &drawingSnap);
@@ -843,6 +854,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("channelSchema", &TileSubsetLayer::channelSchema)
         .function("entryRange", &TileSubsetLayer::entryRange)
         .function("valueSummaries", &TileSubsetLayer::valueSummaries)
+        .function("snapGeometry", &TileSubsetLayer::snapGeometry)
         .function("resolvePick", &TileSubsetLayer::resolvePick)
         .function("findPickReferences", &TileSubsetLayer::findPickReferences)
         .function("findShapePointPickReferences", &TileSubsetLayer::findShapePointPickReferences)

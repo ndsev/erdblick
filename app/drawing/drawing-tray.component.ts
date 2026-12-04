@@ -1,0 +1,226 @@
+import {AppResizeController} from '../layout/app-resize.controller';
+import type {AppDialogResizeCorner} from '../layout/app-dialog-resize.util';
+import {ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, ViewChild} from '@angular/core';
+import {Subscription} from 'rxjs';
+import {DrawingDocumentsService} from './drawing-documents.service';
+import {DrawingToolsService} from './drawing-tools.service';
+import {DrawingRow} from './drawing.model';
+
+/** One windowed list contains the active document; Quick owns the detailed inspector. */
+@Component({selector:'drawing-tray',standalone:false,template:`
+    <section class="objects-tray" aria-label="Objects tray" data-testid="drawing-objects-tray" #tray
+        [style.width.px]="width" [style.height.px]="collapsed ? null : tools.state.traySize.value.height"
+        [class.collapsed]="collapsed">
+        <header><button pButton type="button" [text]="true" [attr.aria-expanded]="!collapsed" aria-label="Toggle Objects tray" (click)="toggle()"><i [class]="collapsed ? 'pi pi-chevron-right' : 'pi pi-chevron-down'"></i></button>
+            <strong>Objects <small>{{objectCount}}</small></strong>
+            <button pButton type="button" [text]="true" icon="pi pi-search" aria-label="Find drawing objects" [attr.aria-expanded]="filterVisible" (click)="toggleFilter()"></button>
+            <button pButton type="button" [text]="true" icon="pi pi-undo" aria-label="Undo drawing edit" [disabled]="!documents.canHistory('undo')" (click)="history('undo')"></button>
+            <button pButton type="button" [text]="true" aria-label="Redo drawing edit" [disabled]="!documents.canHistory('redo')" (click)="history('redo')"><i class="pi pi-undo" style="transform:scaleX(-1)" aria-hidden="true"></i></button>
+            <button pButton type="button" [text]="true" icon="pi pi-save" aria-label="Save document" [disabled]="!!documents.workspaceBusy || !documents.activeId" (click)="save()"></button>
+        </header>
+        @if (!collapsed) {
+            <div class="tray-body">
+            @if (filterVisible) { <div class="tray-add"><input pInputText aria-label="Find drawing objects by name or type" placeholder="Find by name or geometry type" [value]="query" (input)="filter($any($event.target).value)" style="width:100%"/><small>{{searchStatus}}</small></div> }
+            <div #viewport class="tray-viewport" role="grid" aria-label="Drawing objects" [attr.aria-rowcount]="totalRows" [attr.aria-activedescendant]="focusedKey || null" tabindex="0" (scroll)="windowRows()" (keydown)="navigate($event)">
+                <div [style.height.px]="totalRows * rowHeight" class="tray-spacer" role="rowgroup">
+                    @for (item of visible; track item.key) {
+                        <div [id]="item.key" class="tray-row" [class.selected]="selected(item)" [class.focused]="focusedKey === item.key"
+                            [style.top.px]="item.index * rowHeight" role="row" [attr.aria-rowindex]="item.index + 1" [attr.aria-selected]="selected(item)"
+                            (mouseenter)="hover(item)" (mouseleave)="tools.highlight('')">
+                            <div role="gridcell" style="display:contents">
+                                <button type="button" class="row-main" (click)="choose(item,$event.shiftKey)" (dblclick)="properties(item)"><i [class]="icon(item.row)" aria-hidden="true"></i><span>{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span></button>
+                                <button type="button" aria-label="Center object" title="Center object" (click)="center(item)"><i class="pi pi-map-marker"></i></button>
+                                <button type="button" [disabled]="busy(item.mapId)" [attr.aria-label]="item.row.visible === false ? 'Show object' : 'Hide object'" (click)="visibility(item)"><i [class]="item.row.visible === false ? 'pi pi-eye-slash' : 'pi pi-eye'"></i></button>
+                                <button type="button" [disabled]="busy(item.mapId)" aria-label="Edit object in map" (click)="edit(item)"><i class="pi pi-pencil"></i></button>
+                                <button type="button" aria-label="Object properties" (click)="properties(item)"><i class="pi pi-sliders-h"></i></button>
+                                <button type="button" [disabled]="busy(item.mapId)" aria-label="Delete object" (click)="remove(item)"><i class="pi pi-trash"></i></button>
+                            </div>
+                        </div>
+                    }
+                </div>
+                @if (!objectCount) { <p class="tray-add">Choose a drawing tool to begin.</p> }
+            </div>
+            </div>
+            <footer>
+                <button type="button" aria-label="Resize Objects tray" (click)="sizeOptions.toggle($event)" (keydown)="resize($event)" title="Size presets · Arrow keys resize">↔ ↕</button></footer>
+        }
+        @if(!collapsed){
+            @for(corner of resizeCorners;track corner){<div class="app-resize-handle" [class.app-resize-handle-sw]="corner==='sw'" [class.app-resize-handle-se]="corner==='se'" [attr.data-resize-corner]="corner" aria-hidden="true"
+                (pointerdown)="beginResize($event,corner,tray)" (pointermove)="moveResize($event,tray)" (pointerup)="endResize($event,tray)" (pointercancel)="endResize($event,tray)" (lostpointercapture)="endResize($event,tray)"></div>}
+        }
+    </section>
+    <p-popover #sizeOptions appendTo="body" [baseZIndex]="30000"><div (keydown.escape)="$event.stopPropagation();sizeOptions.hide()"><button pButton type="button" [text]="true" (click)="tools.state.traySize.next({width:320,height:260});sizeOptions.hide()">Compact tray</button><button pButton type="button" [text]="true" (click)="tools.state.traySize.next({width:480,height:480});sizeOptions.hide()">Large tray</button></div></p-popover>
+`,styles:[`:host{display:block;max-width:100%}.objects-tray{margin-left:auto}.objects-tray{position:relative;display:flex;flex-direction:column;overflow:hidden;min-width:min(280px,100%);min-height:min(160px,var(--tray-max-height,60vh));max-width:100%;max-height:var(--tray-max-height,60vh);border:1px solid var(--p-content-border-color);border-radius:6px;background:var(--p-content-background);box-shadow:0 2px 10px #0003}.objects-tray.collapsed{min-height:0}.tray-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto}.objects-tray>header,.objects-tray>footer,.tray-add{flex-shrink:0}header{display:flex;align-items:center;gap:.25rem;padding:.2rem}header strong{flex:1}header .save-options{width:24px}small{color:var(--p-text-muted-color);font-weight:400}header button{width:32px;height:32px;padding:.2rem}.tray-add{padding:.3rem}.tray-add p-select{width:100%;font-size:.8rem}.tray-viewport{flex:1;min-height:36px;overflow:auto;position:relative}.tray-spacer{position:relative}.tray-row{display:flex;align-items:center;position:absolute;height:36px;left:0;right:0;padding:0 .25rem;gap:.1rem;border-bottom:1px solid var(--p-content-border-color)}.tray-row button{background:transparent;color:inherit;border:0;border-radius:4px;min-width:30px;min-height:30px;padding:.3rem;cursor:pointer}.tray-row button:hover{background:var(--p-content-hover-background)}.tray-row .row-main{flex:1;display:flex;align-items:center;gap:.4rem;min-width:0;text-align:left}.row-main span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.selected{background:var(--p-highlight-background);color:var(--p-highlight-color)}.focused{outline:2px solid var(--p-primary-color);outline-offset:-2px}footer{display:flex;justify-content:space-between;font-size:.75rem;color:var(--p-text-muted-color);padding:.25rem .5rem}footer button{background:transparent;border:0;color:inherit;min-width:32px;min-height:24px;cursor:nwse-resize}`]})
+export class DrawingTrayComponent implements OnDestroy {
+    @Input() collapsed=false;
+    @Input() minimumWidth=0;
+    @Input() availableWidth=1600;
+    get width():number{return Math.min(this.availableWidth,Math.max(this.minimumWidth,this.tools.state.traySize.value.width));}
+    viewport?:ElementRef<HTMLElement>;
+    /** A collapsed or previously hidden tray may attach after the map selection event. */
+    @ViewChild('viewport') set viewportElement(value:ElementRef<HTMLElement>|undefined) {
+        this.viewport = value;
+        if (value) queueMicrotask(() => { void this.revealSelection(); });
+    }
+    readonly rowHeight=36;
+    visible:TrayRow[]=[];
+    focusedKey='';
+    filterVisible=false;
+    query='';
+    searchStatus='';
+    private matches:TrayRow[]=[];
+    private searchRevision='';
+    private filterTimer?:ReturnType<typeof setTimeout>;
+    private serial=0;
+    private signature='';
+    private revealed?:DrawingDocumentsService['trayReveal'];
+    private revealing?:DrawingDocumentsService['trayReveal'];
+    private destroyed=false;
+    private readonly subscription:Subscription;
+    /** Document changes invalidate only the visible window, not a full 100,000-object model. */
+    constructor(public readonly documents:DrawingDocumentsService,public readonly tools:DrawingToolsService,private readonly cdr:ChangeDetectorRef){
+        this.subscription=documents.changed.subscribe(()=>{const key=documents.activeId+':'+documents.sources.sources.get(documents.activeId)?.summary.revision;if(key!==this.signature){this.signature=key;void this.windowRows();}void this.revealSelection();this.cdr.markForCheck();});
+        queueMicrotask(()=>void this.windowRows());
+    }
+    /** Locate a picked object through its native ordinal, then load only its visible window. */
+    private async revealSelection():Promise<void> {
+        const request=this.documents.trayReveal,viewport=this.viewport?.nativeElement;
+        if(!request||request===this.revealed||request===this.revealing||!viewport||this.destroyed)return;
+        this.revealing=request;
+        try {
+            const branch=await this.documents.sources.branch(request.mapId,{id:request.objectId,count:1});
+            if(this.destroyed||this.documents.trayReveal!==request||this.viewport?.nativeElement!==viewport||!branch.row)return;
+            const index=branch.row.ordinal-1;
+            // A map pick is explicit: a stale filter must not conceal its selected row.
+            clearTimeout(this.filterTimer);this.query='';this.searchRevision='';this.searchStatus='';
+            this.focusedKey=`tray-${request.mapId}-${request.objectId}`;
+            this.cdr.detectChanges();
+            const top=index*this.rowHeight;
+            if(top<viewport.scrollTop)viewport.scrollTop=top;
+            else if(top+this.rowHeight>viewport.scrollTop+viewport.clientHeight)viewport.scrollTop=top+this.rowHeight-viewport.clientHeight;
+            await this.windowRows();
+            this.revealed=request;
+        } catch(error) { if(!this.destroyed&&this.documents.trayReveal===request)this.documents.notify('tray-selection',String(error)); }
+        finally { if(this.revealing===request)this.revealing=undefined; }
+    }
+    get objectCount():number{return this.documents.sources.sources.get(this.documents.activeId)?.summary.rowCount??0;}
+    get totalRows():number{return this.query.trim()?this.matches.length:this.objectCount;}
+    /** Search is optional and does not retain an unbounded second copy of the object catalog. */
+    toggleFilter():void{this.filterVisible=!this.filterVisible;if(!this.filterVisible)this.filter('');}
+    /** Debounce input and invalidate older native pages before reading a new query. */
+    filter(query:string):void{this.query=query;this.searchRevision='';++this.serial;clearTimeout(this.filterTimer);if(this.viewport)this.viewport.nativeElement.scrollTop=0;this.filterTimer=setTimeout(()=>void this.windowRows(),180);}
+    /** Bound search to 100 matches and 10,000 inspected rows, with an explicit qualification. */
+    private async search(serial:number):Promise<void>{
+        const query=this.query.trim().toLocaleLowerCase(),output:TrayRow[]=[];let scanned=0,matches=0;
+        this.searchStatus='Searching…';
+        const doc=this.documents.activeDocument;
+        if(doc){
+            const count=this.documents.sources.sources.get(doc.mapId)?.summary.rowCount??0;
+            for(let offset=0;offset<count&&scanned<10000&&matches<100;offset+=100){
+                const rows=await this.documents.sources.rows(doc.mapId,offset,100);
+                if(serial!==this.serial)return;
+                for(const row of rows){
+                    ++scanned;if(!`${doc.name} ${row.description} ${row.geometryType}`.toLocaleLowerCase().includes(query))continue;
+                    output.push({key:'tray-'+doc.mapId+'-'+row.id,index:output.length,mapId:doc.mapId,name:doc.name,row});if(++matches===100)break;
+                }
+            }
+        }
+        if(serial!==this.serial)return;
+        this.matches=output;this.searchRevision=this.signature+query;
+        this.searchStatus=`${matches} matches`+(matches===100?' · first 100 shown':scanned<this.objectCount?' · searched the first 10,000 objects':'');
+    }
+    /** Read only rows intersecting the viewport, with a small overscan on either side. */
+    async windowRows():Promise<void>{
+        const serial=++this.serial, element=this.viewport?.nativeElement;
+        if(this.query.trim()){
+            try{if(this.searchRevision!==this.signature+this.query.trim().toLocaleLowerCase())await this.search(serial);}catch(error){this.documents.notify('tray',String(error));}
+            if(serial!==this.serial)return;
+            const start=Math.max(0,Math.floor((element?.scrollTop??0)/this.rowHeight)-4);
+            this.visible=this.matches.slice(start,start+Math.ceil((element?.clientHeight||320)/this.rowHeight)+8);this.cdr.markForCheck();return;
+        }
+        const start=Math.max(0,Math.floor((element?.scrollTop??0)/this.rowHeight)-4),end=Math.min(this.totalRows,start+Math.ceil((element?.clientHeight||320)/this.rowHeight)+8);
+        const output:TrayRow[]=[],doc=this.documents.activeDocument;
+        if(doc&&end>start)try{
+            const rows=await this.documents.sources.rows(doc.mapId,start,Math.min(end-start,100));
+            for(let i=0;i<rows.length;++i)output.push({key:'tray-'+doc.mapId+'-'+rows[i].id,index:start+i,mapId:doc.mapId,name:doc.name,row:rows[i]});
+        }catch(error){this.documents.notify('tray',String(error));}
+        if(serial!==this.serial)return;this.visible=output;this.cdr.markForCheck();
+    }
+    /** Collapse releases hover while preserving the active document and selection. */
+    toggle():void{this.collapsed=!this.collapsed;this.tools.state.trayCollapsed.next(this.collapsed);this.tools.highlight('');if(!this.collapsed)queueMicrotask(()=>void this.windowRows());}
+    /** Geometry type has an icon while object text remains its accessible name. */
+    icon(row:DrawingRow):string{return row.kind==='annotation'?'pi pi-comment':row.geometryType.includes('Polygon')?'pi pi-stop':row.geometryType.includes('Line')?'pi pi-minus':'pi pi-map-marker';}
+    selected(item:TrayRow):boolean{return this.documents.selection.targets.some(target=>target.mapId===item.mapId&&target.objectId===item.row.id);}
+    busy(mapId:string):boolean{const doc=this.documents.documents.get(mapId);return !doc||doc.busy||doc.saving||!!doc.error||!!this.documents.workspaceBusy;}
+    /** Hover does not select, edit or change the history target. */
+    hover(item:TrayRow):void{this.tools.highlight(item.mapId,item.row?.visible===false?undefined:item.row?.id);}
+    /** Deliberately change the editing target through the one document owner. */
+    async choose(item:TrayRow,shift=false):Promise<void>{this.focusedKey=item.key;try{await this.documents.selectTarget({mapId:item.mapId,objectId:item.row.id,kind:'object',path:''},shift?'toggle':'replace');if(shift&&this.tools.helpers.hasOpen)this.tools.helpers.openSelection(false);}catch(error){this.documents.notify('tray',String(error));}}
+    /** Read controls only after the user requests direct map editing. */
+    async edit(item:TrayRow):Promise<void>{if(!item.row)return;try{await this.choose(item);await this.tools.openSelectedHelpers();}catch(error){this.documents.notify('edit',String(error));}}
+    /** Open the shared Quick inspector for naming, measurements, color and geometry settings. */
+    async properties(item:TrayRow):Promise<void>{try{await this.choose(item);await this.documents.open(item.mapId);}catch(error){this.documents.notify('quick',String(error));}}
+    /** Object deletion is reversible through the shared undo command. */
+    async remove(item:TrayRow):Promise<void>{
+        if(!item.row)return;
+        const focus=this.viewport?.nativeElement.ownerDocument.activeElement;
+        this.tools.highlight('');
+        try{await this.choose(item);await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'delete',id:item.row.id}]);await this.restoreRowFocus(item.index,focus);}
+        catch(error){this.documents.notify('tray',String(error));}
+    }
+    /** Visibility belongs to the source object and participates in history. */
+    async visibility(item:TrayRow):Promise<void>{if(!item.row)return;try{await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'visibility',id:item.row.id,visible:item.row.visible===false}]);}catch(error){this.documents.notify('tray',String(error));}}
+    /** Reuse the Quick/MCP fit action; centering does not change object selection. */
+    async center(item:TrayRow):Promise<void>{try{await this.tools.fitObject(item.mapId,item.row.id,this.tools.compatibleView ? this.tools.viewId || undefined : undefined);}catch(error){this.documents.notify('center',String(error));}}
+    /** Keep keyboard focus on a surviving row without stealing focus from a subsequent user action. */
+    private async restoreRowFocus(index:number,previous:Element|null|undefined):Promise<void>{
+        const viewport=this.viewport?.nativeElement;if(!viewport)return;
+        await this.windowRows();
+        index=Math.max(0,Math.min(index,this.totalRows-1));
+        viewport.scrollTop=Math.min(viewport.scrollTop,Math.max(0,this.totalRows*this.rowHeight-viewport.clientHeight));
+        if(index*this.rowHeight<viewport.scrollTop)viewport.scrollTop=index*this.rowHeight;
+        await this.windowRows();
+        this.focusedKey=this.visible.find(row=>row.index===index)?.key??'';
+        const current=viewport.ownerDocument.activeElement;
+        if(current===previous||current===viewport.ownerDocument.body)viewport.focus();
+        this.cdr.markForCheck();
+    }
+    /** Save the active document through the shared browser-save boundary. */
+    async save():Promise<void>{try{await this.documents.saveWorkspace();}catch(error){this.documents.notify('save',String(error));}}
+    /** Undo/redo uses the explicitly highlighted document. */
+    async history(direction:'undo'|'redo'):Promise<void>{try{await this.documents.history(direction);}catch(error){this.documents.notify('history',String(error));}}
+    /** Persist only user-chosen dimensions, never source or viewport state. */
+    readonly resizeCorners=['sw','se'] as const;
+    private readonly resizeController=new AppResizeController();
+    beginResize(event:PointerEvent,corner:AppDialogResizeCorner,element:HTMLElement):void{
+        this.resizeController.begin(event,event.currentTarget as HTMLElement,corner,element.getBoundingClientRect());
+    }
+    moveResize(event:PointerEvent,element:HTMLElement):void{
+        const view=this.tools.viewBounds;
+        const bounds=this.resizeController.move(event,{viewportWidth:view?.right??innerWidth,viewportHeight:view?.bottom??innerHeight,
+            minWidth:this.minimumWidth,minHeight:160,maxWidth:this.availableWidth,maxHeight:1200});
+        if(!bounds)return;
+        // The dock owns position. A right-aligned tray grows left without moving the toolbar.
+        this.tools.state.traySize.next({width:Math.max(this.minimumWidth,Math.min(this.availableWidth,bounds.width)),height:bounds.height});
+        void this.windowRows();
+    }
+    endResize(event:PointerEvent,element:HTMLElement):void{if(this.resizeController.finish(event))this.saveSize(element);}
+    saveSize(element:HTMLElement):void{if(!this.collapsed)this.tools.state.traySize.next({width:Math.max(this.minimumWidth,Math.min(this.availableWidth,element.offsetWidth)),height:Math.max(160,Math.min(1200,element.offsetHeight))});void this.windowRows();}
+    /** Offer resizing without pointer precision. */
+    resize(event:KeyboardEvent):void{if(!event.key.startsWith('Arrow'))return;event.preventDefault();event.stopPropagation();const size=this.tools.state.traySize.value;this.tools.state.traySize.next({width:Math.max(this.minimumWidth,Math.min(this.availableWidth,size.width+(event.key==='ArrowRight'?20:event.key==='ArrowLeft'?-20:0))),height:Math.max(160,Math.min(1200,size.height+(event.key==='ArrowDown'?20:event.key==='ArrowUp'?-20:0)))});void this.windowRows();}
+    /** Arrow navigation moves focus; Enter deliberately changes the selection. */
+    async navigate(event:KeyboardEvent):Promise<void>{
+        if(event.target!==this.viewport?.nativeElement)return;
+        const current=this.visible.find(row=>row.key===this.focusedKey)??this.visible[0];if(!current)return;
+        if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(!this.selected(current))await this.choose(current);await this.tools.openSelectedHelpers();return;}
+        if(event.key===' '){event.preventDefault();event.stopPropagation();await this.choose(current,event.shiftKey);return;}
+        if(!['ArrowUp','ArrowDown','Home','End'].includes(event.key))return;
+        event.preventDefault();const index=Math.max(0,Math.min(this.totalRows-1,event.key==='Home'?0:event.key==='End'?this.totalRows-1:current.index+(event.key==='ArrowDown'?1:-1)));
+        const viewport=this.viewport!.nativeElement;if(index*this.rowHeight<viewport.scrollTop)viewport.scrollTop=index*this.rowHeight;else if((index+1)*this.rowHeight>viewport.scrollTop+viewport.clientHeight)viewport.scrollTop=(index+1)*this.rowHeight-viewport.clientHeight;
+        await this.windowRows();const next=this.visible.find(row=>row.index===index);if(next){this.focusedKey=next.key;this.hover(next);this.cdr.markForCheck();}
+    }
+    /** Retire outstanding pages and only this surface's hover. */
+    ngOnDestroy():void{this.resizeController.finish();this.destroyed=true;++this.serial;clearTimeout(this.filterTimer);this.tools.highlight('');this.subscription.unsubscribe();}
+}
+/** Fixed-height virtual row; objects have stable document-relative indices. */
+interface TrayRow{key:string;index:number;mapId:string;name:string;row:DrawingRow;}

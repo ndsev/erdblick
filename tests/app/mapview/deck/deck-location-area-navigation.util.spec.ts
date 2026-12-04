@@ -46,6 +46,22 @@ describe("Location area fitting", () => {
         expect(fitted.zoom).toBeLessThan(0);
     });
 
+    it.each([
+        {west:11,south:48,east:11,north:48,heights:[-500,40000] as [number,number]},
+        {west:10,south:-65,east:15,north:70,heights:[-1000,80000] as [number,number]},
+        {west:179,south:70,east:181,north:80,heights:[10000,30000] as [number,number]}
+    ])("fits elevated and vertical interiors with padding", bounds=>{
+        const fitted=fitLocationArea(bounds,state,800,600,false,bounds.heights)!;
+        expect(fitted).toBeDefined();expect(fitted.zoom).toBeLessThan(22);
+        const viewport=createDeckMapViewport(fitted,800,600,false);
+        for(let i=0;i<=10;++i)for(let j=0;j<=10;++j)for(const h of bounds.heights){
+            const [x,y,z]=viewport.project([bounds.west+(bounds.east-bounds.west)*i/10,bounds.south+(bounds.north-bounds.south)*j/10,h]);
+            expect(x).toBeGreaterThanOrEqual(24-.001);expect(x).toBeLessThanOrEqual(776+.001);
+            expect(y).toBeGreaterThanOrEqual(24-.001);expect(y).toBeLessThanOrEqual(576+.001);
+            expect(z).toBeGreaterThanOrEqual(-1);expect(z).toBeLessThanOrEqual(1);
+        }
+    });
+
     it("waits for visible dimensions instead of computing a non-finite camera", () => {
         expect(fitLocationArea({west: 1, south: 1, east: 2, north: 2}, state, 0, 600, false)).toBeUndefined();
     });

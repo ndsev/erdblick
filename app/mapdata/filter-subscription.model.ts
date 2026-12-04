@@ -53,6 +53,8 @@ export interface FilterSubscriptionDefinition {
 
 /** Mutable output demand for one filter definition. Order is significant. */
 export interface FilterSubscriptionCoverage {
+    /** Client-only derived drawing demand; never changes accepted GeoJSON or remote filters. */
+    drawingViewport?: {west:number;south:number;width:number;height:number;metersPerPixel:number;measurementBasis:'ground'|'physical'};
     partitions: PartitionId[];
     priorityPartitions?: PartitionId[];
     roots?: Array<{
@@ -150,6 +152,7 @@ function cloneDefinition(definition: FilterSubscriptionDefinition): FilterSubscr
 
 function cloneCoverage(coverage: FilterSubscriptionCoverage): FilterSubscriptionCoverage {
     return {
+        ...(coverage.drawingViewport ? {drawingViewport:{...coverage.drawingViewport}} : {}),
         partitions: coverage.partitions.map(partitionJson),
         ...(coverage.priorityPartitions ? {
             priorityPartitions: coverage.priorityPartitions.map(partitionJson)
@@ -224,7 +227,7 @@ export function filterSubscriptionCoverageEqual(
     left: FilterSubscriptionCoverage,
     right: FilterSubscriptionCoverage
 ): boolean {
-    return orderedPartitionsEqual(left.partitions, right.partitions) &&
+    return JSON.stringify(left.drawingViewport) === JSON.stringify(right.drawingViewport) && orderedPartitionsEqual(left.partitions, right.partitions) &&
         orderedPartitionsEqual(
             left.priorityPartitions,
             right.priorityPartitions
@@ -318,7 +321,8 @@ export class FilterSubscriptionRef {
             return;
         }
         const nextCoverage = cloneCoverage(coverage);
-        const rootsChanged = !rootsEqual(nextCoverage.roots, this.coverageValue.roots);
+        const rootsChanged = !rootsEqual(nextCoverage.roots, this.coverageValue.roots)
+            || JSON.stringify(nextCoverage.drawingViewport) !== JSON.stringify(this.coverageValue.drawingViewport);
         const previous = this.coveredPartitions;
         const next = indexPartitions(nextCoverage.partitions);
         this.coverageValue = nextCoverage;
@@ -408,11 +412,11 @@ export class FilterSubscriptionRef {
         this.owner.releaseFilterSubscription(this);
     }
 
-    /** Internal canonical request object serialized into `/interactive`. */
-    requestJson(): Record<string, unknown> {
+    /** Canonical request for pending coverage, or all coverage when batching a local source revision. */
+    requestJson(includeAccepted = false): Record<string, unknown> {
         const partitions = this.coverageValue.partitions
             .filter(partition =>
-                this.pendingPartitionKeys.has(partitionKey(partition))
+                includeAccepted || this.pendingPartitionKeys.has(partitionKey(partition))
             );
         const pending = new Set(partitions.map(partitionKey));
         const priorityPartitions =
@@ -422,6 +426,7 @@ export class FilterSubscriptionRef {
             .filter(root => pending.has(partitionKey(root.partition)));
         return {
             ...cloneDefinition(this.definitionValue),
+            ...(this.coverageValue.drawingViewport ? {drawingViewport:{...this.coverageValue.drawingViewport}} : {}),
             partitions: partitions.map(partitionJson),
             ...(priorityPartitions.length ? {
                 priorityPartitions: priorityPartitions.map(partitionJson)

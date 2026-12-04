@@ -61,6 +61,7 @@ interface DeckScene {
 interface GpuPickSubset {
     numEntries(): number;
     channelSchema(ordinal: number): {scope: string; entryCount: number} | undefined;
+    snapGeometry(channelOrdinal: number, entryOrdinal: number): string;
     resolvePick(
         channelOrdinal: number,
         entryOrdinal: number,
@@ -352,6 +353,8 @@ export class TileSubsetLayerVisualization {
                 styleOrder: this.owner.styleOrder,
                 presentationDomain: this.owner.mapgetLayer.origin === "virtual" ? "drawing" : "map",
                 lod: this.lod,
+                snapGeometry: reference => this.state.valueVersion === valueVersion && pointCloudPicks === undefined
+                    ? this.gpuPickSubset()?.snapGeometry(reference.channelOrdinal, reference.entryOrdinal) ?? '[]' : '[]',
                 resolvePick: reference =>
                     picksAvailable() ? this.resolveGpuPick(reference, pickSource) : undefined,
                 findPickReferences: targetFeatureId =>

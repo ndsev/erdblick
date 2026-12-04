@@ -10,7 +10,7 @@ import type {DeckLayerRegistry} from "./deck-layer-registry.util";
 import type {DeckSemanticZIndex} from "./deck-semantic-z-index.visualization";
 import {createErdblickVectorLayers, type ErdblickVectorLayer} from "./erdblick-vector.layer";
 import {GpuSceneMaskController} from "./gpu-scene-mask.controller";
-import {GpuScene} from "./gpu-scene.visualization";
+import {GpuScene, type GpuLabelReplacement} from "./gpu-scene.visualization";
 import {createGpuTextLayerHost, type GpuTextLayerHost} from "./gpu-text-layer.host";
 
 export class DeckGpuPresentation {
@@ -31,7 +31,9 @@ export class DeckGpuPresentation {
         private readonly layerRegistry: DeckLayerRegistry,
         private readonly semanticZIndex: DeckSemanticZIndex,
         private readonly interactionOutline: DeckInteractionOutline,
-        private readonly requestRender: (reason: string) => void
+        private readonly requestRender: (reason: string) => void,
+        private readonly labelReplacement: () => GpuLabelReplacement | undefined = () => undefined,
+        private readonly onSceneChanged: () => void = () => {}
     ) {}
 
     /** Publish the scene only after Deck has supplied the device that owns its resources. */
@@ -71,6 +73,7 @@ export class DeckGpuPresentation {
             new DrawingLayer({
                 id: `builtin/drawing-${viewIndex}-${drawingPass}`,
                 data: [], scene: this.scene!, flattenZ: is2d, drawingPass,
+                labelReplacement: this.labelReplacement,
                 disabledPickIndices: this.gpuVectorDisabledPickIndices,
                 pickable: true, drillPickEligible: true, navigationAnchorEligible: false
             })
@@ -174,6 +177,7 @@ export class DeckGpuPresentation {
         for (const layer of this.drawings) layer.sceneChanged();
         this.mask?.sceneChanged();
         this.semanticZIndex.sceneChanged();
+        this.onSceneChanged();
         // Keep the previous lookup generation alive through one complete
         // follow-up frame. Optional post-processing can make Deck draw again
         // before every retained model has observed the new presentation.

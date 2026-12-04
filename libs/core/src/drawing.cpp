@@ -1,4 +1,5 @@
 #include "drawing.h"
+#include "drawing-surface.h"
 #include "mapget/model/geojson-import.h"
 #include "mapget/model/mapschema.h"
 #include "mapget/model/stringpool.h"
@@ -23,6 +24,7 @@ constexpr size_t MaxBytes = 32U * 1024U * 1024U;
 constexpr size_t MaxRows = 100000;
 constexpr size_t MaxVertices = 1000000;
 constexpr size_t MaxDepth = 64;
+constexpr double MercatorLatitude = 85.0511287798066;
 constexpr std::string_view FeatureType = "DrawingFeature";
 constexpr std::string_view GeneratedMember = "erdblick:generated";
 
@@ -40,18 +42,41 @@ void position(double longitude, double latitude, double altitude = 0)
         invalid("Position", "expected finite WGS84 longitude [-180, 180], latitude [-90, 90], and height");
 }
 
-/** Reject duplicate JSON members and excessive nesting before adaptation. */
+/** Validate without the DOM callback parser's repeated scans of growing arrays. */
+struct DrawingJsonValidator : nlohmann::json_sax<Json> {
+    std::vector<std::set<std::string>> keys;
+    size_t depth = 0;
+    bool scalar() const {
+        if (depth > MaxDepth) invalid("JSON", "nesting exceeds 64 levels");
+        return true;
+    }
+    bool null() override { return scalar(); }
+    bool boolean(bool) override { return scalar(); }
+    bool number_integer(number_integer_t) override { return scalar(); }
+    bool number_unsigned(number_unsigned_t) override { return scalar(); }
+    bool number_float(number_float_t, string_t const&) override { return scalar(); }
+    bool string(string_t&) override { return scalar(); }
+    bool binary(binary_t&) override { return scalar(); }
+    bool start_object(size_t) override { scalar(); ++depth; keys.emplace_back(); return true; }
+    bool end_object() override { --depth; keys.pop_back(); return true; }
+    bool start_array(size_t) override { scalar(); ++depth; return true; }
+    bool end_array() override { --depth; return true; }
+    bool key(string_t& value) override {
+        scalar();
+        if (!keys.back().insert(value).second) invalid("JSON", "duplicate member '" + value + "'");
+        return true;
+    }
+    bool parse_error(size_t, std::string const&, nlohmann::detail::exception const& error) override {
+        invalid("JSON", error.what());
+    }
+};
+
+/** Keep duplicate/depth checks and exact numbers, with linear passes over large documents. */
 Json parseJson(std::string const& text)
 {
-    std::vector<std::set<std::string>> keys;
-    return Json::parse(text, [&keys](int depth, Json::parse_event_t event, Json& value) {
-        if (depth > static_cast<int>(MaxDepth)) invalid("JSON", "nesting exceeds 64 levels");
-        if (event == Json::parse_event_t::object_start) keys.emplace_back();
-        if (event == Json::parse_event_t::key && !keys.back().insert(value.get<std::string>()).second)
-            invalid("JSON", "duplicate member '" + value.get<std::string>() + "'");
-        if (event == Json::parse_event_t::object_end) keys.pop_back();
-        return true;
-    });
+    DrawingJsonValidator validator;
+    Json::sax_parse(text, &validator);
+    return Json::parse(text);
 }
 
 /** Reject property values the native scalar model cannot represent faithfully. */
@@ -179,6 +204,49 @@ void eachPosition(Json const& geometry, std::function<void(Json const&)> const& 
         for (auto const& ring : geometry.at("coordinates")) for (auto const& p : ring) visit(p);
 }
 
+/** Clip presentation segments, retaining source coordinates and interpolated height. */
+void visibleLineParts(Json const& coordinates, Json& parts)
+{
+    Json run = Json::array();
+    auto flush = [&] {
+        if (run.size() >= 2) parts.push_back({{"type", "LineString"}, {"coordinates", run}});
+        run = Json::array();
+    };
+    for (size_t i = 1; i < coordinates.size(); ++i) {
+        auto const& a = coordinates[i - 1];
+        auto const& b = coordinates[i];
+        double latitude = a[1], delta = b[1].get<double>() - latitude;
+        double first = 0, last = 1;
+        if (delta == 0) {
+            if (std::abs(latitude) > MercatorLatitude) { flush(); continue; }
+        } else {
+            double lower = (-MercatorLatitude - latitude) / delta;
+            double upper = (MercatorLatitude - latitude) / delta;
+            first = std::max(0.0, std::min(lower, upper));
+            last = std::min(1.0, std::max(lower, upper));
+            if (first >= last) { flush(); continue; }
+        }
+        auto interpolate = [&](double t) {
+            if (t == 0) return a;
+            if (t == 1) return b;
+            Json point = Json::array();
+            for (size_t dimension = 0; dimension < std::max(a.size(), b.size()); ++dimension) {
+                double from = dimension < a.size() ? a[dimension].get<double>() : 0;
+                double to = dimension < b.size() ? b[dimension].get<double>() : 0;
+                point.push_back(std::lerp(from, to, t));
+            }
+            point[1] = std::clamp(point[1].get<double>(), -MercatorLatitude, MercatorLatitude);
+            return point;
+        };
+        auto start = interpolate(first), end = interpolate(last);
+        if (!run.empty() && run.back() != start) flush();
+        if (run.empty()) run.push_back(start);
+        if (run.back() != end) run.push_back(end);
+        if (last < 1) flush();
+    }
+    flush();
+}
+
 /** Serialize a checked model artifact with explicit failure propagation. */
 template <typename Model> void writeModel(Model& model, SharedUint8Array& out)
 {
@@ -230,7 +298,84 @@ Json joinedGeometry(std::vector<Json> points)
     return {{"type", "Polygon"}, {"coordinates", Json::array({points})}};
 }
 
-/** Normalize only structured edits; untouched imported GeoJSON retains its exact source. */
+/** Unknown authoring extensions remain ordinary GeoJSON and are never regenerated. */
+bool recognizedAuthoring(Json const& feature)
+{
+    auto found = feature.find("erdblick:drawing");
+    if (found == feature.end() || !found->is_object()) return false;
+    auto version = found->find("version"), kind = found->find("kind");
+    if (version == found->end() || !version->is_number_integer() || *version != 2 ||
+        kind == found->end() || !kind->is_string()) return false;
+    for (auto known : {"point", "annotation", "polyline", "polygon", "ellipse", "ordinary"})
+        if (*kind == known) return true;
+    return false;
+}
+
+/** Preview, exact fields and pointer edits share closure and linked-height rules. */
+void setDrawingValue(Json& feature, std::string const& path, Json const& value)
+{
+    auto pointer = Json::json_pointer(path);
+    auto parent = pointer.parent_pointer(), ring = parent;
+    if (feature.contains(parent) && feature.at(parent).is_array() && !feature.at(parent).empty() && feature.at(parent)[0].is_number())
+        ring = parent.parent_pointer();
+    auto const* oldRing = feature.contains(ring) ? &feature.at(ring) : nullptr;
+    bool closed = oldRing && oldRing->is_array() && oldRing->size() >= 4 && oldRing->front().is_array() && oldRing->front() == oldRing->back();
+    auto count = closed ? oldRing->size() : 0;
+    auto endpoint = closed ? oldRing->front() : Json(nullptr);
+    feature[pointer] = value;
+    if (recognizedAuthoring(feature) && feature["erdblick:drawing"].value("kind", "") == "ellipse") {
+        auto& points = feature["erdblick:drawing"]["points"];
+        if (points.is_array() && points.size() == 2) for (size_t i = 0; i < 2; ++i) {
+            auto at = "/erdblick:drawing/points/" + std::to_string(i);
+            if ((path == at || path == at + "/2") && points[i].is_array() && points[i].size() == 3 &&
+                points[1-i].is_array() && points[1-i].size() == 3)
+                points[1-i][2] = points[i][2];
+        }
+    }
+    if (closed) {
+        auto& changed = feature.at(ring);
+        if (changed.size() == count) {
+            if (changed.front() != endpoint) changed.back() = changed.front();
+            else if (changed.back() != endpoint) changed.front() = changed.back();
+        }
+    }
+}
+
+/** Normalize only geographic positions, retaining all foreign members and exact integer values. */
+std::string canonicalDrawingSource(std::string const& text)
+{
+    auto root = parseJson(text);
+    auto coordinates = [&](auto&& self, Json& value) -> bool {
+        if (!value.is_array()) return false;
+        if (value.size() >= 2 && value[0].is_number() && value[1].is_number()) {
+            if (value.size() == 2) { value.push_back(0); return true; }
+            return false;
+        }
+        bool changed = false;
+        for (auto& child : value) changed = self(self, child) || changed;
+        return changed;
+    };
+    auto visit = [&](auto&& self, Json& value) -> bool {
+        if (!value.is_object()) return false;
+        bool changed = false;
+        auto type = value.value("type", "");
+        if (type == "FeatureCollection") for (auto& child : value.at("features")) changed = self(self, child) || changed;
+        else if (type == "Feature") {
+            changed = self(self, value.at("geometry"));
+            if (recognizedAuthoring(value)) {
+                auto& author = value["erdblick:drawing"];
+                changed = normalizeDrawingControls(author) || changed;
+            }
+        } else if (type == "GeometryCollection") for (auto& child : value.at("geometries")) changed = self(self, child) || changed;
+        else if (value.contains("coordinates")) changed = coordinates(coordinates, value["coordinates"]);
+        // Bboxes describe the same dimensionality as their coordinates. Omit stale XY bounds.
+        if (changed) value.erase("bbox");
+        return changed;
+    };
+    bool changed = visit(visit, root);
+    return changed ? root.dump() + "\n" : text;
+}
+
 Json featureCollection(std::string const& source)
 {
     auto root = parseJson(source);
@@ -266,6 +411,10 @@ mapget::FeatureLayerFilterRequest filterRequest(Json const& value)
         channel.rewrite_ = raw.value("rewrite", false);
         channel.featureTypes_ = raw.value("featureTypes", std::vector<std::string>{});
         channel.featureFields_ = raw.value("featureFields", std::vector<std::string>{});
+        // Keep local height provenance alongside rendered geometry. Append the
+        // projection so style expression slots retain their existing indices.
+        if (scope != "attribute" && !raw.contains("group") && std::ranges::find(channel.featureFields_, "attributes.drawing.heightState") == channel.featureFields_.end())
+            channel.featureFields_.push_back("attributes.drawing.heightState");
         channel.entryFields_ = raw.value("entryFields", std::vector<std::string>{});
         channel.geometryTypes_ = raw.value("geometryTypes", uint32_t{0xffffffff});
         if (raw.contains("schemaId")) channel.schemaId_ = raw["schemaId"].get<std::string>();
@@ -296,6 +445,9 @@ mapget::FeatureLayerFilterRequest filterRequest(Json const& value)
 }
 }
 
+/** Share the native extension boundary with bounded control readers. */
+bool hasDrawingAuthoring(Json const& feature) { return recognizedAuthoring(feature); }
+
 DrawingSource::DrawingSource(std::string mapId)
 {
     auto schema = std::make_shared<mapget::MapSchema>(mapget::MapFormat{"Drawing", "1", {}});
@@ -314,6 +466,9 @@ DrawingSource::DrawingSource(std::string mapId)
     auto feature = layerSchema->newFeature(mapget::FeatureTypeInfo::fromJson({
         {"name", FeatureType}, {"uniqueIdCompositions",
             Json::array({Json::array({{{"partId", "record"}, {"datatype", "U64"}}})})}}), properties);
+    auto decoration = schema->newAttribute("drawing-decoration", "DrawingDecoration");
+    decoration.addField("text", string); decoration.addField("role", string);
+    layerSchema->bindAttribute(decoration, FeatureType, "DrawingDecorations", "Decoration");
     layerSchema->setRootSchema(feature.id());
     schema->finalize();
     metadata_.mapId_ = mapId;
@@ -376,6 +531,73 @@ std::string drawingCoordinatesToGeoJson(std::string const& text)
     return Json{{"type", "FeatureCollection"}, {"features", std::move(result)}}.dump() + "\n";
 }
 
+template <class Visit>
+static Json geometryBounds(Visit visit)
+{
+    Json bounds = nullptr;
+    std::vector<std::pair<double, double>> intervals;
+    double south = 90, north = -90, minHeight = std::numeric_limits<double>::infinity(), maxHeight = -minHeight;
+    bool projectionLimited = false;
+    std::function<void(Json const&)> collect = [&](Json const& geometry) {
+        if (geometry.is_null()) return;
+        auto type = geometry.at("type").get<std::string>();
+        if (type == "GeometryCollection") {
+            for (auto const& part : geometry["geometries"]) collect(part);
+            return;
+        }
+        auto path = [&](Json const& points) {
+            for (size_t i = 1; i < points.size(); ++i) {
+                double a = points[i - 1][0], b = points[i][0];
+                intervals.emplace_back(std::min(a, b), std::max(a, b));
+            }
+        };
+        if (type == "Point") intervals.emplace_back(geometry["coordinates"][0], geometry["coordinates"][0]);
+        else if (type == "LineString") path(geometry["coordinates"]);
+        else for (auto const& ring : geometry["coordinates"]) path(ring);
+    };
+    visit([&](Json const& geometry) {
+        collect(geometry);
+        eachPosition(geometry, [&](Json const& p) {
+            double lat = p[1], height = p.size()>2?p[2].get<double>():0;
+            minHeight=std::min(minHeight,height);maxHeight=std::max(maxHeight,height);
+            south = std::min(south, lat);
+            north = std::max(north, lat);
+            projectionLimited |= std::abs(lat) > MercatorLatitude;
+        });
+    });
+    if (!intervals.empty()) {
+        // Search only gaps not traversed by a segment. Ordinary GeoJSON may span
+        // 340 degrees, whereas authored dateline paths have explicitly split parts.
+        std::ranges::sort(intervals);
+        std::vector<std::pair<double, double>> merged;
+        for (auto const& interval : intervals) {
+            if (merged.empty() || interval.first > merged.back().second) merged.push_back(interval);
+            else merged.back().second = std::max(merged.back().second, interval.second);
+        }
+        double gap = -1, west = merged.front().first, east = merged.back().second;
+        for (size_t i = 0; i < merged.size(); ++i) {
+            auto const next = i + 1 == merged.size() ? merged.front().first + 360 : merged[i + 1].first;
+            if (next - merged[i].second > gap) {
+                gap = next - merged[i].second;
+                west = next > 180 ? next - 360 : next;
+                east = west + 360 - gap;
+            }
+        }
+        if (gap == 0) { west = -180; east = 180; }
+        bounds = {west, south, east, north};
+    }
+    return {{"bounds", bounds}, {"heightBounds", std::isfinite(minHeight)?Json::array({minHeight,maxHeight}):Json(nullptr)}, {"projectionLimited", projectionLimited}};
+}
+
+/** Fit metadata is derived once per accepted object, including physical mesh interiors. */
+static Json drawingPresentation(Json const& geometry, std::vector<mapget::Point> const& mesh)
+{
+    return geometryBounds([&](auto const& consume) {
+        consume(geometry);
+        for (auto const& point : mesh) consume(Json{{"type","Point"},{"coordinates",{point.x,point.y,point.z}}});
+    });
+}
+
 std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& text) const
 {
     auto root = parseJson(text);
@@ -388,7 +610,7 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
     else features = Json::array({{{"type", "Feature"}, {"properties", nullptr}, {"geometry", root}}});
     if (!features.is_array() || features.size() > MaxRows) invalid("GeoJSON", "features must be an array of at most 100,000 entries");
     std::vector<Row> result;
-    size_t vertices = 0;
+    size_t vertices = 0, renderedVertices = 0;
     for (size_t index = 0; index < features.size(); ++index) {
         auto const& feature = features[index];
         auto path = "/features/" + std::to_string(index);
@@ -400,11 +622,32 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
         validateProperties(props, path + "/properties");
         Json parts = Json::array();
         geometryParts(feature["geometry"], parts, vertices, path + "/geometry");
-        Row row;
+        Row row; row.feature = feature;
         row.generatedJoin = feature.contains(GeneratedMember) && feature[GeneratedMember] == "join";
         row.geometry = parts.empty() ? Json(nullptr) : parts.size() == 1 ? parts.front() :
             Json{{"type", "GeometryCollection"}, {"geometries", std::move(parts)}};
         row.properties = props;
+        if (recognizedAuthoring(feature)) {
+            auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature["geometry"]);
+            if (evaluated["geometry"] != feature["geometry"])
+                invalid(path, "Sampled geometry differs from its drawing controls. Update the controls, or convert to ordinary geometry before editing coordinates.");
+            row.decorations = evaluated["decorations"]; row.markerPaths = evaluated["markerPaths"]; row.metrics = evaluated["metrics"];
+            row.surface=evaluated["surface"];
+            row.surfaceMesh=drawingSurfaceMesh(row.surface);
+            if(feature["erdblick:drawing"].value("showSurfaceTriangles",false) && !row.surfaceMesh.empty())
+                row.surfaceEdges=drawingSurfaceEdges(row.surface);
+            if(row.surface.is_object() && row.surface.value("reason", "")=="" && row.surfaceMesh.empty())
+                row.metrics["warning"]="Surface fill unavailable at this extent or latitude. The physical area and XYZ boundary are retained.";
+            if(feature["erdblick:drawing"].contains("surface") && feature["erdblick:drawing"]["surface"]!=evaluated["authoring"].value("surface",Json(nullptr)))
+                invalid(path,"Surface samples or connectivity differ from the authoring controls. Use structured geometry edits to regenerate them.");
+        }
+        if(!recognizedAuthoring(feature) || feature["erdblick:drawing"].value("kind", "")=="ordinary") {
+            auto evaluated=evaluateDrawingShape({{"version",2},{"kind","ordinary"}},feature["geometry"]);
+            Json rendered=Json::array();
+            geometryParts(evaluated["presentationGeometry"],rendered,renderedVertices,path+"/presentation");
+            row.geometry=rendered.empty()?Json(nullptr):rendered.size()==1?rendered.front():Json{{"type","GeometryCollection"},{"geometries",std::move(rendered)}};
+        }
+        if(!row.surface.is_null())row.geometry=drawingSurfaceOutline(std::move(row.geometry));
         std::string description;
         if (props.is_object()) {
             for (auto key : {"description", "name"}) {
@@ -419,20 +662,45 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
             if (!feature["id"].is_string() && !feature["id"].is_number()) invalid(path + "/id", "expected a string or number");
             row.value["externalId"] = feature["id"].dump();
         }
-        eachPosition(row.geometry, [&](Json const& p) { if (row.value["position"].is_null()) row.value["position"] = p; });
+        size_t withHeight = 0, withoutHeight = 0;
+        eachPosition(row.geometry, [&](Json const& p) {
+            if (row.value["position"].is_null()) row.value["position"] = p;
+            if (p.size() >= 3) ++withHeight; else ++withoutHeight;
+        });
+        row.value["vertexCount"] = withHeight + withoutHeight;
+        row.value["heightState"] = withHeight ? (withoutHeight ? "mixed" : "present") : "absent";
         if (geometryType == "Point" && !row.value["position"].is_null()) {
             auto const& p = row.value["position"];
             row.value["longitude"] = p[0]; row.value["latitude"] = p[1];
             row.value["heightCm"] = (p.size() == 3 ? p[2].get<double>() : 0) * 100;
         }
-        row.identity = feature.contains("id") ? "id:" + feature["id"].dump() :
+        if (recognizedAuthoring(feature)) {
+            auto const& author = feature["erdblick:drawing"];
+            row.value["kind"] = author.value("kind", "ordinary");
+            row.value["measurements"] = author.value("measurements", Json::object());
+        }
+        row.value["visible"] = !feature.value("erdblick:hidden", false);
+        row.identity = feature.contains("erdblick:object") && feature["erdblick:object"].is_string() ? "object:" + feature["erdblick:object"].get<std::string>() : feature.contains("id") ? "id:" + feature["id"].dump() :
             geometryType == "Point" ? "point:" + feature["geometry"].dump() : feature.dump();
+        row.presentation = drawingPresentation(row.geometry,row.surfaceMesh);
         result.push_back(std::move(row));
     }
     return result;
 }
 
-mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> const& rows) const
+nlohmann::json const& DrawingSource::groundPresentation(Row const& row) const
+{
+    if (row.ground.is_null()) {
+        if (recognizedAuthoring(row.feature)) {
+            auto value = evaluateDrawingShape(row.feature["erdblick:drawing"], row.feature["geometry"], "ground");
+            row.ground = {{"metrics", std::move(value["metrics"])}, {"decorations", std::move(value["decorations"])},
+                          {"markerPaths", std::move(value["markerPaths"])}};
+        } else row.ground = {{"metrics",row.metrics},{"decorations",row.decorations},{"markerPaths",row.markerPaths}};
+    }
+    return row.ground;
+}
+
+mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) const
 {
     auto layer = std::make_shared<mapget::PartitionFeatureLayer>(mapget::PartitionId::object(0),
         metadata_.stringPoolId_, metadata_.mapId_, metadata_.layers_.at("Drawing"), strings_);
@@ -443,14 +711,42 @@ mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> c
         if (!anchored) eachPosition(row.geometry, [&](Json const& p) {
             if (!anchored) { anchor = {p[0], p[1], p.size() == 3 ? p[2].get<double>() : 0}; anchored = true; }
         });
+        // Web Mercator presentation is separate from accepted polar geometry. Omit any
+        // affected polygon as a whole; never invent a filled closure across a clipped edge.
+        Json displayParts = Json::array();
+        std::function<void(Json const&)> visible = [&](Json const& g) {
+            if (g.is_null()) return;
+            auto type = g.at("type").get<std::string>();
+            if (type == "GeometryCollection") { for (auto const& part : g["geometries"]) visible(part); return; }
+            bool limited = false;
+            eachPosition(g, [&](Json const& p) { limited |= std::abs(p[1].get<double>()) > MercatorLatitude; });
+            if (!limited) { displayParts.push_back(g); return; }
+            if (type == "LineString") {
+                visibleLineParts(g["coordinates"], displayParts);
+            }
+        };
+        if (row.value.value("visible", true)) visible(row.geometry);
+        Json display = displayParts.empty() ? Json(nullptr) : displayParts.size() == 1 ? displayParts[0] :
+            Json{{"type", "GeometryCollection"}, {"geometries", displayParts}};
         features.push_back({{"type", "Feature"}, {"typeId", FeatureType}, {"record", row.id},
-                            {"geometry", row.geometry}, {"properties", Json::object()}});
+                            {"geometry", display}, {"properties", Json::object()}});
     }
     layer->setGeometryAnchor(anchor);
     layer->fromJson({{"type", "FeatureCollection"}, {"features", std::move(features)}},
                     mapget::GeoJsonImportOptions{false, std::string(FeatureType), false});
     for (size_t i = 0; i < rows.size(); ++i) {
         auto const& row = rows[i];
+        if(row.value.value("visible",true) && !row.surface.is_null()){
+            auto const& points=row.surfaceMesh;
+            if(!points.empty()){
+                auto geometry=layer->at(i)->geom()->newGeometry(mapget::GeomType::Mesh,points.size());
+                for(auto const& point:points)geometry->append(point);
+            }
+            for(auto const& edge:row.surfaceEdges){
+                auto line=layer->at(i)->geom()->newGeometry(mapget::GeomType::Line,edge.size());
+                for(auto const& p:edge)line->append(p);
+            }
+        }
         auto drawing = row.value;
         drawing["recordId"] = std::to_string(row.id);
         drawing["ordinal"] = i + 1;
@@ -459,43 +755,204 @@ mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> c
             auto added = layer->at(i)->attributes()->addField(key, plainJson(value, *layer));
             if (!added) throw std::runtime_error(added.error().message);
         }
+        bool ground = viewport.is_object() && viewport.value("measurementBasis", "physical") == "ground";
+        auto const& basisDecorations = ground ? groundPresentation(row)["decorations"] : row.decorations;
+        auto const& paths = ground ? groundPresentation(row)["markerPaths"] : row.markerPaths;
+        if (row.value.value("visible", true) && !basisDecorations.empty()) {
+            auto attributes = layer->at(i)->attributeLayers()->newLayer("DrawingDecorations");
+            Json decorations=basisDecorations;
+            if(viewport.is_object()&&!paths.empty()){
+                decorations.erase(std::remove_if(decorations.begin(),decorations.end(),[](Json const& item){return item.value("role", "")=="point"||item.value("role", "")=="tick";}),decorations.end());
+                auto markers=drawingMarkerDecorations(paths,row.feature["erdblick:drawing"],viewport);
+                for(auto& marker:markers["decorations"])
+                    decorations.push_back(std::move(marker));
+            }
+            for (auto const& decoration : decorations) {
+                auto attr = attributes->newAttribute("Decoration");
+                for (auto key : {"text", "role", "fontSize"}) {
+                    auto result = attr->addField(key, plainJson(decoration.at(key), *layer));
+                    if (!result) throw std::runtime_error(result.error().message);
+                }
+                auto line=decoration.contains("line");
+                auto geom = layer->newGeometry(line?mapget::GeomType::Line:mapget::GeomType::Points, line?2:1);
+                if(line)for(auto const& p:decoration["line"])geom->append({p[0],p[1],p[2]});
+                else {auto const& p=decoration.at("position");geom->append({p[0],p[1],p[2]});}
+                attr->validity()->newGeometry(geom);
+            }
+        }
     }
     return layer;
 }
 
-std::string DrawingSource::install(std::string const& text, std::vector<uint64_t> const& identities)
+std::string DrawingSource::install(std::string const& text, std::vector<uint64_t> const& identities, bool preservePreviousIds)
 {
     if (text.size() > MaxBytes) invalid("File", "maximum supported input is 32 MiB");
     static_cast<void>(Json(text).dump()); // Reject invalid UTF-8 before publishing a model.
-    auto candidate = parseGeoJson(text);
+    auto canonical = canonicalDrawingSource(text);
+    auto candidate = parseGeoJson(canonical);
     std::map<std::string, std::vector<uint64_t>> previous;
     std::map<std::string, size_t> counts;
     for (auto const& row : rows_) previous[row.identity].push_back(row.id);
     for (auto const& row : candidate) ++counts[row.identity];
     auto next = nextId_;
+    std::map<std::string, size_t> occurrences;
     for (size_t i = 0; i < candidate.size(); ++i) {
         auto& row = candidate[i];
         auto const old = previous.find(row.identity);
-        row.id = i < identities.size() ? identities[i] :
-            old != previous.end() && old->second.size() == 1 && counts[row.identity] == 1 ? old->second.front() : next++;
+        row.id = i < identities.size() && identities[i] ? identities[i] :
+            old != previous.end() && old->second.size() == 1 && counts[row.identity] == 1 ? old->second.front() :
+            row.identity.starts_with("object:") && objectIdentities_.contains(row.identity) && counts[row.identity] == 1 ? objectIdentities_.at(row.identity) :
+            legacyIdentities_.contains(row.identity) && legacyIdentities_.at(row.identity).size() == counts[row.identity] ? legacyIdentities_.at(row.identity)[occurrences[row.identity]] : next++;
+        ++occurrences[row.identity];
+        next = std::max(next, row.id + 1);
     }
     auto model = materialize(candidate);
-    source_ = text;
-    rows_ = std::move(candidate);
-    model_ = std::move(model);
-    nextId_ = next;
+    std::map<std::string, uint64_t> objects;
+    for (auto const& row : candidate)
+        if (row.identity.starts_with("object:") && counts[row.identity] == 1)
+            objects[row.identity] = row.id;
+    if (!preservePreviousIds) previous.clear();
+    Prepared value{revision_, next, std::move(canonical), std::move(candidate), std::move(model),
+        std::move(objects), std::move(previous)};
+    if (staging_) {
+        prepared_ = std::move(value);
+        return describe();
+    }
+    prepared_.reset();
+    return publish(std::move(value));
+}
+
+std::string DrawingSource::publish(Prepared candidate)
+{
+    if (candidate.revision != revision_) invalid("Edit", "stale prepared revision");
+    // Archive pre-extension identities only after commit, so cancellation consumes no IDs.
+    for (auto const& [identity, ids] : candidate.previous)
+        if (!identity.starts_with("object:")) legacyIdentities_[identity] = ids;
+    for (auto const& [identity, id] : candidate.objects) objectIdentities_[identity] = id;
+    source_ = std::move(candidate.text);
+    rows_ = std::move(candidate.rows);
+    model_ = std::move(candidate.model);
+    nextId_ = candidate.nextId;
     ++revision_;
     return describe();
 }
 
+void DrawingSource::stage(std::string const& text)
+{
+    auto request = parseJson(text);
+    prepared_.reset();
+    staging_ = true;
+    try {
+        auto type = request.at("type").get<std::string>();
+        if (type == "objects") editObjects(request.at("request").dump());
+        else if (type == "replace") replace(request.at("text").get<std::string>());
+        else if (type == "description") editDescription(request.at("id"), request.at("description"));
+        else if (type == "append") append(request.at("longitude"), request.at("latitude"), request.at("description"));
+        else if (type == "join") join(request.at("ids").dump());
+        else invalid("Edit", "unsupported staged operation");
+        staging_ = false;
+    } catch (...) { staging_ = false; prepared_.reset(); throw; }
+}
+
+std::string DrawingSource::commitStage()
+{
+    if (!prepared_) invalid("Edit", "prepared operation no longer exists");
+    auto value = std::move(*prepared_);
+    prepared_.reset();
+    return publish(std::move(value));
+}
+
+void DrawingSource::cancelStage() { prepared_.reset(); }
+
 std::string DrawingSource::replace(std::string const& text) { return install(text); }
+
+std::string DrawingSource::preview(std::string const& text)
+{
+    if (text.size() > MaxBytes) invalid("Preview", "maximum supported input is 32 MiB");
+    auto request = parseJson(text);
+    auto feature = request.value("feature", Json(nullptr));
+    if (feature.is_object() && request.contains("edit")) {
+        auto path = request["edit"].at("path").get<std::string>();
+        if (!path.starts_with("/geometry/") && !path.starts_with("/erdblick:drawing/"))
+            invalid("Preview", "edit must target a geometry control");
+        // A preview may move an existing control, never create a new address.
+        feature.at(Json::json_pointer(path));
+        setDrawingValue(feature, path, request["edit"].at("position"));
+    }
+    // Imported coordinates are previewed without installing authoring metadata in the document.
+    auto author = feature.is_object() ? (hasDrawingAuthoring(feature) ? feature.at("erdblick:drawing") :
+        Json{{"version",2},{"kind","ordinary"}}) : request.at("authoring");
+    if (!author.is_object() || author.value("version", 0) != 2)
+        invalid("Preview", "expected version 2 XYZ authoring");
+    auto ordinary = feature.is_object() ? feature.value("geometry", Json(nullptr)) : Json(nullptr);
+    if (!feature.is_object() && request.contains("strokeToleranceMeters"))
+        author = filterDrawingStroke(std::move(author), request.at("strokeToleranceMeters"));
+    bool visible = request.value("visible", false), tail = false;
+    auto kind = author.value("kind", "ordinary");
+    auto points = author.value("points", Json::array());
+    if (!feature.is_object() && request.contains("cursor") && !request["cursor"].is_null() && !points.empty()) {
+        auto const& cursor = request["cursor"];
+        auto const& last = points.back();
+        bool same = cursor[0] == last[0] && cursor[1] == last[1] && (cursor.size() > 2 ? cursor[2].get<double>() : 0.0) == (last.size() > 2 ? last[2].get<double>() : 0.0);
+        if (!same && (kind != "ellipse" || points.size() < 2)) { points.push_back(cursor); tail = true; }
+    }
+    author["points"] = points;
+    if (!feature.is_object() && kind == "polygon" && points.size() < 3) author["kind"] = "polyline";
+    auto minimum = kind == "point" || kind == "annotation" ? 1u : 2u;
+    Json evaluated = {{"geometry",nullptr},{"decorations",Json::array()},
+        {"metrics",{{"lengthMeters",0},{"perimeterMeters",0},{"areaSquareMeters",nullptr},{"anglesDegrees",Json::array()}}},
+        {"stats",{{"evaluatedSegments",0},{"reusedSegments",0},{"presentationLimited",false}}}};
+    if (kind == "ordinary" || points.size() >= minimum)
+        evaluated = previewSession_.evaluate(author, ordinary, request.value("toleranceMeters", 0.02),
+            tail && author["kind"] == "polyline", visible, request.value("measurementBasis", "physical"));
+    else previewSession_.clear();
+    auto metrics = std::move(evaluated["metrics"]);
+    metrics["measurementBasis"] = request.value("measurementBasis", "physical");
+    metrics["tailMeters"] = tail ? metrics.value("lastSegmentMeters", 0.0) : 0.0;
+    metrics.erase("lastSegmentMeters");
+    // Only the last vertex angle is needed by the live readout. Full object metrics remain
+    // available on the authoritative document, never copied through the pointer channel.
+    if (metrics["anglesDegrees"].size() > 1) metrics["anglesDegrees"] = Json::array({metrics["anglesDegrees"].back()});
+    std::vector<Row> rows;
+    if (visible && !evaluated["geometry"].is_null()) {
+        Row row;
+        row.id = 1;
+        Json parts = Json::array(); size_t vertices = 0;
+        row.surface=evaluated.value("surface",Json(nullptr));
+        row.surfaceMesh=drawingSurfaceMesh(row.surface);
+        if(row.surface.is_object() && row.surface.value("reason", "")=="" && row.surfaceMesh.empty())
+            metrics["warning"]="Surface fill unavailable at this extent or latitude. The physical area and XYZ boundary are retained.";
+        geometryParts(row.surface.is_null()?evaluated["geometry"]:drawingSurfaceOutline(evaluated["geometry"]), parts, vertices, "/preview");
+        row.geometry = parts.empty() ? Json(nullptr) : parts.size() == 1 ? std::move(parts.front()) :
+            Json{{"type","GeometryCollection"},{"geometries",std::move(parts)}};
+        row.properties = feature.is_object() ? feature.value("properties", Json::object()) : Json::object();
+        if (!row.properties.is_object()) row.properties = Json::object();
+        row.properties["color"] = request.at("color"); row.properties["preview"] = true;
+        row.properties["role"] = "cursor-segment";
+        row.decorations = std::move(evaluated["decorations"]);
+        row.markerPaths = Json::array(); row.metrics = metrics;
+        row.feature = {{"type","Feature"},{"geometry",row.geometry},{"properties",row.properties}};
+        row.value = {{"description",""},{"role","cursor-segment"},{"geometryType",row.geometry.is_null() ? "" : row.geometry.value("type","")},
+                     {"position",nullptr},{"visible",true}};
+        eachPosition(row.geometry,[&](Json const& p){if(row.value["position"].is_null())row.value["position"]=p;});
+        row.value["vertexCount"] = vertices;
+        rows.push_back(std::move(row));
+    }
+    auto model = materialize(rows);
+    rows_ = std::move(rows); model_ = std::move(model); ++revision_;
+    return Json{{"summary",Json::parse(describe())},{"metrics",std::move(metrics)},
+                {"stats",std::move(evaluated["stats"])}}.dump();
+}
+
 std::string DrawingSource::source() const { return source_; }
 
 std::string DrawingSource::checkpoint() const
 {
     Json ids = Json::array();
     for (auto const& row : rows_) ids.push_back(std::to_string(row.id));
-    return Json{{"ids", ids}, {"nextId", std::to_string(nextId_)}}.dump();
+    Json known = Json::object();
+    for (auto const& [identity, id] : objectIdentities_) known[identity] = std::to_string(id);
+    return Json{{"ids", ids}, {"nextId", std::to_string(nextId_)}, {"objects", known}, {"legacy", legacyIdentities_}}.dump();
 }
 
 std::string DrawingSource::restore(std::string const& text, std::string const& checkpointText)
@@ -524,39 +981,39 @@ std::string DrawingSource::restore(std::string const& text, std::string const& c
     // Check the row count before installation; failed recovery must publish nothing.
     auto const count = parseGeoJson(text).size();
     if (ids.size() != count) invalid("Recovery", "record count does not match checkpoint");
+    std::map<std::string, uint64_t> restored;
+    auto knownObjects = state.value("objects", Json::object());
+    for (auto const& item : knownObjects.items()) {
+        auto id = parseId(item.value());
+        if (!item.key().starts_with("object:") || id >= next) invalid("Recovery", "invalid object identity");
+        restored[item.key()] = id;
+    }
+    auto legacy = state.value("legacy", std::map<std::string, std::vector<uint64_t>>{});
+    for (auto const& [identity, archivedIds] : legacy) {
+        if (identity.empty() || archivedIds.empty()) invalid("Recovery", "invalid legacy identity");
+        for (auto id : archivedIds) if (!id || id >= next) invalid("Recovery", "invalid legacy identity watermark");
+    }
     auto result = install(text, ids);
+    legacyIdentities_ = std::move(legacy);
+    objectIdentities_.insert(restored.begin(), restored.end());
     nextId_ = next;
     return result;
 }
 
+
 std::string DrawingSource::describe() const
 {
-    Json bounds = nullptr;
-    std::vector<double> longitudes;
-    double south = 90, north = -90;
-    bool projectionLimited = false;
-    for (auto const& row : rows_) eachPosition(row.geometry, [&](Json const& p) {
-        double lon = p[0], lat = p[1];
-        longitudes.push_back(std::remainder(lon, 360));
-        south = std::min(south, lat);
-        north = std::max(north, lat);
-        projectionLimited |= std::abs(lat) > 85.0511287798066;
-    });
-    if (!longitudes.empty()) {
-        std::ranges::sort(longitudes);
-        double gap = -1, west = longitudes.front(), east = longitudes.back();
-        for (size_t i = 0; i < longitudes.size(); ++i) {
-            auto const next = i + 1 == longitudes.size() ? longitudes.front() + 360 : longitudes[i + 1];
-            if (next - longitudes[i] > gap) {
-                gap = next - longitudes[i];
-                west = std::remainder(next, 360);
-                east = west + 360 - gap;
-            }
-        }
-        bounds = {west, south, east, north};
-    }
-    return Json{{"revision", revision_}, {"rowCount", rows_.size()}, {"bounds", bounds},
-                {"projectionLimited", projectionLimited}, {"metadata", metadata_.toJson()},
+    auto bounds=geometryBounds([&](auto const& consume) { for(auto const& row:rows_)consume(row.geometry); });
+    return Json{{"revision", revision_}, {"rowCount", rows_.size()}, {"bounds", bounds["bounds"]},
+                {"projectionLimited", bounds["projectionLimited"]}, {"metadata", metadata_.toJson()},
+                {"missingColorCount",std::ranges::count_if(rows_,[](Row const& row){
+                    if (!row.properties.is_object() || !row.properties.contains("color")) return true;
+                    auto const& color = row.properties["color"];
+                    // Simfil's `or` falls back only for null/false. In particular,
+                    // packed RGBA zero is an explicit transparent object color;
+                    // invalid declared colors must keep their normal diagnostics.
+                    return color.is_null() || color == false;
+                })},
                 {"joined", std::ranges::any_of(rows_, [](Row const& row) { return row.generatedJoin; })}}.dump();
 }
 
@@ -585,6 +1042,258 @@ std::string DrawingSource::editDescription(std::string const& id, std::string co
     std::vector<uint64_t> ids;
     for (auto const& row : rows_) ids.push_back(row.id);
     return install(root.dump() + "\n", ids);
+}
+
+std::string DrawingSource::object(std::string const& id, std::string const& measurementBasis) const
+{
+    auto found = std::ranges::find_if(rows_, [&](Row const& row) { return std::to_string(row.id) == id; });
+    if (found == rows_.end()) invalid("Object", "record no longer exists");
+    if (measurementBasis != "ground" && measurementBasis != "physical") invalid("Read", "Unknown measurement basis");
+    return Json{{"revision", revision_}, {"id", id}, {"feature", found->feature}, {"measurementBasis",measurementBasis},
+        {"metrics", measurementBasis == "ground" ? groundPresentation(*found)["metrics"] : found->metrics}, {"presentation", found->presentation}}.dump();
+}
+
+std::string DrawingSource::branch(std::string const& text) const
+{
+    auto request = parseJson(text);
+    auto id = request.at("id").get<std::string>();
+    if (request.contains("revision") && request.at("revision").get<uint32_t>() != revision_)
+        invalid("Read", "stale document revision");
+    auto found = std::ranges::find_if(rows_, [&](Row const& row) {
+        return request.contains("identity") ? row.feature.value("erdblick:object", "") == request.at("identity").get<std::string>() : std::to_string(row.id) == id;
+    });
+    if (found == rows_.end()) invalid("Object", "record no longer exists");
+    id = std::to_string(found->id);
+    if (request.value("controls", false)) {
+        auto page=drawingControlPage(found->feature, request);
+        page["id"]=id;page["revision"]=revision_;
+        return page.dump();
+    }
+    auto path = request.value("path", "");
+    if (path.size() > 4096) invalid("Read", "branch path exceeds 4096 bytes");
+    auto pointer = Json::json_pointer(path);
+    if (!found->feature.contains(pointer)) invalid("Read", "branch no longer exists");
+    auto const& value = found->feature.at(pointer);
+    auto offset = request.value("offset", size_t{0});
+    auto count = std::clamp(request.value("count", size_t{50}), size_t{1}, size_t{100});
+    auto describeValue = [](Json const& item, std::string const& itemPath, std::string const& key) {
+        Json result{{"key", key}, {"path", itemPath}, {"type", item.type_name()}};
+        if (item.is_structured()) result["size"] = item.size();
+        else {
+            auto exact = item.dump();
+            // Exact lexemes avoid rounding foreign 64-bit IDs in the JavaScript reader.
+            if (exact.size() <= 8192) result["text"] = exact;
+            else { result["size"] = exact.size(); result["limited"] = true; }
+        }
+        return result;
+    };
+    auto result = describeValue(value, path, "");
+    result["id"] = id; result["revision"] = revision_;
+    result["entries"] = Json::array(); result["nextOffset"] = nullptr;
+    size_t index = 0, bytes = 0;
+    if (value.is_structured()) for (auto it = value.begin(); it != value.end(); ++it, ++index) {
+        if (index < offset) continue;
+        auto key = value.is_array() ? std::to_string(index) : it.key();
+        auto child = pointer / key;
+        auto entry = describeValue(it.value(), child.to_string(), key);
+        auto length = entry.dump().size();
+        if (result["entries"].size() >= count || bytes + length > 65536) {
+            result["nextOffset"] = index; break;
+        }
+        result["entries"].push_back(std::move(entry)); bytes += length;
+    }
+    if (path.empty()) {
+        auto basis = request.value("measurementBasis", "physical");
+        if (basis != "ground" && basis != "physical") invalid("Read", "Unknown measurement basis");
+        auto const& basisMetrics = basis == "ground" ? groundPresentation(*found)["metrics"] : found->metrics;
+        auto feature = Json{{"type", "Feature"}, {"properties", Json::object()},
+            {"geometry", found->feature["geometry"].is_null() ? Json(nullptr) :
+                Json{{"type", found->feature["geometry"].value("type", "")}}}};
+        for (auto const* key : {"name", "description", "color"})
+            if (found->properties.is_object() && found->properties.contains(key) &&
+                found->properties[key].is_string() && found->properties[key].get_ref<std::string const&>().size() <= 4096)
+                feature["properties"][key] = found->properties[key];
+        if (recognizedAuthoring(found->feature)) {
+            auto const& author = found->feature["erdblick:drawing"];
+            Json controls = Json::object();
+            for (auto const* key : {"version", "kind", "surfaceModel", "showSurfaceTriangles", "text", "fontSize", "unit", "measurements"})
+                if (author.contains(key) && author[key].dump().size() <= 8192) controls[key] = author[key];
+            feature["erdblick:drawing"] = controls;
+            result["controlCount"] = author.value("points", Json::array()).size();
+            result["curveSegments"] = Json::array();
+            if (author.contains("curves")) {
+                result["curveCount"] = author["curves"].size();
+                for (auto const& item : author["curves"].items()) {
+                    if (result["curveSegments"].size() >= 100) break;
+                    result["curveSegments"].push_back(item.key());
+                }
+            }
+        }
+        if (request.value("editing", false)) {
+            // Interactive editing transfers controls, never the sampled geometry of an authored shape.
+            auto const authored = recognizedAuthoring(found->feature) &&
+                found->feature["erdblick:drawing"].contains("points");
+            if (authored) {
+                auto const& author = found->feature["erdblick:drawing"];
+                auto controls = author["points"].size();
+                if (author.contains("curves"))
+                    for (auto const& curve : author["curves"]) controls += curve.size();
+                if (controls > 10000) invalid("Edit", "more than 10,000 handles; use the paged Quick editor");
+                feature["erdblick:drawing"]["points"] = author["points"];
+                if (author.contains("curves")) feature["erdblick:drawing"]["curves"] = author["curves"];
+                feature["geometry"] = nullptr;
+            } else {
+                if (found->value.value("vertexCount", size_t{0}) > 10000)
+                    invalid("Edit", "more than 10,000 handles; use the paged Quick editor");
+                feature["geometry"] = found->feature["geometry"];
+            }
+            if (feature.dump().size() > 1048576) invalid("Edit", "handle data exceeds 1 MiB; use the paged Quick editor");
+        }
+        Json metrics = nullptr;
+        if (basisMetrics.is_object()) {
+            metrics = Json::object();
+            for (auto const& item : basisMetrics.items()) {
+                if (item.key() != "anglesDegrees") metrics[item.key()] = item.value();
+                else {
+                    metrics["angleCount"] = item.value().size();
+                    metrics["anglesDegrees"] = Json::array();
+                    for (size_t i = 0; i < std::min(item.value().size(), size_t{100}); ++i)
+                        metrics["anglesDegrees"].push_back(item.value()[i]);
+                }
+            }
+        }
+        result["object"] = {{"id", id}, {"revision", revision_}, {"feature", feature}, {"metrics", metrics}, {"measurementBasis",basis},
+            {"presentation", found->presentation}};
+        if (request.value("editing", false)) {
+            result["object"]["handles"] = drawingControlHandles(found->feature);
+            if (result["object"].dump().size() > 1048576) invalid("Edit", "handle data exceeds 1 MiB; use the paged Quick editor");
+        }
+        result["row"] = found->value;
+        result["row"]["id"] = id;
+        result["row"]["ordinal"] = std::distance(rows_.begin(), found)+1;
+        result["row"]["featureId"] = std::string(FeatureType)+"."+id;
+    }
+    return result.dump();
+}
+
+std::string drawingToOrdinary(std::string const& text)
+{
+    auto root = featureCollection(text);
+    for (auto& feature : root["features"]) {
+        if (recognizedAuthoring(feature)) {
+            auto& author = feature["erdblick:drawing"];
+            author["kind"] = "ordinary";
+            author.erase("points");
+            author.erase("curves");
+        }
+    }
+    return root.dump() + "\n";
+}
+
+std::string DrawingSource::editObjects(std::string const& text)
+{
+    auto request = parseJson(text);
+    if (request.at("revision").get<uint32_t>() != revision_) invalid("Edit", "stale document revision");
+    auto const& operations = request.at("operations");
+    if (!operations.is_array() || operations.empty() || operations.size() > 1000) invalid("Edit", "expected 1–1000 operations");
+    auto root = featureCollection(source_);
+    std::vector<uint64_t> ids; for (auto const& row : rows_) ids.push_back(row.id);
+    auto insertedId = nextId_;
+    for (size_t i = 0; i < ids.size(); ++i)
+        if (!root["features"][i].contains("erdblick:object"))
+            root["features"][i]["erdblick:object"] = metadata_.mapId_ + ":" + std::to_string(ids[i]);
+    for (auto const& operation : operations) {
+        auto type = operation.at("type").get<std::string>();
+        if (type == "insert") {
+            auto feature = operation.at("feature");
+            if (operation.contains("strokeToleranceMeters"))
+                feature["erdblick:drawing"] = filterDrawingStroke(feature.at("erdblick:drawing"), operation.at("strokeToleranceMeters"));
+            if (recognizedAuthoring(feature)) {
+                auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature.value("geometry", Json(nullptr)));
+                feature["geometry"] = evaluated["geometry"]; feature["erdblick:drawing"] = evaluated["authoring"];
+            }
+            if (!feature.contains("erdblick:object"))
+                feature["erdblick:object"] = metadata_.mapId_ + ":" + std::to_string(insertedId);
+            root["features"].push_back(feature); ids.push_back(insertedId++); continue;
+        }
+        auto wanted = operation.at("id").get<std::string>();
+        auto found = std::ranges::find_if(ids, [&](uint64_t id) { return id && std::to_string(id) == wanted; });
+        if (found == ids.end()) invalid("Edit", "record no longer exists");
+        auto index = std::distance(ids.begin(), found);
+        if (type == "delete") { root["features"].erase(index); ids.erase(found); continue; }
+        auto& feature = root["features"][index];
+        if (type == "convert") {
+            auto display = feature.value("erdblick:drawing", Json::object());
+            feature["erdblick:drawing"] = {{"version", 2}, {"kind", "ordinary"},
+                {"unit", display.value("unit", "meters")}, {"measurements", display.value("measurements", Json::object())}};
+        } else if (type == "author") {
+            if (feature.contains("erdblick:drawing") && !recognizedAuthoring(feature))
+                invalid("Edit", "Unrecognized drawing metadata. Remove it explicitly in Advanced before enabling authoring or measurements.");
+            if (!feature.contains("erdblick:drawing")) {
+                feature["erdblick:drawing"] = {{"version", 2}, {"kind", "ordinary"}};
+            }
+            feature["erdblick:drawing"].merge_patch(operation.at("value"));
+            // A complete control sequence also replaces its segment-indexed curve map.
+            // Merge-patching an empty map would retain curves on removed endpoints.
+            if (operation.at("value").contains("points") && operation.at("value").contains("curves"))
+                feature["erdblick:drawing"]["curves"] = operation["value"]["curves"];
+            if (operation.contains("strokeToleranceMeters"))
+                feature["erdblick:drawing"] = filterDrawingStroke(feature["erdblick:drawing"], operation.at("strokeToleranceMeters"));
+        } else if (type == "height") {
+            double meters=operation.at("meters");
+            if(!std::isfinite(meters))invalid("Height","expected finite ellipsoidal meters");
+            auto fill=[&](auto&& self,Json& value)->void{
+                if(!value.is_array())return;
+                if(value.size()>=2 && value[0].is_number() && value[1].is_number()) {if(value.size()==2)value.push_back(meters);return;}
+                for(auto& child:value)self(self,child);
+            };
+            std::function<void(Json&)> geometry=[&](Json& g){if(g.is_null())return;if(g.value("type", "")=="GeometryCollection")for(auto& child:g["geometries"])geometry(child);else fill(fill,g["coordinates"]);};
+            if(recognizedAuthoring(feature) && feature["erdblick:drawing"].value("kind", "")!="ordinary") {
+                fill(fill,feature["erdblick:drawing"]["points"]);
+                if(feature["erdblick:drawing"].contains("curves"))for(auto& controls:feature["erdblick:drawing"]["curves"].items())fill(fill,controls.value());
+            } else geometry(feature["geometry"]);
+        } else if (type == "curve" || ((type == "insertVertex" || type == "deleteVertex") && operation.at("path") == "/erdblick:drawing/points")) {
+            if (!recognizedAuthoring(feature)) invalid("Edit", "Select an authored object first.");
+            feature["erdblick:drawing"] = editDrawingControls(feature["erdblick:drawing"], operation);
+        } else if (type == "visibility") feature["erdblick:hidden"] = !operation.at("visible").get<bool>();
+        else if (type == "set" || type == "setExact" || type == "remove" || type == "insertVertex" || type == "deleteVertex") {
+            auto path = operation.at("path").get<std::string>();
+            if (!((path == "/properties" || path.starts_with("/properties/")) || (path == "/geometry" || path.starts_with("/geometry/")) || path.starts_with("/erdblick:drawing/")))
+                invalid("Edit", "path must address properties, geometry or authoring");
+            auto pointer = Json::json_pointer(path);
+            if (type == "set" || type == "setExact") {
+                setDrawingValue(feature, path, type == "setExact" ? parseJson(operation.at("text").get<std::string>()) : operation.at("value"));
+            }
+            else if (type == "remove") feature = feature.patch(Json::array({{{"op", "remove"}, {"path", path}}}));
+            else {
+                auto& vertices = feature.at(pointer); auto vertex = operation.at("index").get<size_t>();
+                if (!vertices.is_array() || vertex >= vertices.size()) invalid("Vertex", "index outside the selected part/ring");
+                bool closed = vertices.size() >= 4 && vertices.front() == vertices.back();
+                if (closed) vertices.erase(vertices.size()-1);
+                if (vertex >= vertices.size()) vertex = 0;
+                if (type == "insertVertex") {
+                    if (operation.contains("value")) vertices.insert(vertices.begin()+vertex, operation.at("value"));
+                    else {
+                        if (vertex+1 >= vertices.size() && !closed) invalid("Vertex", "Choose a segment before inserting.");
+                        auto const a = vertices[vertex], b = vertices[(vertex+1)%vertices.size()];
+                        auto middle = Json::array();
+                        for (size_t axis=0; axis<std::min(a.size(),b.size()); ++axis)
+                            middle.push_back((a[axis].get<double>()+b[axis].get<double>())/2);
+                        vertices.insert(vertices.begin()+vertex+1, middle);
+                    }
+                }
+                else vertices.erase(vertex);
+                if (closed && !vertices.empty()) vertices.push_back(vertices.front());
+            }
+        } else invalid("Edit", "unknown object operation");
+        feature.erase("bbox");
+        if (recognizedAuthoring(feature) && !operation.value("preserveGeometry", false)) {
+            auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature["geometry"]);
+            feature["geometry"] = evaluated["geometry"]; feature["erdblick:drawing"] = evaluated["authoring"];
+        }
+    }
+    root.erase("bbox");
+    return install(root.dump() + "\n", ids, true);
 }
 
 std::string DrawingSource::append(double longitude, double latitude, std::string const& description)
@@ -645,7 +1354,9 @@ void DrawingSource::filter(std::string const& request, SharedUint8Array& out) co
         exact.requestOrdinal_ = roots.size();
         roots.push_back(std::move(exact));
     }
-    auto result = native.filterSource(*model_, true, roots);
+    auto viewModel = json.contains("drawingViewport")
+        ? materialize(rows_,json["drawingViewport"]) : model_;
+    auto result = native.filterSource(*viewModel, true, roots);
     if (!result) throw std::runtime_error(result.error().message);
     if (!result->pointGroupMembers_.empty()) {
         auto completion = native.completePointGroups(*result->layer_, result->pointGroupMembers_);

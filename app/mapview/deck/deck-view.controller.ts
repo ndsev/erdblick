@@ -1,4 +1,8 @@
 import {DeckGpuPresentation} from "./deck-gpu.presentation";
+import {ScatterplotLayer, PathLayer, IconLayer} from '@deck.gl/layers';
+import {drawingSnapCandidate, drawingHeightHandle, drawingHeightPosition, drawingMeshPosition, type DrawingSnapCandidate, type DrawingSnapPart} from './deck-drawing.util';
+import type {DrawingHandle, DrawingPosition} from '../../drawing/drawing.model';
+import {coreLib} from "../../integrations/wasm.adapter";
 /**
  * The current Deck implementation behind one map view component.
  * ViewComponent supplies this controller and switches its 2D/3D variant. The
@@ -181,7 +185,9 @@ export abstract class DeckMapView implements IRenderView {
     };
 
     private readonly gpu = new DeckGpuPresentation(
-        this.layerRegistry, this.semanticZIndex, this.interactionOutline, reason => this.requestRender(reason)
+        this.layerRegistry, this.semanticZIndex, this.interactionOutline, reason => this.requestRender(reason),
+        () => this.mapViewState.drawingInput?.labelReplacement?.(this.viewId),
+        () => this.picking.sceneChanged()
     );
 
     private readonly picking = new DeckPicking(
@@ -231,15 +237,33 @@ export abstract class DeckMapView implements IRenderView {
         this.picking.pointerEnter();
     };
     private readonly deckCanvasPointerMove = (event: PointerEvent) => {
+        const start=this.drawingClickStart;
+        if(this.drawingPointer===event.pointerId&&start&&Math.hypot(event.offsetX-start.x,event.offsetY-start.y)<4){event.preventDefault();event.stopImmediatePropagation();return;}
         this.onCanvasPointerMove(event);
         if (this.drawingPointer === event.pointerId) { event.preventDefault(); event.stopImmediatePropagation(); }
     };
+    private drawingClickStart?: {id:number;x:number;y:number};
+    private drawingClickConsumed = false;
+    private drawingCursor?: string;
+    private drawingHeightStart?:[number,number];
     private readonly deckCanvasPointerDown = (event: PointerEvent) => {
-        const point = environment.visualizationOnly ? undefined : this.pickCartographic({x: event.offsetX, y: event.offsetY});
+        this.drawingClickConsumed = false;
+        this.drawingClickStart = event.button === 0 ? {id:event.pointerId,x:event.offsetX,y:event.offsetY} : undefined;
+        const handle=environment.visualizationOnly?undefined:this.drawingHandle(event.offsetX,event.offsetY);
+        const config=this.mapViewState.drawingInput?.configuration(this.viewId);
+        const point = environment.visualizationOnly ? undefined : this.drawingPosition(event.offsetX, event.offsetY)??(handle?.kind==='height'?config?.heightHandle?.position:handle?.position);
+        this.drawingHeightStart=handle?.kind==='height'?[event.offsetX,event.offsetY]:undefined;
         if (event.button === 0 && !event.ctrlKey && point &&
-            this.mapViewState.drawingInput?.down(this.viewId, [point.lon, point.lat], event.shiftKey)) {
+            this.mapViewState.drawingInput?.down(this.viewId, point, event.shiftKey, handle)) {
             this.drawingPointer = event.pointerId;
+            (event.currentTarget as HTMLCanvasElement).focus({preventScroll: true});
             (event.currentTarget as HTMLCanvasElement).setPointerCapture(event.pointerId);
+            event.preventDefault(); event.stopImmediatePropagation(); return;
+        }
+        // Drawing owns both ends of a click. Letting navigation see only pointerdown
+        // leaves its pan gesture alive when drawing consumes pointerup.
+        if (event.button === 0 && !event.ctrlKey && this.mapViewState.drawingInput?.configuration(this.viewId)?.placing) {
+            (event.currentTarget as HTMLCanvasElement).focus({preventScroll: true});
             event.preventDefault(); event.stopImmediatePropagation(); return;
         }
         this.picking.pointerDown();
@@ -251,18 +275,32 @@ export abstract class DeckMapView implements IRenderView {
         }
     };
     private readonly deckCanvasPointerUp = (event: PointerEvent) => {
-        if (event.pointerId !== this.drawingPointer) return;
-        const point = this.pickCartographic({x: event.offsetX, y: event.offsetY});
-        this.mapViewState.drawingInput?.up(this.viewId, point ? [point.lon, point.lat] : undefined);
+        if (event.pointerId !== this.drawingPointer) {
+            const start=this.drawingClickStart; this.drawingClickStart=undefined;
+            if(start?.id===event.pointerId && !event.ctrlKey && Math.hypot(event.offsetX-start.x,event.offsetY-start.y)<4) {
+                const position=this.drawingPosition(event.offsetX,event.offsetY);
+                if(position && this.mapViewState.drawingInput?.click(this.viewId,position,event.shiftKey)) {
+                    this.drawingClickConsumed=true;event.preventDefault();event.stopImmediatePropagation();
+                }
+            }
+            return;
+        }
+        this.drawingClickConsumed = true; this.drawingClickStart = undefined;
+        const point = this.drawingPosition(event.offsetX, event.offsetY);
+        this.mapViewState.drawingInput?.up(this.viewId, point);
+        this.drawingHeightStart=undefined;
         this.drawingPointer = undefined;
-        (event.currentTarget as HTMLCanvasElement).releasePointerCapture(event.pointerId);
+        if((event.currentTarget as HTMLCanvasElement).hasPointerCapture(event.pointerId))(event.currentTarget as HTMLCanvasElement).releasePointerCapture(event.pointerId);
         event.preventDefault(); event.stopImmediatePropagation();
     };
     private readonly deckCanvasPointerCancel = () => {
+        this.drawingHeightStart=undefined;
+        this.drawingClickStart = undefined;
         if (this.drawingPointer !== undefined) this.mapViewState.drawingInput?.cancel();
         this.drawingPointer = undefined;
     };
     private readonly deckCanvasPointerLeave = (event: PointerEvent) => {
+        if (event.currentTarget instanceof HTMLCanvasElement) event.currentTarget.title = "";
         if (this.drawingPointer !== undefined) return;
         const preserveInspectionHover = event.relatedTarget instanceof Element
             && event.relatedTarget.closest("inspection-container") !== null;
@@ -404,7 +442,30 @@ export abstract class DeckMapView implements IRenderView {
         }
         this.deckContainer = container;
         container.innerHTML = "";
+        this.mapViewState.drawingViewBounds.set(this.viewId, () => container.getBoundingClientRect());
         const canvas = this.canvasLayout.createDeckCanvas(container);
+        this.mapViewState.drawingViewGeometry.set(this.viewId, {
+            project: position => {
+                const viewport = this.deck?.getViewports()[0], bounds = canvas.getBoundingClientRect();
+                if (!viewport) return undefined;
+                const p = viewport.project(this.drawingDisplayPosition(position) as number[]);
+                return p.every(Number.isFinite) && p[0]>=0 && p[0]<=viewport.width && p[1]>=0 && p[1]<=viewport.height
+                    ? [bounds.left+p[0],bounds.top+p[1]] : undefined;
+            },
+            metersPerPixel: position => {
+                const viewport = this.deck?.getViewports()[0]; if (!viewport) return undefined;
+                const p = viewport.project(this.drawingDisplayPosition(position) as number[]);
+                const q = viewport.unproject([p[0]+1,p[1]],{targetZ:position[2]??0});
+                return q.every(Number.isFinite) ? coreLib.drawingPointDistance(position[0],position[1],position[2]??0,q[0],q[1],q[2]??0) : undefined;
+            },
+            focus: () => canvas.focus({preventScroll:true}),
+            improveView: ()=>{
+                const previous={...this.viewState,position:[...this.viewState.position] as [number,number,number]};
+                let bearing=this.viewState.bearing;
+                this.updateViewState({...this.viewState,pitch:65,bearing},true,true);
+                return ()=>{if(this.deck)this.updateViewState(previous,true,true);};
+            }
+        });
         canvas.addEventListener("pointerenter", this.deckCanvasPointerEnter);
         canvas.addEventListener("pointermove", this.deckCanvasPointerMove, true);
         canvas.addEventListener("pointerup", this.deckCanvasPointerUp, true);
@@ -550,6 +611,8 @@ export abstract class DeckMapView implements IRenderView {
     async destroy(): Promise<void> {
         this.flushPendingViewStatePush();
         this.layerController.setCameraInteracting(false);
+        this.mapViewState.drawingViewBounds.delete(this.viewId);
+        this.mapViewState.drawingViewGeometry.delete(this.viewId);
         this.subscriptions.forEach(sub => sub.unsubscribe());
         this.subscriptions.length = 0;
         this.stopTickLoop();
@@ -1006,6 +1069,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Coalesces camera-driven native tile-footprint updates to one operation per frame. */
     private scheduleViewportUpdate(): void {
+        this.updateMapScale();
         if (this.viewportUpdateRaf !== null) {
             return;
         }
@@ -1068,6 +1132,11 @@ export abstract class DeckMapView implements IRenderView {
             this.layerRegistry.upsert(VERTEX_HOVER_LAYER_ID, layer, 10000);
         }));
 
+        this.subscriptions.push(this.viewSettings.viewScaleState.subscribe(this.viewId, () => this.updateMapScale()));
+        this.subscriptions.push(this.mapViewState.drawingChanged.subscribe(() => {
+            this.updateDrawingInteraction(); this.updateDrawingHandles();
+        }));
+        this.updateDrawingInteraction();
         this.subscriptions.push(this.mapViewState.clearLocationHighlightTopic.subscribe(index => {
             if (index === this._viewIndex) {
                 this.locationOverlay.stopLocationAreaHighlight();
@@ -1213,19 +1282,12 @@ export abstract class DeckMapView implements IRenderView {
                 this.locationOverlay.stopLocationLabel();
                 this.canvasLayout.prepareForNavigation();
                 this.exitFirstPersonView();
-                const centerLon = (value.rectangle.west + value.rectangle.east) / 2;
-                const centerLat = (value.rectangle.south + value.rectangle.north) / 2;
-                const maxSpan = Math.max(
-                    Math.abs(value.rectangle.east - value.rectangle.west),
-                    Math.abs(value.rectangle.north - value.rectangle.south)
-                );
-                const zoom = Math.max(0, Math.min(22, 8 - Math.log2(Math.max(1e-6, maxSpan))));
-                this.updateViewState({
-                    ...this.viewState,
-                    longitude: centerLon,
-                    latitude: centerLat,
-                    zoom
-                }, true, true);
+                const rect = this.getCanvasClientRect();
+                const fitted = fitLocationArea(value.rectangle, this.viewState, rect.width, rect.height, this.useOrthographicProjection, this.allowPitchAndBearing ? value.heightBounds : undefined);
+                if (!fitted) return;
+                this.clearNavigationPivots();
+                this.updateViewState({...this.viewState, ...fitted}, true, true);
+                this.pushViewStateToAppState();
                 this.locationOverlay.startJumpAreaHighlight(value.rectangle);
             })
         );
@@ -1283,7 +1345,7 @@ export abstract class DeckMapView implements IRenderView {
         // An original vertex already marks its own position. Keep the physical pivot
         // for navigation and show the reticle again when the user starts an orbit.
         const vertexHover = !this.activeTarget && this.picking.hoveredFeatureIds.value[0]?.vertexPosition;
-        if (!this.allowPitchAndBearing || this.firstPersonSession || !target || vertexHover) {
+        if (this.drawingCursor || !this.allowPitchAndBearing || this.firstPersonSession || !target || vertexHover) {
             this.navigationTargetOverlay?.clear();
             return;
         }
@@ -1373,7 +1435,7 @@ export abstract class DeckMapView implements IRenderView {
             const cartographic = this.firstPersonSession
                 ? undefined
                 : this.pickCartographic(position);
-            this.mapViewState.drawingInput?.move(this.viewId, cartographic ? [cartographic.lon, cartographic.lat] : undefined, event.shiftKey);
+            this.mapViewState.drawingInput?.move(this.viewId, this.drawingPosition(position.x, position.y), event.shiftKey);
             if (cartographic) {
                 this.coordinatesService.mouseMoveCoordinates.next(
                     Cartographic.fromDegrees(cartographic.lon, cartographic.lat, cartographic.alt)
@@ -1385,6 +1447,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Handles primary-click drill inspection, marker placement, and background deselection. */
     private async onClick(info: PickingInfo, event: DeckGestureEventLike): Promise<void> {
+        if (this.drawingClickConsumed) return;
         if (environment.visualizationOnly) {
             return;
         }
@@ -1402,9 +1465,9 @@ export abstract class DeckMapView implements IRenderView {
         }
 
         const screenPosition = { x: info.x, y: info.y };
-        const toolPoint = this.pickCartographic(screenPosition);
+        const toolPoint = this.drawingPosition(screenPosition.x, screenPosition.y);
         if (toolPoint && !srcEvent?.ctrlKey &&
-            this.mapViewState.drawingInput?.click(this.viewId, [toolPoint.lon, toolPoint.lat], srcEvent?.shiftKey)) return;
+            this.mapViewState.drawingInput?.click(this.viewId, toolPoint, srcEvent?.shiftKey)) return;
         const deck = this.deck;
         // Selection arrays can change in place while foreign identity is being
         // resolved. Observe publication rather than comparing array identities.
@@ -1421,6 +1484,10 @@ export abstract class DeckMapView implements IRenderView {
         }
         if (deck !== this.deck || pickSerial !== this.clickPickSerial || selectionChanged) return;
         const {featureIds, markerPosition: featurePosition} = picked;
+        // Segment editing uses the actual drawing-surface hit. Vector picks can
+        // identify a feature without providing a navigation-marker anchor.
+        const drawingPickPosition = toolPoint ?? (featurePosition ? featurePosition as DrawingPosition : undefined);
+        if(await this.mapViewState.drawingInput?.select?.(this.viewId,featureIds,drawingPickPosition,!!srcEvent?.shiftKey)) return;
         const markerPosition = this.coordinatesService.state.marker ? featurePosition : null;
         const cartographic = markerPosition
             ? { lon: markerPosition[0], lat: markerPosition[1], alt: markerPosition[2] }
@@ -1725,6 +1792,187 @@ export abstract class DeckMapView implements IRenderView {
             densityTargetLevel: (maxVisibleLevel, maxVisibleTiles) =>
                 this.mapViewState.searchResultDensityTargetLevel(viewIndex, maxVisibleLevel, maxVisibleTiles)
         };
+    }
+
+    /** Sample ground distance at the scale bar, clear of the mirrored navigation column. */
+    private updateMapScale(): void {
+        const viewport = this.deck?.getViewports()[0];
+        if (!viewport || !this.viewSettings.viewScaleState.getValue(this.viewId) || this.firstPersonSession) {
+            this.mapViewState.mapScales.delete(this.viewId); this.mapViewState.scaleChanged.next(); return;
+        }
+        const mirrored = this.viewSettings.viewIds.length > 1 && this.viewSettings.viewIds[0] === this.viewId;
+        const bounds=this.deckContainer?.getBoundingClientRect();
+        const control=document.querySelector(`.view-ui-container[data-view-index="${this._viewIndex}"] .scene-mode-toggle`)?.getBoundingClientRect();
+        const edge=bounds&&control?(mirrored?control.right-bounds.left:control.left-bounds.left):(mirrored?80:viewport.width-80);
+        const x=Math.max(0,Math.min(viewport.width-100,mirrored?edge+15:edge-115));
+        const y=bounds&&control?Math.min(viewport.height-1,control.bottom-bounds.top-6):viewport.height-10;
+        const start = viewport.unproject([x, y], {targetZ: 0}), end = viewport.unproject([x + 100, y], {targetZ: 0});
+        if ([...start, ...end].some(value => !Number.isFinite(value)) || Math.abs(start[1]) > 85.05113 || Math.abs(end[1]) > 85.05113) { this.mapViewState.mapScales.delete(this.viewId); this.mapViewState.scaleChanged.next(); return; }
+        const length = coreLib.drawingDistance(start[0], start[1], end[0], end[1]);
+        if (!(length > 0)) return;
+        const power = 10 ** Math.floor(Math.log10(length)), ratio = length / power;
+        const meters = (ratio >= 5 ? 5 : ratio >= 2 ? 2 : 1) * power;
+        this.mapViewState.mapScales.set(this.viewId, {width: 100 * meters / length, meters}); this.mapViewState.scaleChanged.next();
+    }
+
+    private drawingHandle(x: number, y: number): DrawingHandle | undefined {
+        const viewport = this.deck?.getViewports()[0]; if (!viewport) return;
+        const config=this.mapViewState.drawingInput?.configuration(this.viewId);
+        const handles = [...config?.handles??[]];
+        if(config?.heightHandle){const position=drawingHeightHandle(viewport,config.heightHandle.position);if(position)handles.unshift({...config.heightHandle,kind:'height',position});}
+        let best: DrawingHandle | undefined, distance = 10;
+        for (const handle of handles) {
+            const pixel = viewport.project(this.drawingDisplayPosition(handle.position) as number[]), d = Math.hypot(pixel[0]-x, pixel[1]-y);
+            if (d < distance) { best = handle; distance = d; }
+        }
+        return best;
+    }
+    private snappedDrawing?: DrawingSnapCandidate;
+    private projectedSnapOrigin?: DrawingPosition;
+    private snapCacheRevision = -1;
+    private readonly snapGeometryCache = new Map<string, DrawingSnapPart[] | null>();
+    private drawingPickParts(index:number):DrawingSnapPart[]|null{
+        if(!this.gpu.scene)return null;
+        if(this.snapCacheRevision!==this.gpu.scene.revision){this.snapGeometryCache.clear();this.snapCacheRevision=this.gpu.scene.revision;}
+        const key='geometry:'+index;
+        if(!this.snapGeometryCache.has(key)){
+            if(this.snapGeometryCache.size>=32)this.snapGeometryCache.delete(this.snapGeometryCache.keys().next().value!);
+            this.snapGeometryCache.set(key,JSON.parse(this.gpu.scene.snapGeometry(index)));
+        }
+        return this.snapGeometryCache.get(key)??null;
+    }
+    private drawingPosition(x: number, y: number): DrawingPosition | undefined {
+        this.projectedSnapOrigin=undefined;
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId), deck = this.deck;
+        if (!config?.active || !deck) return undefined;
+        const viewport = deck.getViewports()[0]; if (!viewport) return undefined;
+        const hint=(message:string)=>this.mapViewState.drawingInput?.placementHint?.(message);
+        if(config.heightDrag&&this.drawingHeightStart){
+            const result=drawingHeightPosition(viewport,[x,y],this.drawingHeightStart,config.heightDrag);
+            hint(result?'Adjusting vertex height':'Height axis unavailable — use the numeric height editor');return result;
+        }
+        let point: DrawingPosition | undefined;
+        if (config.snap && this.gpu.scene) {
+            let best: DrawingSnapCandidate | undefined, vertices = 0, limited = false;
+            if (this.snapCacheRevision !== this.gpu.scene.revision) { this.snapGeometryCache.clear(); this.snapCacheRevision = this.gpu.scene.revision; }
+            const seen = new Set<string>();
+            const hits = deck.pickMultipleObjects({x,y,radius: Math.min(30,Math.max(2,config.tolerance)),depth:32,unproject3D:true});
+            for (const hit of hits) {
+                if (!(hit.layer instanceof DrawingLayer || hit.layer instanceof ErdblickVectorLayer || hit.sourceLayer instanceof ErdblickVectorLayer)) continue;
+                const index = Number(hit.object?.globalPickIndex ?? hit.index);
+                const identities = this.gpu.scene.resolvePick(index);
+                if (!identities.length || identities.some(target => {
+                    const mapId = coreLib.parseMapPartitionKey(target.mapTileKey)[0];
+                    return mapId === config.previewMapId;
+                })) continue;
+                const key = identities.map(target => target.mapTileKey+':'+target.featureId).join('|');
+                if (seen.has(key)) continue; seen.add(key);
+                if (!this.snapGeometryCache.has(key)) {
+                    if (this.snapGeometryCache.size >= 32) this.snapGeometryCache.delete(this.snapGeometryCache.keys().next().value!);
+                    this.snapGeometryCache.set(key, JSON.parse(this.gpu.scene.snapGeometry(index)));
+                }
+                const parts = this.snapGeometryCache.get(key);
+                if (!parts) { limited = true; continue; }
+                vertices += parts.reduce((sum,part) => sum+part.points.length,0);
+                if (vertices > 40000) { limited = true; break; }
+                const editing=identities.some(target=>coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.excludeMapId && target.featureId===config.excludeFeatureId);
+                if(editing&&config.excludeEditedObject)continue;
+                const eligible=parts.map(part=>({...part,points:part.points.map(p=>this.allowPitchAndBearing?p:[p[0],p[1],0] as DrawingPosition)}));
+                const candidate = drawingSnapCandidate(viewport,[x,y],eligible,key,{...config,requireHeight:this.allowPitchAndBearing&&config.placement==='map',excluded:editing&&config.editedPosition?this.drawingDisplayPosition(config.editedPosition):undefined},this.snappedDrawing?.key);
+                if (candidate && (!best || candidate.score < best.score)) best = candidate;
+            }
+            this.mapViewState.drawingInput?.diagnostic?.(limited ? 'Geometry snapping reached its local candidate limit. Zoom closer or use Quick to edit a dense object.' : '');
+            this.snappedDrawing = best; point = best?.position; this.updateDrawingHandles();
+            this.mapViewState.drawingInput?.snapTarget?.(best ? best.key.match(/:v\d+$/) ? 'Point snap' : 'Segment snap' : '');
+        } else {this.snappedDrawing = undefined;this.mapViewState.drawingInput?.snapTarget?.('');}
+        // A geometry-snap miss must not turn a physical 3D surface pick into height zero.
+        if (!point && this.allowPitchAndBearing && config.placement==='map') {
+            // Navigation anchors may use a feature-average height, or reject a
+            // composite drawing hit. Placement instead refines the picked native
+            // primitive against its physical geometry, including surface interiors.
+            const hits=deck.pickMultipleObjects({x,y,radius:4,depth:32,unproject3D:true});
+            for(const info of hits){
+                if (!(info.layer instanceof DrawingLayer || info.layer instanceof ErdblickVectorLayer || info.sourceLayer instanceof ErdblickVectorLayer)) continue;
+                if(info.layer && isDeckTextOverlayLayer(info.layer))continue;
+                const index=Number(info.object?.globalPickIndex??info.index);
+                const targets=this.gpu.scene?.resolvePick(index)??[];
+                if(!targets.length || targets.some(target=>coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.previewMapId))continue;
+                if(config.excludeEditedObject&&targets.some(target=>target.featureId===config.excludeFeatureId&&coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.excludeMapId))continue;
+                const parts=this.drawingPickParts(index);
+                if(parts?.some(part=>part.mesh))point=drawingMeshPosition(viewport,[x,y],parts);
+                else if(parts?.length)point=drawingSnapCandidate(viewport,[x,y],parts,'map',{snapPoints:true,snapSegments:true,tolerance:4,requireHeight:true})?.position;
+                if(point)break;
+            }
+        }
+        if (point) {
+            if(this.allowPitchAndBearing && config.placement==='height'){
+                const projected:DrawingPosition=[point[0],point[1],config.elevation];
+                if(point[2]===undefined){
+                    if(this.snappedDrawing)this.snappedDrawing.position=projected;
+                    this.updateDrawingHandles();hint('Height constrained · horizontal reference has unknown height');return projected;
+                }
+                const delta=config.elevation-point[2];
+                if(Math.abs(delta)>.01){this.projectedSnapOrigin=point;if(this.snappedDrawing)this.snappedDrawing.position=projected;this.updateDrawingHandles();}
+                hint(Math.abs(delta)>.01?'Height constrained · '+Math.abs(delta).toLocaleString(undefined,{maximumFractionDigits:2})+' m displacement':'');return projected;
+            }
+            if(this.allowPitchAndBearing && config.placement==='map' && config.constrain){
+                const a=viewport.project(point as number[]),b=viewport.project(config.constrain(point) as number[]);
+                if(Math.hypot(a[0]-b[0],a[1]-b[1])>.5){hint('Map target does not match the angle constraint');return undefined;}
+            }
+            hint(this.allowPitchAndBearing?'Map geometry':'');return this.allowPitchAndBearing ? point : [point[0], point[1]];
+        }
+        if(this.allowPitchAndBearing && config.placement==='map'){hint('No map target — choose Height');return undefined;}
+        const unprojected = viewport.unproject([x, y], {targetZ: this.allowPitchAndBearing ? config.elevation : 0});
+        if (unprojected.some(value => !Number.isFinite(value))||Math.abs(unprojected[1])>85.0511287798066){hint('Position is outside the visible map');return undefined;}
+        hint('');
+        return [unprojected[0], unprojected[1], this.allowPitchAndBearing ? config.elevation : 0];
+    }
+    private drawingDisplayPosition(position:DrawingPosition):DrawingPosition { return this.allowPitchAndBearing ? position : [position[0],position[1],0]; }
+    private updateDrawingHandles(): void {
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        const viewport = this.deck?.getViewports()[0];
+        const data = (config?.handles ?? []).map(handle=>({...handle,position:this.drawingDisplayPosition(handle.position)})).filter(handle => { const p = viewport?.project(handle.position as number[]); return p && p[0]>=0 && p[0]<=viewport!.width && p[1]>=0 && p[1]<=viewport!.height; }).slice(0,10000);
+        if (this.snappedDrawing) data.push({path:'snap',position:this.snappedDrawing.position});
+        const guides: {path: DrawingPosition[]}[] = [];
+        if(config?.heightHandle && viewport){
+            const position=drawingHeightHandle(viewport,config.heightHandle.position);
+            if(position){data.push({path:'height:'+config.heightHandle.path,position});guides.push({path:[config.heightHandle.position,position]});}
+        }
+        if(this.projectedSnapOrigin&&this.snappedDrawing){data.push({path:'snap-origin',position:this.projectedSnapOrigin});guides.push({path:[this.projectedSnapOrigin,this.snappedDrawing.position]});}
+        for (const handle of config?.handles ?? []) {
+            if(handle.kind!=='curve'||!handle.endpoints)continue;
+            const endpoint=handle.endpoints[Number(handle.path.split('/').at(-1))===0?0:1];
+            guides.push({path:[this.drawingDisplayPosition(endpoint),this.drawingDisplayPosition(handle.position)]});
+        }
+        this.layerRegistry.upsert('drawing-guides', new PathLayer({id:'drawing-guides',data:guides,getPath:item=>item.path,getColor:[100,150,230,140],getWidth:1,widthUnits:'pixels',pickable:false}),4499);
+        // A nine-pixel diamond is three times the bundled drawing line width;
+        // hit testing retains a larger ten-pixel radius for comfortable selection.
+        this.layerRegistry.upsert('drawing-segment-handles', new IconLayer({id:'drawing-segment-handles',data:data.filter(item=>item.kind==='segment'),
+            getPosition:item=>item.position, getIcon:()=>({url:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 1 23 12 12 23 1 12Z" fill="white" stroke="#1e64e6" stroke-width="3"/></svg>'),width:24,height:24}),
+            getSize:item=>item.focused?14:item.selected?12:9,sizeUnits:'pixels',billboard:true,pickable:false,parameters:{depthWriteEnabled:false}}),4500);
+        this.layerRegistry.upsert('drawing-handles', new ScatterplotLayer({id: 'drawing-handles', data:data.filter(item=>item.kind!=='segment'),
+            getPosition: (item: {position: DrawingPosition}) => item.position as [number, number, number],
+            getRadius:item=>item.focused?8:item.selected?6:5, radiusUnits: 'pixels', getFillColor: item=>item.focused?[255,185,40,255]:item.selected?[30,100,230,255]:item.path.startsWith('height:')?[40,160,210,255]:[255,255,255,255], getLineColor: [30,100,230,255],
+            stroked: true, getLineWidth: 2, lineWidthUnits: 'pixels', pickable: false, parameters: {depthWriteEnabled: false}}), 4500);
+    }
+
+    /** Apply tool ownership immediately, including for a stationary pointer or late inspection pick. */
+    private updateDrawingInteraction(): void {
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        const cursor = config?.active ? config.cursor ?? 'crosshair' : undefined;
+        if (!config?.capturing && this.drawingPointer !== undefined) {
+            const id = this.drawingPointer, canvas = this.deck?.getCanvas();
+            this.drawingPointer = undefined;
+            this.drawingClickConsumed=true;this.drawingClickStart=undefined;this.drawingHeightStart=undefined;
+            if (canvas?.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+        }
+        if (cursor === this.drawingCursor) return;
+        this.drawingCursor = cursor;
+        ++this.clickPickSerial;
+        if(!config?.capturing)this.drawingClickStart = undefined;
+        this.snappedDrawing = undefined; this.projectedSnapOrigin = undefined;
+        this.picking.setToolCursor(cursor);
+        this.updateNavigationPivotOverlay();
     }
 
     /** Resolve visibility and configuration once at the renderer's application boundary. */

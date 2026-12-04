@@ -16,6 +16,10 @@ export async function openMainMenu(page: Page, rootLabel: string): Promise<Locat
     const rootItem = page.locator('.main-bar').first().getByRole('menuitem', {
         name: menuItemNamePattern(rootLabel)
     }).first();
+    if(!await rootItem.isVisible()) {
+        const navigation=page.locator('.main-bar').first().getByRole('button',{name:'Navigation',exact:true});
+        if(await navigation.isVisible())await navigation.click();
+    }
     await expect(rootItem).toBeVisible();
     await rootItem.hover();
 
@@ -233,8 +237,11 @@ export async function closeLayerDialog(page: Page): Promise<void> {
         return;
     }
 
-    const mapsButton = page.getByTestId('maps-toggle');
-    await mapsButton.click({ force: true });
+    // The mobile menubar covers the desktop toggle's host without hiding it.
+    // Prefer the panel's visible close control before falling back to that toggle.
+    const close = dialog.locator('.close-maps-button button');
+    if (await close.isVisible()) await close.click();
+    else await page.getByTestId('maps-toggle').click();
     await expect(dialog).toBeHidden();
 }
 

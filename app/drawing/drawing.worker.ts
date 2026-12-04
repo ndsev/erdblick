@@ -13,7 +13,8 @@ addEventListener("message", ({data}: MessageEvent<DrawingWorkerRequest>) => {
         let response: DrawingWorkerResponse;
         try { response = {id: data.id, result: runtime.execute(data.operation)}; }
         catch (error) { response = {id: data.id, error: normalizeWasmException(error).message}; }
-        const buffers = [response.result?.bytes, response.result?.schema, response.result?.dictionary]
+        const buffers = [response.result?.bytes, response.result?.schema, response.result?.dictionary,
+            ...(response.result?.filters?.map(filter => filter.bytes) ?? [])]
             .filter((value): value is Uint8Array<ArrayBuffer> => value !== undefined && value.buffer instanceof ArrayBuffer)
             .map(value => value.buffer);
         postMessage(response, buffers);

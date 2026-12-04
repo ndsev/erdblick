@@ -1,4 +1,8 @@
-import {Injectable, OnDestroy} from '@angular/core';
+import {drawingHistory, drawingInputEffect, drawingInputState, type DrawingInputHistory} from './drawing-history.model';
+import {ViewerActionFailure} from '../action/viewer-action-relay.contract';
+import {registerDrawingActions} from './drawing-actions.controller';
+import type {AppActionContributor, AppActionRegistration} from '../action/action-contributor.model';
+import {Injectable, OnDestroy, Optional} from '@angular/core';
 import {Subject, Subscription} from 'rxjs';
 import {EditorService} from '../editor/editor.service';
 import {EditorWorkspaceService} from '../editor/editor-workspace.service';
@@ -6,15 +10,27 @@ import {MapViewService} from '../mapview/mapview.service';
 import {MapViewState} from '../mapview/mapview.state';
 import {VirtualSourceService} from './virtual-source.service';
 import {DrawingStorageService, StoredDrawingDocument} from './drawing-storage.service';
-import {EMPTY_DRAWING, type DrawingFileKind, type DrawingOperation} from './drawing.model';
+import {EMPTY_DRAWING, recognizedDrawingAuthoring, type DrawingMeasurements, type DrawingObjectEdit, type DrawingFileKind, type DrawingOperation, type DrawingDocumentTarget} from './drawing.model';
+import {configureDrawingMeasurements, drawingMeasurementFamily} from './drawing-measurements.util';
+import {DrawingSelection, drawingEditChangesAddresses} from './drawing-selection.model';
+import type {DrawingTarget} from './drawing.model';
+
+import {InfoMessageService} from '../diagnostics/info.service';
+import type {InfoMessageRef} from '../diagnostics/info-message.model';
 
 /** Browser-backed source document; invalid drafts never replace the accepted native model. */
 export interface DrawingDocument {
-    mapId: string; name: string; sessionId: string;
+    mapId: string; name: string; sessionId: string; implicit?: boolean;
     draft: string; baseline: string; saved: boolean; busy: boolean; saving: boolean; structuredUpdating: boolean; error: string; notice: string;
     viewId: string;
+    pendingObject?: StoredDrawingDocument['pendingObject'];
     revision: number; subscription: Subscription;
-    stopInput?: () => Promise<void>;
+    stopInput?: (keepFields?:boolean) => Promise<void>;
+    quiesceInput?: () => Promise<() => void>;
+    nextInputHistory?: DrawingInputHistory | null;
+    historyInput?: (apply: () => Promise<void>) => Promise<void>;
+    releaseText: () => void;
+    retainText: () => void;
     mutation?: Promise<void>;
     pending: Promise<void>; timer?: ReturnType<typeof setTimeout>;
     storagePending: boolean; storageError: string; structuredPending: boolean; storageTimer?: ReturnType<typeof setTimeout>;
@@ -22,7 +38,28 @@ export interface DrawingDocument {
 
 /** Owns file text, validation, browser saves, and the retained Editor sessions. */
 @Injectable({providedIn: 'root'})
-export class DrawingDocumentsService implements OnDestroy {
+export class DrawingDocumentsService implements OnDestroy, AppActionContributor {
+    private editingId = '';
+    readonly selection = new DrawingSelection();
+    get selectedObjectId(): string { return this.selection.primary?.objectId??''; }
+    get selectedPath(): string { return this.selection.primary?.path??''; }
+    /** The one visible field editor participates in Save/switch without owning another history. */
+    fieldEditor?: {
+        pending(mapId:string):boolean; apply(mapId?:string):Promise<void>; cancel():void; guardEdit(mapId:string):void;
+        guardSelection(target:DrawingTarget,mode:'replace'|'add'|'remove'|'toggle'):void;
+    };
+    workspaceBusy: 'saving' | 'discarding' | undefined;
+    trayVisible = false;
+    trayReveal?: {mapId: string; objectId: string};
+    dialog: 'save' | 'close' | undefined;
+    closeAfterSave = false;
+    deleteTarget = '';
+    saveTarget?: DrawingDocumentTarget;
+    saveDocumentId = '';
+    saveName = '';
+    lastSaveError = '';
+    private readonly messages = new Map<string, {text: string; ref?: InfoMessageRef}>();
+    readonly messageActions: Record<string, (() => void | Promise<void>) | undefined> = {};
     readonly documents = new Map<string, DrawingDocument>();
     readonly changed = new Subject<void>();
     importKind?: DrawingFileKind;
@@ -30,13 +67,60 @@ export class DrawingDocumentsService implements OnDestroy {
     restoring = false;
     readonly restoreErrors: string[] = [];
     private restoration?: Promise<void>;
+    private switchTask: Promise<void> = Promise.resolve();
+    private switchGeneration = 0;
+    private switching = false;
+    private saveResult?: (saved: boolean) => void;
     private readonly subscriptions = new Subscription();
+
+    /** Automation must choose a stable view or an explicit basis; omitted context is physical. */
+    measurementBasis(viewId?:string,basis?:'ground'|'physical'):'ground'|'physical'{
+        if(viewId && !this.viewState.viewIds.includes(viewId))throw new Error('Drawing view no longer exists.');
+        const resolved=viewId?(this.viewState.mode2dState.getValue(viewId)?'ground':'physical'):basis??'physical';
+        if(viewId&&basis&&basis!==resolved)throw new Error('Measurement basis conflicts with the requested view.');
+        return resolved;
+    }
+    /** Match history button availability to the same active state used by Advanced and MCP. */
+    canHistory(direction: 'undo' | 'redo'): boolean {
+        const doc = this.documents.get(this.activeId);
+        return !!doc && !this.switching && !doc.busy && !doc.saving && !this.workspaceBusy && this.editors.canHistory(doc.sessionId, direction);
+    }
+    get activeId(): string { return this.editingId; }
+    get saveDialog(): boolean { return this.dialog === 'save'; }
+    get closeDialog(): boolean { return this.dialog === 'close'; }
+
+    /** All surfaces observe one editing identity; hover and keyboard focus never write it. */
+    private activate(mapId: string, objectId = '', path = ''): void {
+        if (this.trayReveal && (this.trayReveal.mapId !== mapId || this.trayReveal.objectId !== objectId)) this.trayReveal = undefined;
+        if(this.editingId!==mapId)this.selection.clear();
+        this.editingId = mapId;
+        if(objectId)this.selection.update({mapId,objectId,path,kind:path?'vertex':'object'});
+        else this.selection.clear();
+        this.changed.next();
+    }
+
+    get activeDocument(): DrawingDocument | undefined { return this.documents.get(this.activeId); }
+
+    /** Capture a single document, including invalid raw edits, for dialogs and automation. */
+    captureTarget(mapId = this.activeId): DrawingDocumentTarget | undefined {
+        const doc = this.documents.get(mapId), source = this.sources.sources.get(mapId);
+        return doc && source ? {mapId, revision: source.summary.revision, draftRevision: doc.revision} : undefined;
+    }
+
+    /** Refuse stale commands without consulting whichever document is now selected. */
+    assertTarget(target: DrawingDocumentTarget): DrawingDocument {
+        const doc = this.documents.get(target.mapId);
+        if (!doc || doc.revision !== target.draftRevision || this.sources.sources.get(target.mapId)?.summary.revision !== target.revision)
+            throw new Error('Stale document revision. Review the current document before retrying.');
+        return doc;
+    }
 
     /** Native/catalog ownership remains independent of whether an Editor is open. */
     constructor(public readonly sources: VirtualSourceService, private readonly editors: EditorService,
                 private readonly workspace: EditorWorkspaceService,
                 private readonly views: MapViewService, private readonly viewState: MapViewState,
-                private readonly storage: DrawingStorageService = new DrawingStorageService()) {
+                private readonly storage: DrawingStorageService = new DrawingStorageService(),
+                @Optional() private readonly info?: InfoMessageService) {
         this.subscriptions.add(sources.recovered.subscribe(mapId => {
             const doc = this.documents.get(mapId);
             if (!doc) return;
@@ -65,7 +149,16 @@ export class DrawingDocumentsService implements OnDestroy {
             }
         } catch (error) {
             this.restoreErrors.push('Could not read saved drawings: ' + this.message(error));
-        } finally { this.restoring = false; this.changed.next(); }
+        } finally {
+            const draft = [...this.documents.values()].find(doc => this.dirty(doc));
+            const restored = draft?.mapId || this.storage.activeId;
+            if (restored && this.documents.has(restored)) {
+                this.attachSession(this.documents.get(restored)!); this.activate(restored);
+                this.trayVisible = !!draft;
+            }
+            for (const error of this.restoreErrors) this.notify('restore', error);
+            this.restoring = false; this.changed.next();
+        }
     }
 
     /** Opens the shared new/import choice from either File menu item. */
@@ -76,24 +169,51 @@ export class DrawingDocumentsService implements OnDestroy {
         try {
             if (file.size > 32 * 1024 * 1024) throw new Error('The file exceeds the 32 MiB limit.');
             const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(await file.arrayBuffer());
-            await this.create(kind ?? (/\.(geojson|json)$/i.test(file.name) ? 'geojson' : 'coordinates'), file.name, text, true);
+            const imported = await this.create(kind ?? (/\.(geojson|json)$/i.test(file.name) ? 'geojson' : 'coordinates'), file.name, text, true);
+            if (!await this.save(imported)) {
+                // Persistence already owns an actionable, retryable message for
+                // this live document. Do not duplicate it under the import scope.
+                if (imported.storageError) { this.importError=''; this.notify('import',''); this.changed.next(); return; }
+                throw new Error(imported.error || 'Import could not be saved.');
+            }
             this.importKind = undefined; this.importError = '';
         } catch (error) { this.importError = this.message(error); }
+        this.notify('import', this.importError);
         this.changed.next();
     }
+
+    /** Export uses the same canonical source as the editor; there is no cross-file membership. */
+    async portableSource(doc: DrawingDocument): Promise<string> { return doc.draft; }
 
     /** Convert coordinate input once, then use the same GeoJSON document/session path. */
     async create(kind: DrawingFileKind, name = 'Untitled.geojson',
                  text = kind === 'geojson' ? EMPTY_DRAWING : '', saved = false,
-                 options: {openEditor?: boolean; stopInput?: () => Promise<void>} = {}): Promise<DrawingDocument> {
+                 options: {openEditor?: boolean; stopInput?: (keepFields?:boolean) => Promise<void>; requirePersistence?: boolean; signal?: AbortSignal; implicit?: boolean} = {}): Promise<DrawingDocument> {
+        options.signal?.throwIfAborted();
         if (kind === 'coordinates') {
             text = await this.sources.convertCoordinates(text);
-            name = this.geoJsonName(name); saved = false;
+            name = this.geoJsonName(name);
         }
         const mapId = 'drawing-' + crypto.randomUUID();
-        const doc = await this.install({schemaVersion: 2, mapId, name, source: text, saved}, options.stopInput);
-        this.persist(doc);
-        if (options.openEditor !== false) await this.open(mapId);
+        const doc = await this.install({schemaVersion: 3, mapId, name, source: text, saved, ...(options.implicit ? {implicit:true} : {})}, options.stopInput, options.signal);
+        if (!this.persist(doc)) {
+            doc.saved = false;
+            if (options.requirePersistence) {
+                // A failed first write has no browser record to delete. Release the
+                // new import even when storage itself is inaccessible.
+                const error = doc.storageError;
+                this.documents.delete(mapId); doc.subscription.unsubscribe();
+                this.notify(mapId + ':storage', '');
+                await this.sources.remove(mapId); this.changed.next();
+                throw new Error(error);
+            }
+        }
+        if(saved && kind==='geojson' && this.sources.sources.get(mapId)?.text!==text)
+            this.info?.showInfo('Missing GeoJSON heights were set to 0 m (reference ground).', {scope:'drawing-import',dedupeKey:mapId});
+        if (options.openEditor !== false) {
+            try { await this.open(mapId); }
+            catch(error){await this.remove(mapId,false);throw error;}
+        }
         this.importKind = undefined; this.changed.next();
         return doc;
     }
@@ -102,55 +222,85 @@ export class DrawingDocumentsService implements OnDestroy {
     private geoJsonName(name: string): string { return name.replace(/\.[^./\\]+$/, '') + '.geojson'; }
 
     /** Share native/session construction between import and restoration; retain the draft and last local-save baseline separately. */
-    private async install(record: StoredDrawingDocument, stopInput?: () => Promise<void>): Promise<DrawingDocument> {
+    private async install(record: StoredDrawingDocument, stopInput?: () => Promise<void>, signal?: AbortSignal): Promise<DrawingDocument> {
         const {mapId, name, source, saved} = record;
-        await this.sources.create(mapId, source, name);
-        const doc: DrawingDocument = {mapId, name, sessionId: mapId, draft: record.draft ?? source, baseline: record.baseline ?? source,
-            saved, stopInput, busy: false, saving: false, structuredUpdating: false, error: '', notice: '', viewId: this.viewState.viewIdAt(this.viewState.focusedView),
-            revision: 0, subscription: new Subscription(), pending: Promise.resolve(),
+        await this.sources.create(mapId, source, name, false, signal, true, !!record.implicit && !saved);
+        let editingText: {draft: string; baseline: string} | undefined = record.draft !== undefined || record.baseline !== undefined
+            ? {draft: record.draft ?? source, baseline: record.baseline ?? source} : undefined;
+        const currentSource = () => this.sources.sources.get(mapId)?.text ?? '';
+        const doc: DrawingDocument = {mapId, name, sessionId: mapId,
+            get draft() { return editingText?.draft ?? currentSource(); },
+            set draft(value: string) { editingText ??= {draft: currentSource(), baseline: currentSource()}; editingText.draft = value; },
+            get baseline() { return editingText?.baseline ?? currentSource(); },
+            set baseline(value: string) { editingText ??= {draft: currentSource(), baseline: currentSource()}; editingText.baseline = value; },
+            releaseText: () => { editingText = undefined; },
+            retainText: () => { editingText ??= {draft:currentSource(),baseline:currentSource()}; },
+            saved, implicit:record.implicit, stopInput, busy: false, saving: false, structuredUpdating: false, error: '', notice: '', viewId: this.viewState.viewIdAt(this.viewState.focusedView),
+            pendingObject: record.pendingObject, revision: 0, subscription: new Subscription(), pending: Promise.resolve(),
             storagePending: false, storageError: '', structuredPending: false};
         this.documents.set(mapId, doc);
-        const session = this.editors.createSession({id: mapId, source: doc.draft, language: 'json', preserveLineEndings: true});
+        return doc;
+    }
+
+    /** Allocate CodeMirror state only for the one actively edited document. */
+    private attachSession(doc: DrawingDocument): void {
+        if (this.editors.hasSession(doc.sessionId)) return;
+        doc.retainText();
+        doc.subscription = new Subscription();
+        const session = this.editors.createSession({id: doc.sessionId, source: doc.draft, language: 'json', preserveLineEndings: true, extensions: drawingHistory});
         doc.subscription.add(session.source$.subscribe(source => {
             if (source === doc.draft) return;
             doc.draft = source; ++doc.revision;
-            if (!doc.structuredUpdating) void doc.stopInput?.();
+            if (!doc.structuredUpdating) void doc.stopInput?.(true);
             clearTimeout(doc.timer);
             if (!doc.structuredUpdating) doc.timer = setTimeout(() => { void this.validate(doc); }, 250);
             this.schedulePersistence(doc);
             this.changed.next();
         }));
-        doc.subscription.add(session.saveRequested$.subscribe(() => { void this.save(doc); }));
-        return doc;
+        doc.subscription.add(session.saveRequested$.subscribe(() => { void this.saveWithDialog(doc); }));
     }
 
-    /** Reveal one document without transferring its text to application persistence. */
+    /** Open the shared editor only after the previous drawing was saved successfully. */
     async open(mapId: string): Promise<void> {
-        const doc = this.documents.get(mapId);
-        if (!doc) return;
-        await doc.stopInput?.();
-        if (!this.documents.has(mapId)) return;
-        if (!this.viewState.viewIds.includes(doc.viewId)) {
-            doc.viewId = this.viewState.viewIdAt(this.viewState.focusedView); doc.notice = '';
-        }
-        this.workspace.open('drawing', mapId);
+        await this.selectDocument(mapId);
+        const doc = this.documents.get(mapId)!;
+        await doc.quiesceInput?.();
+        if (!this.viewState.viewIds.includes(doc.viewId)) doc.viewId = this.viewState.viewIdAt(this.viewState.focusedView);
+        this.workspace.open('drawing', mapId); this.changed.next();
     }
+
+    /** Release editor-only resources while preserving the visible native datasource. */
+    private detachSession(doc: DrawingDocument): void {
+        for (const entry of this.workspace.entries.filter(item => item.descriptor.kind === 'drawing' && item.descriptor.target === doc.mapId))
+            this.workspace.requestClose(entry);
+        clearTimeout(doc.timer); clearTimeout(doc.storageTimer);
+        doc.subscription.unsubscribe(); this.editors.closeSession(doc.sessionId); doc.releaseText();
+        doc.stopInput = undefined; doc.quiesceInput = undefined; doc.historyInput = undefined;
+    }
+
     /** Compare the exact current text with the last explicit local save. */
-    dirty(doc: DrawingDocument): boolean { return !doc.saved || doc.draft !== doc.baseline; }
+    dirty(doc: DrawingDocument): boolean { return !doc.saved || !!doc.pendingObject || !!this.fieldEditor?.pending(doc.mapId) || doc.draft !== doc.baseline; }
 
     /** Serialize validation and keep stale diagnostics from replacing current ones. */
     async validate(doc: DrawingDocument): Promise<void> {
         clearTimeout(doc.timer);
-        const revision = doc.revision, text = doc.draft;
+        let revision = doc.revision;
+        const text = doc.draft;
         doc.busy = true; this.changed.next();
         doc.pending = doc.pending.then(async () => {
             if (!this.documents.has(doc.mapId) || revision !== doc.revision) return;
             try {
                 if (text !== this.sources.sources.get(doc.mapId)?.text) {
-                    await this.sources.change({type: 'replace', mapId: doc.mapId, text});
+                    const reply = await this.sources.change({type: 'replace', mapId: doc.mapId, text},undefined,()=>revision===doc.revision && this.documents.get(doc.mapId)===doc);
+                    this.selection.invalidateChildren(doc.mapId);
+                    if (revision === doc.revision && reply.text !== undefined && reply.text !== text) {
+                        doc.structuredUpdating = true;
+                        try { if(this.editors.hasSession(doc.sessionId)) this.editors.updateSessionSource(doc.sessionId,reply.text,[],false); else doc.draft=reply.text; revision=doc.revision; }
+                        finally { doc.structuredUpdating = false; }
+                    }
                 }
-                if (revision === doc.revision) { doc.error = ''; }
-            } catch (error) { if (revision === doc.revision) doc.error = this.message(error); }
+                if (revision === doc.revision) { doc.error = ''; this.notify(doc.mapId + ':validation', ''); }
+            } catch (error) { if (revision === doc.revision) { doc.error = this.message(error); this.notify(doc.mapId + ':validation', doc.error); } }
         }).finally(() => {
             if (revision === doc.revision) doc.busy = false;
             this.persist(doc); this.changed.next();
@@ -159,32 +309,47 @@ export class DrawingDocumentsService implements OnDestroy {
     }
 
     /** Structured changes enter the same CodeMirror history as source edits. */
-    async edit(doc: DrawingDocument, operation: Extract<DrawingOperation, {type: 'description' | 'append' | 'join' | 'tool'}>, producer = false): Promise<void> {
+    async edit(doc: DrawingDocument, operation: Extract<DrawingOperation, {type: 'description' | 'append' | 'join' | 'tool' | 'objects'}>, producer = false, signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
+        this.fieldEditor?.guardEdit(doc.mapId);
         if (!producer && doc.stopInput) await doc.stopInput();
-        if (!this.documents.has(doc.mapId) || doc.busy || doc.saving || doc.error || doc.draft !== this.sources.sources.get(doc.mapId)?.text) return;
-        const mutation = this.applyEdit(doc, operation, producer);
+        if (!this.documents.has(doc.mapId) || doc.busy || doc.saving || doc.error || doc.draft !== this.sources.sources.get(doc.mapId)?.text) throw new Error('Wait for a valid, idle document before editing.');
+        const inactive = doc.mapId !== this.activeId;
+        const before = this.sources.sources.get(doc.mapId)!.text;
+        if(inactive)doc.retainText();
+        const mutation = this.applyEdit(doc, operation, signal);
         doc.mutation = mutation;
         try { await mutation; }
         finally { if (doc.mutation === mutation) doc.mutation = undefined; }
+        if(inactive){
+            if(!await this.save(doc)){
+                await this.sources.change({type:'replace',mapId:doc.mapId,text:before});doc.releaseText();
+                throw new Error(doc.storageError||doc.error||'The background drawing edit could not be saved.');
+            }
+            doc.releaseText();
+        }
     }
 
     /** Track structured work independently of raw validation so deletion can drain both safely. */
-    private async applyEdit(doc: DrawingDocument, operation: Extract<DrawingOperation, {type: 'description' | 'append' | 'join' | 'tool'}>, producer: boolean): Promise<void> {
+    private async applyEdit(doc: DrawingDocument, operation: Extract<DrawingOperation, {type: 'description' | 'append' | 'join' | 'tool' | 'objects'}>, signal?: AbortSignal): Promise<void> {
         const revision = doc.revision;
         doc.busy = true; doc.structuredPending = true; this.changed.next();
         try {
-            const reply = await this.sources.change(operation);
+            const reply = await this.sources.change(operation, signal, () => doc.revision === revision && this.documents.get(doc.mapId) === doc);
             // Raw typing remains available while the worker is busy. Its newer draft wins
             // over this operation's older input, even when that draft is currently invalid.
-            if (revision !== doc.revision) { await this.validate(doc); return; }
+            if (revision !== doc.revision) { await this.validate(doc); throw new ViewerActionFailure({code:'busy',reason:'newer_draft',outcome:'applied',message:'The accepted edit committed, then a newer raw draft arrived. Read current revisions before retrying.'}); }
             if (reply.text !== undefined) {
                 doc.structuredUpdating = true;
-                try { this.editors.updateSessionSource(doc.sessionId, reply.text); }
-                finally { doc.structuredUpdating = false; }
+                try {
+                    if (this.editors.hasSession(doc.sessionId)) this.editors.updateSessionSource(doc.sessionId, reply.text, doc.nextInputHistory !== undefined ? [drawingInputEffect.of(doc.nextInputHistory)] : []);
+                    else { doc.draft = reply.text; ++doc.revision; }
+                }
+                finally { doc.structuredUpdating = false; doc.nextInputHistory = undefined; }
             }
-            doc.error = '';
-        } catch (error) { doc.notice = this.message(error); if (producer) throw error; }
-        finally { doc.busy = false; doc.structuredPending = false; this.persist(doc); this.changed.next(); }
+            doc.error = ''; this.notify(doc.mapId + ':edit', '');
+        } catch (error) { if(revision!==doc.revision)await this.validate(doc);doc.notice = this.message(error); this.notify(doc.mapId + ':edit', doc.notice); throw error; }
+        finally { doc.nextInputHistory=undefined; doc.busy = false; doc.structuredPending = false; if(doc.mapId===this.activeId)this.persist(doc); this.changed.next(); }
     }
 
     /** Center the captured view, keeping camera orientation and scale unchanged. */
@@ -192,28 +357,38 @@ export class DrawingDocumentsService implements OnDestroy {
         const targetView = this.viewState.viewIds.indexOf(doc.viewId);
         if (targetView < 0) { doc.notice = 'The target view was closed. Reopen the editor to choose a view.'; this.changed.next(); return; }
         const bounds = this.sources.sources.get(doc.mapId)?.summary.bounds;
-        const position = (bounds ? [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2] : undefined);
+        const south=Math.max(-85.0511287798066,bounds?.[1] ?? 0),north=Math.min(85.0511287798066,bounds?.[3] ?? 0);
+        const position = (bounds && south<=north ? [(bounds[0] + bounds[2]) / 2, (south + north) / 2] : undefined);
+        if (bounds && south>north) this.notify(doc.mapId+':projection','This document lies beyond the Web Mercator viewing limit. Its source coordinates and measurements are preserved.');
         if (!position) return;
-        this.views.moveToWgs84PositionTopic.next({targetView, x: position[0], y: Math.max(-85.0511287, Math.min(85.0511287, position[1]))});
+        if (this.sources.sources.get(doc.mapId)?.summary.projectionLimited) {
+            this.notify(doc.mapId + ':projection', 'Centering the visible portion. Coordinates beyond the Web Mercator latitude limit and their measurements are preserved.');
+        }
+        this.views.moveToWgs84PositionTopic.next({targetView, x: position[0], y: position[1]});
     }
 
     /** Save commits the current valid GeoJSON to browser storage, like an imported style. */
     async save(doc: DrawingDocument): Promise<boolean> {
         if (doc.saving) return false;
+        try { await this.fieldEditor?.apply(doc.mapId); }
+        catch(error){this.notify('save',this.message(error));return false;}
+        const resume = await doc.quiesceInput?.(); await doc.mutation;
+        if (doc.pendingObject) { resume?.(); this.notify('save','Finish or clear the incomplete object before saving.'); return false; }
         doc.saving = true; this.changed.next();
         try {
             await doc.mutation;
-            const revision = doc.revision, text = doc.draft;
             await this.validate(doc);
-            if (doc.error || revision !== doc.revision) return false;
+            if (doc.error || doc.draft !== this.sources.sources.get(doc.mapId)?.text) return false;
+            const text = doc.draft;
             const baseline = doc.baseline, saved = doc.saved;
             doc.baseline = text; doc.saved = true;
             if (!this.persist(doc)) { doc.baseline = baseline; doc.saved = saved; return false; }
+            this.sources.reveal(doc.mapId);
             doc.notice = 'Saved locally.';
             return true;
         } catch (error) {
-            doc.notice = this.message(error); return false;
-        } finally { doc.saving = false; this.changed.next(); }
+            doc.notice = this.message(error); this.notify('save',doc.notice); return false;
+        } finally { doc.saving = false; resume?.(); this.changed.next(); }
     }
 
     /** Export is an explicit download and does not mark the editor's local draft saved. */
@@ -225,24 +400,29 @@ export class DrawingDocumentsService implements OnDestroy {
             const revision = doc.revision, text = doc.draft;
             await this.validate(doc);
             if (doc.error || revision !== doc.revision) return;
-            const url = URL.createObjectURL(new Blob([text], {type: 'application/geo+json;charset=utf-8'}));
+            const url = URL.createObjectURL(new Blob([await this.portableSource(doc)], {type: 'application/geo+json;charset=utf-8'}));
             const link = document.createElement('a'); link.href = url; link.download = doc.name; link.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             doc.notice = 'Exported ' + doc.name;
-        } catch (error) { doc.notice = this.message(error); }
+        } catch (error) { doc.notice = this.message(error); this.notify(doc.mapId + ':export', doc.notice); }
         finally { doc.saving = false; this.changed.next(); }
     }
 
     /** Discard restores map data as well as the visible editor buffer. */
     async discard(doc: DrawingDocument): Promise<boolean> {
-        this.editors.updateSessionSource(doc.sessionId, doc.baseline);
+        if(this.fieldEditor?.pending(doc.mapId))this.fieldEditor.cancel();
+        if (!doc.saved) { await this.remove(doc.mapId, false); return !this.documents.has(doc.mapId); }
+        if(doc.draft===doc.baseline)return true;
+        if(this.editors.hasSession(doc.sessionId))this.editors.updateSessionSource(doc.sessionId, doc.baseline);
+        else doc.draft=doc.baseline;
         await this.validate(doc); return !doc.error;
     }
 
     /** Removing a map is explicit and releases its editor, source, and native ownership. */
-    async remove(mapId: string): Promise<void> {
+    async remove(mapId: string, confirm = true, guard?: () => void): Promise<void> {
         const doc = this.documents.get(mapId);
-        if (!doc || !window.confirm('Delete ' + doc.name + ' and its saved browser data?')) return;
+        if (!doc) return;
+        if (confirm) { this.deleteTarget = mapId; this.changed.next(); return; }
         await doc.stopInput?.();
         // Typing may enqueue another validation while an older operation is settling.
         // Drain the current owners until stable before synchronously removing storage/UI.
@@ -252,17 +432,292 @@ export class DrawingDocumentsService implements OnDestroy {
             await mutation?.catch(() => undefined);
             await pending;
         } while (pending !== doc.pending || mutation !== doc.mutation);
+        guard?.();
         if (!this.documents.has(mapId)) return;
         if (doc.saving) { doc.notice = 'Finish saving or exporting before deleting this datasource.'; this.changed.next(); return; }
         try { this.storage.remove(mapId); }
-        catch (error) { doc.storageError = 'Could not remove the browser copy: ' + this.message(error); this.changed.next(); return; }
+        catch (error) { doc.storageError = 'Could not remove the browser copy: ' + this.message(error); this.notify(mapId + ':storage', doc.storageError); this.changed.next(); return; }
         clearTimeout(doc.timer); clearTimeout(doc.storageTimer);
         doc.busy = false; // All owners drained; a superseded raw revision may have left this UI flag set.
         for (const entry of this.workspace.entries.filter(entry => entry.descriptor.target === mapId)) {
             doc.saved = true; doc.baseline = doc.draft; this.workspace.requestClose(entry);
         }
         clearTimeout(doc.timer); clearTimeout(doc.storageTimer); doc.subscription.unsubscribe(); this.editors.closeSession(doc.sessionId);
-        this.documents.delete(mapId); await this.sources.remove(mapId); this.changed.next();
+        for (const scope of [...this.messages.keys()]) if (scope.startsWith(mapId + ':')) this.notify(scope, '');
+        this.documents.delete(mapId);
+        if (this.activeId === mapId) this.activate('');
+        await this.sources.remove(mapId); this.changed.next();
+    }
+
+    registerActions(actions: AppActionRegistration): void { registerDrawingActions(this, actions); }
+    async replaceSource(doc: DrawingDocument, text: string, revision: number, convertInvalidDraft = false, signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
+        await doc.stopInput?.(true); await doc.mutation;
+        if (doc.busy || doc.saving || (doc.error && !convertInvalidDraft) || this.sources.sources.get(doc.mapId)?.summary.revision !== revision) throw new Error('Stale or busy document.');
+        const draftRevision = doc.revision;
+        const inactive=doc.mapId!==this.activeId, before=this.sources.sources.get(doc.mapId)!.text;
+        if(inactive)doc.retainText();
+        doc.busy = true;
+        try { await this.sources.change({type: 'replace', mapId: doc.mapId, text}, signal, () => doc.revision === draftRevision && this.documents.has(doc.mapId)); } finally { doc.busy = false; }
+        if (doc.revision !== draftRevision || !this.documents.has(doc.mapId)) { await this.validate(doc); throw new Error('Document changed during editing.'); }
+        this.selection.invalidateChildren(doc.mapId);
+        doc.error = ''; this.notify(doc.mapId + ':validation', '');
+        doc.structuredUpdating = true;
+        try { const canonical=this.sources.sources.get(doc.mapId)!.text; if(this.editors.hasSession(doc.sessionId))this.editors.updateSessionSource(doc.sessionId, canonical);else {doc.draft=canonical;++doc.revision;} } finally { doc.structuredUpdating = false; }
+        if(inactive){
+            if(!await this.save(doc)){await this.sources.change({type:'replace',mapId:doc.mapId,text:before});doc.releaseText();throw new Error(doc.storageError||'The background drawing replacement could not be saved.');}
+            doc.releaseText();
+        }else this.persist(doc);
+        this.changed.next();
+    }
+
+    /** Explicit recovery for raw sampled-geometry edits; native JSON retains unrelated fields and IDs. */
+    async convertDraft(doc: DrawingDocument): Promise<void> {
+        const revision = doc.revision, nativeRevision = this.sources.sources.get(doc.mapId)!.summary.revision;
+        try {
+            const text = await this.sources.toOrdinary(doc.draft);
+            if (revision !== doc.revision) throw new Error('Document changed during conversion.');
+            await this.replaceSource(doc, text, nativeRevision, true);
+        } catch (error) { this.notify(doc.mapId + ':conversion', this.message(error)); }
+    }
+
+    /** Serialize save-before-switch, retiring stale activations without retaining extra histories. */
+    async selectDocument(mapId: string, producer = false): Promise<void> {
+        if (!this.documents.has(mapId)) throw new Error('Drawing not found.');
+        if (mapId === this.activeId && !this.switching) { this.attachSession(this.documents.get(mapId)!); return; }
+        if (this.workspaceBusy || this.dialog) throw new Error('Finish the current drawing dialog before switching documents.');
+        const generation = ++this.switchGeneration, history = this.historyQueue;
+        this.switching=true;
+        const switchTo = this.switchTask.catch(() => {}).then(async () => {
+            if (generation !== this.switchGeneration) throw new Error('Document activation was superseded.');
+            await history.catch(()=>{});
+            const previous = this.activeDocument;
+            if (previous) {
+                await this.fieldEditor?.apply(previous.mapId);
+                const resume = await previous.quiesceInput?.();
+                try {
+                const pristine = previous.implicit && !previous.saved && !previous.pendingObject &&
+                    this.sources.sources.get(previous.mapId)?.summary.rowCount === 0 && !previous.revision;
+                if (pristine) await this.remove(previous.mapId, false);
+                else {
+                    if (this.dirty(previous)) {
+                        const previousName=previous.name;
+                        if (!previous.saved && /^Untitled/i.test(previous.name)) {
+                            let serial = 1;
+                            while ([...this.documents.values()].some(doc => doc.name === `Drawing ${serial}.geojson`)) ++serial;
+                            previous.name = `Drawing ${serial}.geojson`;
+                        }
+                        if (!await this.save(previous)) { previous.name=previousName;throw new Error(previous.storageError || previous.error || 'Finish or clear incomplete work before switching documents.'); }
+                        this.sources.rename(previous.mapId, previous.name);
+                    }
+                    if (generation !== this.switchGeneration) throw new Error('Document activation was superseded.');
+                    if (!producer) await previous.stopInput?.();
+                    this.detachSession(previous);
+                }
+                } catch(error){resume?.();throw error;}
+            }
+            if (generation !== this.switchGeneration) throw new Error('Document activation was superseded.');
+            const next = this.documents.get(mapId);
+            if (!next) throw new Error('Drawing no longer exists.');
+            try {this.attachSession(next); this.activate(mapId);}
+            catch(error){if(previous&&this.documents.has(previous.mapId)){this.attachSession(previous);this.activate(previous.mapId);}throw error;}
+            try { this.storage.activeId = mapId; } catch (error) { this.notify('active', this.message(error)); }
+        });
+        this.switchTask = switchTo.finally(()=>{if(generation===this.switchGeneration){this.switching=false;this.changed.next();}});
+        return this.switchTask;
+    }
+
+    /** One selection feeds map editing, Quick and the flat tray. */
+    async selectObject(mapId: string, objectId: string, path = '', producer = false): Promise<void> {
+        await this.selectTarget({mapId,objectId,path,kind:path.startsWith('segment/')?'segment':
+            path.includes('/curves/')?'curve':path? 'vertex':'object'},'replace',producer);
+    }
+
+    /** One active document owns every typed selection; adding another document is never implicit. */
+    async selectTarget(target:DrawingTarget,mode:'replace'|'add'|'remove'|'toggle'='replace',producer=false):Promise<void> {
+        if(mode!=='replace'&&this.activeId&&target.mapId!==this.activeId)
+            throw new Error('Open the other document with a normal click before selecting its objects.');
+        if(target.mapId===this.activeId)this.fieldEditor?.guardSelection(target,mode);
+        // Producers must not wait on a switch which is draining that producer.
+        if(!producer||target.mapId!==this.activeId)await this.selectDocument(target.mapId,producer);
+        this.selection.update(target,mode);
+        this.changed.next();
+    }
+
+    /** Focus projects the primary target without replacing a mixed selection. */
+    focusTarget(target:DrawingTarget):void {
+        this.selection.focus(target);this.changed.next();
+    }
+
+    /** Reveal an explicitly picked object after saving the previously edited document. */
+    async revealInTray(mapId: string, objectId: string): Promise<void> {
+        await this.openTray(mapId); this.trayReveal = {mapId, objectId}; this.changed.next();
+    }
+
+    /** Open exactly one document; saved sources elsewhere in Maps remain independent. */
+    async openTray(mapId: string): Promise<void> {
+        await this.selectDocument(mapId); this.trayVisible = true; this.changed.next();
+    }
+
+    /** One revision-checked display edit shared by Quick, toolbar and action adapters. */
+    async measurementEdit(mapId:string,id:string,value:DrawingMeasurements,revision:number,unit?:'meters'|'miles',producer=false,fallback?:DrawingMeasurements):Promise<void> {
+        const doc=this.documents.get(mapId);
+        if(!doc)throw new Error('Drawing document no longer exists.');
+        const branch=await this.sources.branch(mapId,{id,revision,count:1});
+        const author=recognizedDrawingAuthoring(branch.object?.feature['erdblick:drawing']);
+        const family=drawingMeasurementFamily(author?.kind,branch.row?.geometryType);
+        if(!family)throw new Error('This object has no line or area measurements.');
+        const measurements=configureDrawingMeasurements(author?.measurements??{},value,family,fallback);
+        await this.objectEdit(doc,[{type:'author',id,value:{measurements,...(unit?{unit}:{})}}],revision,producer);
+    }
+    async objectEdit(doc: DrawingDocument, operations: DrawingObjectEdit[], revision?: number, producer = false, signal?: AbortSignal): Promise<void> {
+        const source = this.sources.sources.get(doc.mapId);
+        if (!source || doc.error || doc.busy || doc.saving) throw new Error('Wait for a valid, idle document before editing.');
+        const expected = revision ?? source.summary.revision;
+        if (expected !== source.summary.revision) throw new Error('The object changed. Refresh before editing.');
+        await this.edit(doc, {type: 'objects', mapId: doc.mapId, request: {revision: expected, operations}}, producer, signal);
+        const structural=new Set(operations.filter(drawingEditChangesAddresses).flatMap(operation=>'id' in operation?[operation.id]:[]));
+        if(structural.size)this.selection.invalidateChildren(doc.mapId,structural);
+        for(const operation of operations)if(operation.type==='delete')this.selection.removeObject(doc.mapId,operation.id);
+        this.changed.next();
+    }
+    private historyQueue = Promise.resolve();
+    /** All surfaces share one serialized, tool-aware CodeMirror history operation. */
+    history(direction: 'undo' | 'redo', mapId = this.activeId, revision?: number, signal?: AbortSignal): Promise<void> {
+        if(this.switching)return Promise.reject(new Error('Wait for the document switch before using history.'));
+        const task = this.historyQueue.catch(() => {}).then(async () => {
+            signal?.throwIfAborted();
+            const doc = this.documents.get(mapId);
+            if (!doc || mapId !== this.activeId || !this.editors.hasSession(doc.sessionId)) throw new Error('History is available only for the active drawing.');
+            if (doc.saving || this.workspaceBusy) throw new Error('Wait for the current drawing operation.');
+            const apply = async () => {
+                await doc.mutation; signal?.throwIfAborted();
+                if(this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId))throw new Error('The active drawing changed.');
+                if (revision !== undefined && this.sources.sources.get(mapId)?.summary.revision !== revision) throw new Error('Stale document revision.');
+                doc.structuredUpdating = true;
+                try { this.editors.history(doc.sessionId, direction); }
+                finally { doc.structuredUpdating = false; }
+                await this.validate(doc);
+                if (doc.error) throw new Error(doc.error);
+            };
+            if (doc.historyInput) await doc.historyInput(apply); else await apply();
+            this.changed.next();
+        });
+        this.historyQueue = task;
+        return task;
+    }
+    inputHistory(doc: DrawingDocument): DrawingInputHistory | null {
+        return this.editors.editorState(doc.sessionId)?.field(drawingInputState, false) ?? null;
+    }
+    recordInput(doc: DrawingDocument, state: DrawingInputHistory | null, addToHistory = true): void {
+        this.editors.updateSessionSource(doc.sessionId, doc.draft, [drawingInputEffect.of(state)],addToHistory);
+        this.changed.next();
+    }
+    /** Editor Save commits only this document, without creating a new datasource. */
+    async saveWithDialog(doc: DrawingDocument): Promise<boolean> {
+        if (doc.saved) return this.save(doc);
+        if (this.dialog || this.saveResult) return false;
+        await this.requestSave(doc);
+        return new Promise(resolve => { this.saveResult = resolve; });
+    }
+
+    /** Cancel the one drawing modal and restore focus through the shared dialog owner. */
+    cancelSave(): void {
+        if (this.workspaceBusy) return;
+        this.dialog = undefined; this.closeAfterSave = false; this.saveTarget = undefined;
+        this.saveDocumentId = ''; this.saveResult?.(false); this.saveResult = undefined; this.changed.next();
+    }
+
+    /** Rename changes a display name, never a storage or object identity. */
+    rename(doc: DrawingDocument, name: string): void {
+        name = name.trim();
+        if (!name || name.length > 256) throw new Error('Enter a name of 1–256 characters.');
+        const previous = doc.name; doc.name = name;
+        if (!this.persist(doc)) { doc.name = previous; throw new Error(doc.storageError); }
+        this.sources.rename(doc.mapId, name); this.notify('rename', ''); this.changed.next();
+    }
+
+    /** Capture the current document for the naming form without releasing its editing state. */
+    async requestSave(doc = this.activeDocument): Promise<void> {
+        if (this.workspaceBusy || !doc) return;
+        await this.fieldEditor?.apply(doc.mapId);
+        const resume=await doc.quiesceInput?.();await doc.mutation;resume?.();
+        this.saveDocumentId = doc.mapId; this.saveTarget = this.captureTarget(doc.mapId);
+        this.saveName = doc.name.startsWith('Untitled') ? '' : doc.name;
+        this.dialog = 'save'; this.changed.next();
+    }
+
+    /** Save the only active document; explicit first Save opens the naming form. */
+    async saveWorkspace(): Promise<boolean> {
+        const doc = this.activeDocument;
+        if (!doc || this.workspaceBusy) return false;
+        if (!doc.saved) { await this.requestSave(doc); return false; }
+        const saved = await this.save(doc);
+        if (saved) this.finishSave();
+        return saved;
+    }
+
+    /** Commit only the document/revisions originally shown in the name dialog. */
+    async confirmSave(): Promise<boolean> {
+        if (this.workspaceBusy || !this.saveTarget) return false;
+        const doc = this.assertTarget(this.saveTarget), name = this.saveName.trim();
+        if (!name || name.length > 256) return false;
+        this.workspaceBusy = 'saving'; this.changed.next();
+        const previousName = doc.name; doc.name = name;
+        try {
+            if (!await this.save(doc)) { doc.name = previousName; return false; }
+            this.sources.rename(doc.mapId, name); this.finishSave(); return true;
+        } finally { this.workspaceBusy = undefined; this.changed.next(); }
+    }
+
+    /** Resolve Editor save callers only after the requested local baseline was committed. */
+    private finishSave(): void {
+        this.dialog = undefined; this.saveTarget = undefined; this.saveDocumentId = '';
+        this.lastSaveError = ''; this.notify('save', ''); this.saveResult?.(true); this.saveResult = undefined;
+    }
+
+    /** Closing may discard; hiding or collapsing the tray never destroys current work. */
+    requestClose(): boolean {
+        if (this.workspaceBusy) return false;
+        if (this.activeDocument && this.dirty(this.activeDocument)) {
+            this.dialog = 'close'; this.changed.next(); return false;
+        }
+        this.trayVisible = false; this.changed.next(); return true;
+    }
+
+    /** Discard is a single-document operation for the active document. */
+    async discardCurrent(target = this.captureTarget(), signal?: AbortSignal): Promise<boolean> {
+        if (!target) return true;
+        if (this.workspaceBusy) throw new Error('Finish the current drawing operation.');
+        const doc = this.assertTarget(target); signal?.throwIfAborted();
+        this.workspaceBusy = 'discarding'; this.changed.next();
+        try {
+            await doc.stopInput?.(); await doc.mutation; await doc.pending;
+            signal?.throwIfAborted();
+            if (!await this.discard(doc)) return false;
+            doc.pendingObject = undefined;
+            if (this.documents.has(doc.mapId)) this.persist(doc);
+            this.dialog = undefined; this.closeAfterSave = false; this.trayVisible = false; return true;
+        } finally { this.workspaceBusy = undefined; this.changed.next(); }
+    }
+
+    /** Scoped notifications recover when the owning condition clears. */
+    notify(scope: string, text: string): void {
+        const previous = this.messages.get(scope);
+        if (previous?.text === text) return;
+        previous?.ref?.dismiss(); this.messages.delete(scope);
+        const actionId = 'drawing:' + scope; delete this.messageActions[actionId];
+        if (text) {
+            const mapId = scope.split(':')[0], doc = this.documents.get(mapId);
+            let label: string | undefined;
+            if (doc) {
+                const storage = scope.endsWith(':storage'); label = storage ? 'Retry browser save' : 'Open editor';
+                this.messageActions[actionId] = async () => { if (this.documents.get(mapId) !== doc) return; if (storage) this.persist(doc); else await this.open(mapId); };
+            } else if (scope === 'save') {
+                label = 'Retry save'; this.messageActions[actionId] = () => this.requestSave();
+            }
+            this.messages.set(scope, {text, ref: this.info?.showWarning(text, {scope: actionId, dedupeKey: actionId, life: 'sticky', ...(label ? {action: {id: actionId, label}} : {})})});
+        }
     }
 
     /** Coalesce typing without making a native parse a prerequisite for draft recovery. */
@@ -277,13 +732,14 @@ export class DrawingDocumentsService implements OnDestroy {
         const source = this.sources.sources.get(doc.mapId)?.text;
         if (!this.documents.has(doc.mapId) || source === undefined) return false;
         try {
-            this.storage.save({schemaVersion: 2, mapId: doc.mapId, name: doc.name, source,
+            this.storage.save({schemaVersion: 3, mapId: doc.mapId, name: doc.name, source, ...(doc.implicit ? {implicit:true} : {}), ...(doc.pendingObject ? {pendingObject: doc.pendingObject} : {}),
                 ...(doc.draft !== source ? {draft: doc.draft} : {}),
                 ...(doc.baseline !== source ? {baseline: doc.baseline} : {}), saved: doc.saved});
             doc.storageError = '';
         } catch (error) {
             doc.storageError = 'Browser copy not updated. Copy the draft elsewhere or export a valid file before leaving. ' + this.message(error);
         }
+        this.notify(doc.mapId + ':storage', doc.storageError);
         doc.storagePending = false; this.changed.next();
         return !doc.storageError;
     }
@@ -302,7 +758,7 @@ export class DrawingDocumentsService implements OnDestroy {
     private message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
     /** Session shutdown releases editor observers; the provider owns native teardown. */
     ngOnDestroy(): void {
-        this.flushPersistence();
+        this.cancelSave(); this.flushPersistence();
         this.subscriptions.unsubscribe();
         for (const doc of this.documents.values()) { clearTimeout(doc.timer); clearTimeout(doc.storageTimer); doc.subscription.unsubscribe(); }
         this.changed.complete();

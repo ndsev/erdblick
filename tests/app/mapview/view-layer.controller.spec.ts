@@ -919,9 +919,10 @@ describe("ViewLayerController", () => {
         const controller = Object.create(
             ViewLayerController.prototype
         ) as any;
-        const layer = {setPartitionCoverage: vi.fn()};
+        const layer = {mapgetLayer:{origin:'remote'},setPartitionCoverage: vi.fn()};
         const partitions = [1, 2, 3].map(tilePartition);
         const priorityPartitions = [2, 1, 3].map(tilePartition);
+        controller.viewState={viewStateFor:vi.fn(()=>undefined)};
         controller.coverage = new ViewLayerCoverage(
             level => controller.viewState.visibleTileIdsForLevel(controller.viewIndex, level),
             (layer, tiles) => controller.tileStream.discoverObjectPartitions(layer, tiles),

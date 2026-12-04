@@ -161,11 +161,13 @@ export class StyledMapgetLayer {
     setPartitionCoverage(
         partitions: readonly PartitionId[],
         priorityPartitions: readonly PartitionId[] = [],
-        roots: FilterSubscriptionCoverage["roots"] = undefined
+        roots: FilterSubscriptionCoverage["roots"] = undefined,
+        drawingViewport?: FilterSubscriptionCoverage['drawingViewport']
     ): void {
         this.assertLive();
         const orderedPartitions = partitions.map(partition => ({...partition}));
         const nextCoverage: FilterSubscriptionCoverage = {
+            ...(drawingViewport && this.mapgetLayer.origin === 'virtual' ? {drawingViewport} : {}),
             partitions: orderedPartitions,
             ...(priorityPartitions.length ? {
                 priorityPartitions: priorityPartitions.map(partition => ({

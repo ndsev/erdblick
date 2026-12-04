@@ -578,7 +578,9 @@ export class TileSubsetLayerRenderService implements OnDestroy {
         while (this.queue.length &&
             this.inFlight.size < activeLimit) {
             const preferred = this.pointCloudWorkerByVisualization.get(this.queue[0].task.visualizationId);
-            const workerIndex = this.takeIdleWorker(activeLimit, preferred);
+            const task = this.queue[0].task;
+            const workerIndex = this.takeIdleWorker(activeLimit, preferred,
+                `${task.catalogRevision}:${task.mapId}`);
             if (workerIndex === undefined) {
                 break;
             }
@@ -794,11 +796,16 @@ export class TileSubsetLayerRenderService implements OnDestroy {
         return workerModuleUrl;
     }
 
-    /** Takes one idle worker which is inside the current active prefix. */
-    private takeIdleWorker(activeLimit: number, preferred?: number): number | undefined {
+    /** Reuse an installed source when an idle worker has it; never wait for catalog affinity.
+     * Point-cloud input affinity retains its stronger, existing ownership constraint. */
+    private takeIdleWorker(activeLimit: number, preferred?: number, catalogKey?: string): number | undefined {
         if (preferred !== undefined && this.runningTaskIdByWorker[preferred]) return undefined;
         const preferredIndex = preferred === undefined ? -1 : this.idleWorkers.indexOf(preferred);
         if (preferredIndex >= 0 && preferred! < activeLimit) return this.idleWorkers.splice(preferredIndex, 1)[0];
+        const installedIndex = catalogKey === undefined ? -1 : this.idleWorkers.findIndex(
+            workerIndex => workerIndex < activeLimit && this.catalogKeysByWorker[workerIndex]?.has(catalogKey)
+        );
+        if (installedIndex >= 0) return this.idleWorkers.splice(installedIndex, 1)[0];
         const idleIndex = this.idleWorkers.findIndex(
             workerIndex => workerIndex < activeLimit
         );

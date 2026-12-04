@@ -1131,6 +1131,42 @@ NativeJsValue TileSubsetLayer::valueSummaries(
     });
 }
 
+std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const
+{
+    nlohmann::json result = nlohmann::json::array();
+    auto channel = model_->at(channelOrdinal);
+    if (!channel || channel->scope() != mapget::Scope::Feature) return result.dump();
+    uint32_t index = 0; size_t count = 0;
+    auto fields = channel->featureFields();
+    auto heightField = std::ranges::find(fields, "attributes.drawing.heightState");
+    channel->forEachFeatureEntry([&](auto const& entry) {
+        if (index++ != entryOrdinal) return true;
+        bool knownHeight = true;
+        if (heightField != fields.end()) {
+            auto values = entry->values();
+            auto field = static_cast<size_t>(heightField - fields.begin());
+            auto state = values && field < values->size() ? values->at(field)->toJson() : nlohmann::json();
+            knownHeight = state.is_array() && state.size() == 1 && state[0] == "present";
+        }
+        auto collection = entry->geometry();
+        if (collection) collection->forEachGeometry([&](auto const& geometry) {
+            auto kind = geometry->geomType();
+            if (kind != mapget::GeomType::Points && kind != mapget::GeomType::Line && kind != mapget::GeomType::Polygon && kind != mapget::GeomType::Mesh) return true;
+            count += geometry->numPoints();
+            if (count > 20000) { result = nullptr; return false; }
+            nlohmann::json points = nlohmann::json::array();
+            geometry->forEachPoint([&](auto const& p) {
+                points.push_back(knownHeight ? nlohmann::json::array({p.x,p.y,p.z}) : nlohmann::json::array({p.x,p.y}));
+                return true;
+            });
+            result.push_back({{"points", points}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}, {"mesh",kind==mapget::GeomType::Mesh}});
+            return true;
+        });
+        return false;
+    });
+    return result.dump();
+}
+
 NativeJsValue TileSubsetLayer::resolvePick(
     uint32_t channelOrdinal,
     uint32_t entryOrdinal,
