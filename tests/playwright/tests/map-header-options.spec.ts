@@ -52,17 +52,28 @@ test('General Preferences and the geometry dropdown share one fixed-width scale 
     const menu = page.getByTestId('vertices-popover-0');
     const scale = menu.getByRole('slider', {name: 'Map symbol scale (all views)'});
     const value = menu.locator('output');
+    // Measure CSS layout before the popover's opening transform scales its painted bounds.
+    const readLayout = () => menu.locator('map-symbol-scale').evaluate(control => {
+        const output = control.querySelector('output')!;
+        const slider = control.querySelector('input')!;
+        return {
+            outputWidth: output.offsetWidth,
+            outputRight: output.offsetLeft + output.offsetWidth,
+            outputMiddle: output.offsetTop + output.offsetHeight / 2,
+            sliderLeft: slider.offsetLeft,
+            sliderTop: slider.offsetTop,
+            sliderBottom: slider.offsetTop + slider.offsetHeight
+        };
+    });
     await scale.press('Home');
     await expect(value).toHaveText('50%');
-    const atMin = (await value.boundingBox())!;
-    const sliderAtMin = (await scale.boundingBox())!;
-    expect(atMin.x + atMin.width).toBeLessThan(sliderAtMin.x);
-    expect(atMin.y + atMin.height / 2).toBeGreaterThanOrEqual(sliderAtMin.y - 2);
-    expect(atMin.y + atMin.height / 2).toBeLessThanOrEqual(sliderAtMin.y + sliderAtMin.height + 2);
+    const atMin = await readLayout();
+    expect(atMin.outputRight).toBeLessThan(atMin.sliderLeft);
+    expect(atMin.outputMiddle).toBeGreaterThanOrEqual(atMin.sliderTop);
+    expect(atMin.outputMiddle).toBeLessThanOrEqual(atMin.sliderBottom);
     await scale.press('End');
     await expect(value).toHaveText('250%');
-    expect((await value.boundingBox())!.width).toBe(atMin.width);
-    expect((await scale.boundingBox())!.x).toBe(sliderAtMin.x);
+    expect(await readLayout()).toEqual(atMin);
     await scale.press('Escape');
 
     const preferences = await openPreferencesDialog(page);
