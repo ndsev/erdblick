@@ -109,14 +109,13 @@
 
       .map-display-chevron {
         position: relative;
-        width: 2em !important;
 
-        // Start the panel at this button. When it flips upwards the centre
-        // of the other view's button remains available for switching menus.
+        // A menu can overlap another view's header above or below it. Leave
+        // its button centre clickable, including at fractional pixel positions.
         .map-display-anchor {
           position: absolute;
           inset-block: 0;
-          inset-inline-start: calc(50% + 1px);
+          inset-inline-start: calc(50% + 0.25rem);
           inline-size: 0;
           pointer-events: none;
         }

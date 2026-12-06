@@ -32,7 +32,10 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await expect(menu.getByRole('switch', {name: 'Vertices', exact: true})).toBeFocused();
     const bounds = await chevron.boundingBox();
     const titleChevron = await header.locator('.p-accordionheader-toggle-icon').boundingBox();
-    expect(bounds!.width).toBeGreaterThanOrEqual(28);
+    for (const {name} of settings) {
+        const toggle = await group.getByRole('button', {name, exact: true}).boundingBox();
+        expect(bounds!.width).toBe(toggle!.width);
+    }
     expect(titleChevron!.x - bounds!.x - bounds!.width).toBeGreaterThanOrEqual(10);
     // Prime positions the caret separately from the panel, especially near the viewport edge.
     const tip = await page.locator('.map-display-popover:not(.p-anchored-overlay-enter-active)').evaluate(panel => {
@@ -66,6 +69,18 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await gridButton.click();
     await chevron.click();
     await expect(modes.getByRole('button', {name: 'XYZ'})).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('either split view can open its display menu while the other menu is visible', async ({page}) => {
+    await page.setViewportSize({width: 1250, height: 800});
+    await page.goto('/?v2=1&n=2&vid=0,1&bg=world-overview~37');
+    await waitForAppReady(page);
+    await openLayerDialog(page);
+    for (const index of [0, 1, 0]) {
+        await page.getByTestId(`map-display-options-button-${index}`).click();
+        await expect(page.getByTestId(`map-display-options-${index}`)).toBeVisible();
+        await expect(page.getByTestId(`map-display-options-${1 - index}`)).toBeHidden();
+    }
 });
 
 test('the display menu fits a short viewport and keeps its nested settings usable', async ({page}) => {
