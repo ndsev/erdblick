@@ -30,10 +30,10 @@ test.describe('Multi-view synchronisation', () => {
         await expect(leftLayerNode).toBeVisible();
         await expect(rightLayerNode).toBeVisible();
 
-        const leftTileGridButton = leftTab.getByTestId('tile-grid-menu-button-0');
-        await expect(leftTileGridButton).toBeVisible();
-        await leftTileGridButton.click();
-        const leftTileGridPopover = page.getByTestId('tile-grid-popover-0');
+        const leftSettingsButton = leftTab.getByTestId('map-display-options-button-0');
+        await expect(leftSettingsButton).toBeVisible();
+        await leftSettingsButton.click();
+        const leftTileGridPopover = page.getByTestId('map-display-options-0').getByRole('region', {name: 'Tile Grid'});
         await expect(leftTileGridPopover).toBeVisible();
         const leftTileGridModeXyz = leftTileGridPopover.getByTestId('tile-grid-mode-xyz-0');
         await leftTileGridModeXyz.click();
@@ -44,11 +44,10 @@ test.describe('Multi-view synchronisation', () => {
         await expect(leftTileGridEnabled).not.toBeChecked();
         await page.keyboard.press('Escape');
 
-        const leftBackgroundButton = leftTab.getByTestId('background-menu-button-0');
-        const rightBackgroundButton = rightTab.getByTestId('background-menu-button-1');
-        await expect(leftBackgroundButton).toBeVisible();
-        await expect(rightBackgroundButton).toBeVisible();
-        await leftBackgroundButton.click();
+        const rightSettingsButton = rightTab.getByTestId('map-display-options-button-1');
+        await expect(leftSettingsButton).toBeVisible();
+        await expect(rightSettingsButton).toBeVisible();
+        await leftSettingsButton.click();
         const leftBackgroundSelect = page.getByTestId('background-select-0');
         const leftBackgroundEnabled = page.getByTestId('background-enabled-0').locator('input');
         // navigateToRoot() disables backgrounds through the legacy OSM URL state
@@ -56,7 +55,7 @@ test.describe('Multi-view synchronisation', () => {
         await expect(leftBackgroundEnabled).not.toBeChecked();
         await expect(leftBackgroundSelect).toBeVisible();
         await page.keyboard.press('Escape');
-        await rightBackgroundButton.click();
+        await rightSettingsButton.click();
         const rightBackgroundSelect = page.getByTestId('background-select-1');
         const rightBackgroundEnabled = page.getByTestId('background-enabled-1').locator('input');
         await expect(rightBackgroundEnabled).not.toBeChecked();
@@ -112,7 +111,7 @@ test.describe('Multi-view synchronisation', () => {
             return !left && !right;
         }, { timeout: 3000 }).toBe(true);
 
-        await leftBackgroundButton.click();
+        await leftSettingsButton.click();
         await expect(leftBackgroundEnabled).not.toBeChecked();
         await leftBackgroundEnabled.click();
         await expect(leftBackgroundEnabled).toBeChecked();
@@ -120,19 +119,19 @@ test.describe('Multi-view synchronisation', () => {
         await page.keyboard.press('Escape');
 
         // The synced right view should track the same enabled background state.
-        await rightBackgroundButton.click();
+        await rightSettingsButton.click();
         await expect(rightBackgroundEnabled).toBeChecked();
         await expect(rightBackgroundSelect).toContainText('OpenStreetMap');
         await page.keyboard.press('Escape');
 
-        await leftBackgroundButton.click();
+        await leftSettingsButton.click();
         await expect(leftBackgroundEnabled).toBeChecked();
         await leftBackgroundEnabled.click();
         await expect(leftBackgroundEnabled).not.toBeChecked();
 
         // The synced right view should track the same disabled background state.
         await page.keyboard.press('Escape');
-        await rightBackgroundButton.click();
+        await rightSettingsButton.click();
         await expect(rightBackgroundEnabled).not.toBeChecked();
     });
 });

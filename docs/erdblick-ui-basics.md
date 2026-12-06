@@ -127,7 +127,7 @@ Use the **Maps & Layers** panel to:
 - control the OSM overlay and its opacity per view
 - add the right-hand split view for side-by-side comparison
 
-In each view header, click the **Vertices**, **Tile Grid**, or **Background** icon to switch that display on or off. Click its chevron to open settings. The first switch in each menu does the same thing as its icon. Turning a display back on restores its settings.
+Each view header groups four display buttons. Use **Vertices**, **Digitization direction**, **Background**, and **Tile Grid** to toggle each setting independently. The chevron at the end opens **Map display settings**, where the same switches sit alongside vertex occlusion, background imagery, grid appearance, and map symbol scale.
 
 On desktop, the panel grows to accommodate wider control rows and can also be resized. Its width is capped by the viewport; horizontal scrolling is retained only as the narrow-screen or exceptionally-wide-content fallback.
 
@@ -139,8 +139,7 @@ result still has enough context to operate safely:
 
 ![Maps and Layers filtered to the Grid traffic layer](screenshots/02-maps-filter-traffic.png)
 
-The tile-grid popover controls mode, automatic or manual level selection,
-colour, and opacity independently for each view:
+The **Tile Grid** section of **Map display settings** controls the mode, automatic or manual level, colour, and opacity for that view.
 
 ![Expanded tile-grid configurator](screenshots/04-tile-grid-configurator.png)
 
@@ -239,7 +238,7 @@ hint: "Discover app.preferences channels for supported rendering, navigation, in
 
 Open **Edit -> Preferences** to access the main viewer preferences:
 
-- **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in the **Vertices** dropdown edits the same browser preference.
+- **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in **Map display settings** edits the same browser preference.
 - **Max Tiles to Load** limits how much data the current view may page in
 - **Max Inspections** controls how many locked inspection panels can stay open
 - **Location Matches** controls how many place-name search results the palette requests and displays; the default is 10 and the supported range is 1 to 50. Its input, slider, and Apply control are disabled while location search is off.

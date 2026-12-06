@@ -166,12 +166,39 @@
   }
 }
 
-.map-header-options {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75em;
-  min-width: 13rem;
+.map-display-settings {
+  display: grid;
+  gap: 0.65rem;
+  width: min(18rem, calc(100vw - 3rem));
   padding: 0.25em;
+}
+
+// Short windows still need access to the last row. In taller windows the
+// colour and background pickers can extend past the edge of the popover.
+@media (max-height: 36rem) {
+  // PrimeNG clamps the panel to the viewport before applying the arrow's
+  // gutter. A short screen can place the trigger behind the panel itself.
+  .p-popover.map-display-popover {
+    margin-block: 0;
+
+    &::before, &::after { display: none; }
+  }
+
+  .map-display-settings {
+    max-height: calc(100dvh - 3rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+.map-display-section {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--p-content-border-color);
+
+  > .map-header-switch-row:first-child label { font-weight: 600; }
 }
 
 .map-header-switch-row,
@@ -267,9 +294,7 @@
   gap: 0.3em;
 }
 
-.map-header-options[data-control="background"] {
-  width: 16rem;
-
+.map-display-section {
   .background-layer-select {
     width: 100%;
   }

@@ -117,7 +117,8 @@ import { DockableLayoutComponent } from "./layout/dockable-layout.component";
 import { CacheResetComponent } from "./mapdata/cache-reset.component";
 import { DatasourcesComponent } from "./mapdata/datasources.component";
 import { LegalInfoDialogComponent } from "./mapdata/legalinfo.component";
-import { MapHeaderToggleComponent } from "./mapdata/map-header-toggle.component";
+import { MapDisplayOptionDirective } from "./mapdata/map-display-option.directive";
+import { MapDisplayOptionsComponent } from "./mapdata/map-display-options.component";
 import { MapSymbolScaleComponent } from "./mapview/map-symbol-scale.component";
 import { MapPanelComponent } from "./mapdata/map-panel.component";
 import { MapTileStreamService } from "./mapdata/map-tile-stream.service";
@@ -295,7 +296,8 @@ export const initializeServices = () => {
         AppComponent
     ],
     imports: [
-        MapHeaderToggleComponent,
+        MapDisplayOptionDirective,
+        MapDisplayOptionsComponent,
         MapSymbolScaleComponent,
         StyleDocumentEditorComponent,
         BrowserModule,

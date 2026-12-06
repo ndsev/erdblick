@@ -3,53 +3,84 @@ import {openLayerDialog, openPreferencesDialog, waitForAppReady} from '../utils/
 
 test.use({stateSnapshot: null});
 
-test('Maps header icons toggle the setting and their dropdowns edit the same value', async ({page}) => {
-    await page.goto('/?v2=1&vid=0&n=1&vx=0&tb=1&bg=world-overview~37');
+test('four independent Maps buttons and one dropdown edit the same view settings', async ({page}) => {
+    await page.goto('/?v2=1&vid=0&n=1&vx=0&dd=0&tb=1&bg=world-overview~37');
     await waitForAppReady(page);
     await openLayerDialog(page);
     const header = page.getByTestId('map-tab-0').locator('p-accordion-header');
-    await expect(header.locator('button[aria-haspopup=dialog]')).toHaveCount(3);
+    const group = header.getByRole('group', {name: 'Map display controls'});
+    const chevron = group.getByRole('button', {name: 'Map display settings'});
+    const menu = page.getByRole('dialog', {name: 'Map display settings'});
+    const settings = [
+        {name: 'Vertices', enabled: false}, {name: 'Digitization direction', enabled: false},
+        {name: 'Background', enabled: true}, {name: 'Tile Grid', enabled: true}
+    ];
+    await expect(header.locator('button[aria-haspopup=dialog]')).toHaveCount(1);
+    await expect(group.getByRole('button')).toHaveCount(5);
     const expanded = await header.getAttribute('aria-expanded');
 
-    for (const key of ['vertices', 'tile-grid', 'background']) {
-        const button = header.getByTestId(key + '-button-0');
-        const chevron = header.getByTestId(key + '-menu-button-0');
-        const menu = page.getByTestId(key + '-popover-0');
-        const initial = await button.getAttribute('aria-pressed') === 'true';
-        await button.focus();
+    for (const {name, enabled} of settings) {
+        const button = group.getByRole('button', {name, exact: true});
+        await expect(button).toHaveAttribute('aria-pressed', String(enabled));
         await button.press('Space');
-        await expect(button).toHaveAttribute('aria-pressed', String(!initial));
-        await expect(chevron).toHaveAttribute('aria-expanded', 'false');
+        await expect(button).toHaveAttribute('aria-pressed', String(!enabled));
         await expect(menu).toBeHidden();
-
-        await chevron.press('Enter');
-        await expect(chevron).toHaveAttribute('aria-expanded', 'true');
-        await expect(button).toHaveAttribute('aria-pressed', String(!initial));
-        const toggle = menu.getByRole('switch').first();
-        await expect(toggle).toBeChecked({checked: !initial});
-        await expect(toggle).toBeFocused();
-        await toggle.press('Space');
-        await expect(button).toHaveAttribute('aria-pressed', String(initial));
-        await expect(toggle).toBeChecked({checked: initial});
-        if (key === 'background') {
-            await expect(menu.getByTestId('background-select-0')).toContainText('Blue Marble');
-            await expect(menu.getByTestId('background-opacity-slider-0').getByRole('slider'))
-                .toHaveAttribute('aria-valuenow', '37');
-        }
-        await toggle.press('Escape');
-        await expect(menu).toBeHidden();
-        await expect(chevron).toBeFocused();
-        await expect(header).toHaveAttribute('aria-expanded', expanded!);
     }
+
+    await chevron.press('Enter');
+    await expect(chevron).toHaveAttribute('aria-expanded', 'true');
+    await expect(menu.getByRole('switch', {name: 'Vertices', exact: true})).toBeFocused();
+    for (const {name, enabled} of settings) {
+        const toggle = menu.getByRole('switch', {name, exact: true});
+        await expect(toggle).toBeChecked({checked: !enabled});
+        await toggle.press('Space');
+        await expect(toggle).toBeChecked({checked: enabled});
+        await expect(group.getByRole('button', {name, exact: true})).toHaveAttribute('aria-pressed', String(enabled));
+    }
+    await expect(menu.getByRole('combobox', {name: 'Background layer'})).toContainText('Blue Marble');
+    await expect(menu.getByRole('slider', {name: 'Background opacity'})).toHaveAttribute('aria-valuenow', '37');
+    await menu.getByRole('switch', {name: 'Tile Grid'}).press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(chevron).toBeFocused();
+    await expect(header).toHaveAttribute('aria-expanded', expanded!);
 });
 
-test('General Preferences and the geometry dropdown share one fixed-width scale readout', async ({page}) => {
+test('the display menu fits a short viewport and keeps its nested settings usable', async ({page}) => {
+    await page.setViewportSize({width: 390, height: 480});
+    await page.goto('/?v2=1&vid=0&n=1&tb=1&tgc=ff0000&bg=world-overview~37');
+    await waitForAppReady(page);
+    await page.getByRole('button', {name: 'Navigation'}).click();
+    await page.getByRole('menuitem', {name: /Maps$/}).click();
+    await page.getByRole('button', {name: 'Map display settings'}).click();
+    const menu = page.getByRole('dialog', {name: 'Map display settings'});
+    await expect(menu).toBeInViewport({ratio: 0.99});
+    const selector = menu.getByRole('combobox', {name: 'Background layer'});
+    await selector.click();
+    await page.getByRole('option', {name: 'OpenStreetMap', exact: true}).click();
+    await expect(selector).toContainText('OpenStreetMap');
+    await menu.getByRole('radio', {name: 'XYZ'}).check();
+    await expect(menu.getByRole('radio', {name: 'XYZ'})).toBeChecked();
+    const colorInput = menu.getByTestId('tile-grid-color-0').locator('input');
+    await colorInput.click();
+    const palette = menu.locator('.p-colorpicker-color-selector');
+    await palette.click({position: {x: 40, y: 40}});
+    await expect.poll(() => new URL(page.url()).searchParams.get('tgc')).not.toBe('ff0000');
+    await colorInput.press('Tab');
+    await expect(palette).toBeHidden();
+    const scale = menu.getByRole('slider', {name: 'Map symbol scale (all views)'});
+    await scale.scrollIntoViewIfNeeded();
+    await expect(scale).toBeInViewport({ratio: 1});
+    await scale.press('End');
+    await expect(scale).toHaveValue('250');
+});
+
+test('General Preferences and the display dropdown share one fixed-width scale readout', async ({page}) => {
     await page.goto('/?v2=1&vid=0&n=1');
     await waitForAppReady(page);
     await openLayerDialog(page);
-    const chevron = page.getByTestId('vertices-menu-button-0');
+    const chevron = page.getByRole('button', {name: 'Map display settings'});
     await chevron.click();
-    const menu = page.getByTestId('vertices-popover-0');
+    const menu = page.getByRole('dialog', {name: 'Map display settings'});
     const scale = menu.getByRole('slider', {name: 'Map symbol scale (all views)'});
     const value = menu.locator('output');
     // Measure CSS layout before the popover's opening transform scales its painted bounds.

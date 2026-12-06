@@ -51,7 +51,18 @@
   }
 
   .p-accordionheader {
+    position: relative;
     padding: 0.25em !important;
+
+    // Both views share this edge in the left-docked Maps panel. Anchoring
+    // here keeps either header accessible when the other menu opens upward.
+    .map-display-anchor {
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      inline-size: 0;
+      pointer-events: none;
+    }
 
     .maps-header {
       display: flex;
@@ -85,20 +96,31 @@
       height: 1.75em !important;
     }
 
-    map-header-toggle {
+    map-display-options {
       display: inline-flex;
 
-      button { padding: 0; }
-
-      .map-header-primary {
-        border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius);
-        .material-symbols-outlined { font-size: 1.2em; }
+      button {
+        padding: 0;
+        border-radius: 0;
       }
 
-      .map-header-chevron {
+      button + button {
+        border-inline-start: 1px solid var(--p-content-background);
+      }
+
+      button:focus-visible { z-index: 1; }
+
+      .map-display-toggle:first-of-type {
+        border-start-start-radius: var(--p-button-border-radius);
+        border-end-start-radius: var(--p-button-border-radius);
+      }
+
+      .material-symbols-outlined { font-size: 1.2em; }
+
+      .map-display-chevron {
         width: 1.1em !important;
-        border-left: 1px solid var(--p-content-background);
-        border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0;
+        border-start-end-radius: var(--p-button-border-radius);
+        border-end-end-radius: var(--p-button-border-radius);
         .pi { font-size: 0.6em; }
       }
     }
