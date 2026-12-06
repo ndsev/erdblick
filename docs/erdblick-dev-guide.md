@@ -550,7 +550,7 @@ into the trusted static catalog; mapget does not run Node.
 | `app.selections` | Read | Panel and feature identities; no inspection trees |
 | `app.searches` | Read | Definitions and pinColor including hidden/paused searches, plus runtime counts; no result data |
 | `view.projection` | Read/write | `2d` or `3d`; projection synchronization |
-| `view.background` | Read/write | Configured `layerId` (or `null`) and opacity percentage |
+| `view.background` | Read/write | Configured imagery `layerId` (or `null`), opacity percentage and base `color` (six RGB digits). Writes that omit `color` retain the current value. |
 | `view.grid` | Read/write | Visibility, `nds`/`xyz`, level, auto-level, six-digit color without `#`, opacity percentage |
 | `view.layer` | Read/write | One map/layer's visibility, requested level and auto-level |
 | `view.styleOption` | Read/write | One applicable public style option, validated against its declared type |

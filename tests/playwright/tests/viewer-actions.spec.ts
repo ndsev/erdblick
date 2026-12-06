@@ -499,7 +499,7 @@ test('browser actions share settings, view lifecycle, style editing and diagnost
     }
     const initial = viewerActions.viewer_get_controls.outputSchema.parse(await call('viewer_get_controls', {}));
     for (const [target, value] of [
-        [{ control: 'view.background', viewId: '1' }, { layerId: null, opacity: 50 }],
+        [{ control: 'view.background', viewId: '1' }, { layerId: null, opacity: 50, color: '122a33' }],
         [{ control: 'view.grid', viewId: '1' }, { visible: true, mode: 'xyz', level: 10, autoLevel: false, color: 'aabbcc', opacity: 20 }],
         [{ control: 'app.preferences.hover' }, { enabled: false, fields: [{ expression: 'id', customExpression: false, displayKey: 'Identity' }] }],
         [{ control: 'app.preferences.navigation' }, { zoomStep: 0.2, featureZoomClearance: 12 }],

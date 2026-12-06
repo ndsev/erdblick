@@ -18,7 +18,8 @@ import { filter, take } from "rxjs/operators";
 import {
     clampTileGridLevel,
     clampTileGridOpacity,
-    normalizeTileGridColor,
+    normalizeMapColor,
+    DEFAULT_TILE_GRID_COLOR,
     TileGridMode
 } from "../mapview/mapview.model";
 import { MapViewState } from "../mapview/mapview.state";
@@ -885,12 +886,12 @@ export class MapLayerTree {
 
     /** Persists the line-grid RGB colour for the given view. */
     setViewTileGridColor(viewIndex: number, color: string): void {
-        this.viewSettings.viewTileGridColorState.next(viewIndex, normalizeTileGridColor(color));
+        this.viewSettings.viewTileGridColorState.next(viewIndex, normalizeMapColor(color, DEFAULT_TILE_GRID_COLOR));
     }
 
     /** Returns the normalized line-grid RGB colour for the given view. */
     getViewTileGridColor(viewIndex: number): string {
-        return normalizeTileGridColor(this.viewSettings.viewTileGridColorState.getValue(viewIndex));
+        return normalizeMapColor(this.viewSettings.viewTileGridColorState.getValue(viewIndex), DEFAULT_TILE_GRID_COLOR);
     }
 
     /** Persists the line-grid opacity percentage for the given view. */

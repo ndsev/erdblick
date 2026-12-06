@@ -95,7 +95,7 @@ describe('logical view identity', () => {
             expect(registry.ready.value).toBe(true);
             expect(views.numViews).toBe(1);
             expect(views.viewIds).toHaveLength(1);
-            expect(views.getBackgroundState(0)).toEqual({ layerId: null, opacity: 6 });
+            expect(views.getBackgroundState(0)).toEqual({ layerId: null, opacity: 6, color: '050505' });
             expect(views.cameraViewDataState.getValue(0)).toEqual({
                 destination: { lon: 42.5, lat: 11.615, alt: 500 },
                 orientation: { heading: 0.02, pitch: -0.75, roll: 0 },
@@ -128,7 +128,7 @@ describe('logical view identity', () => {
             expect(() => registry.initializePersistence()).not.toThrow();
             expect(registry.ready.value).toBe(true);
             expect(views.viewIds).toEqual(['8']);
-            expect(views.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 27 });
+            expect(views.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 27, color: '050505' });
             expect(views.cameraViewDataState.getValue(0).destination).toEqual({ lon: 7, lat: 8, alt: 900 });
             expect(messages.showError).toHaveBeenCalledWith(
                 expect.stringContaining('Could not restore '), {scope: 'state-hydration'});

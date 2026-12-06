@@ -1007,7 +1007,7 @@ describe('AppStateService', () => {
     });
 
     it('hydrates background-layer settings from combined query params', async () => {
-        const routerStub = createRouterStub({ n: '2', bg: 'osm~50,world-overview~30' });
+        const routerStub = createRouterStub({ n: '2', bg: 'osm~50,world-overview~30~1a2B3c' });
         const messageServiceStub = { showError: vi.fn(), showSuccess: vi.fn(), registerDefaultContainer: vi.fn(), showAlertDialogDefault: vi.fn() } as any;
         const service = new AppStateService(routerStub as unknown as Router, messageServiceStub);
         stateOwners(service);
@@ -1015,8 +1015,8 @@ describe('AppStateService', () => {
         routerStub.events.next(new NavigationEnd(1, '/', '/'));
         await flushMicrotasks();
 
-        expect(stateOwners(service).viewSettings.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 50 });
-        expect(stateOwners(service).viewSettings.getBackgroundState(1)).toEqual({ layerId: 'world-overview', opacity: 30 });
+        expect(stateOwners(service).viewSettings.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 50, color: '050505' });
+        expect(stateOwners(service).viewSettings.getBackgroundState(1)).toEqual({ layerId: 'world-overview', opacity: 30, color: '1a2b3c' });
 
         service.ngOnDestroy();
         routerStub.events.complete();
@@ -1046,6 +1046,13 @@ describe('AppStateService', () => {
             replaceUrl: true,
         }));
 
+        const views = stateOwners(service).viewSettings;
+        views.setBackgroundState(0, null, 50, '#aBc123');
+        views.setBackgroundState(0, null, 33);
+        await vi.waitFor(() => expect(routerStub.navigate).toHaveBeenLastCalledWith([], expect.objectContaining({
+            queryParams: expect.objectContaining({bg: '~33~abc123'})
+        })));
+
         service.ngOnDestroy();
         routerStub.events.complete();
     });
@@ -1059,15 +1066,15 @@ describe('AppStateService', () => {
         routerStub.events.next(new NavigationEnd(1, '/', '/'));
         await flushMicrotasks();
 
-        expect(stateOwners(service).viewSettings.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 50 });
-        expect(stateOwners(service).viewSettings.getBackgroundState(1)).toEqual({ layerId: null, opacity: 30 });
+        expect(stateOwners(service).viewSettings.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 50, color: '050505' });
+        expect(stateOwners(service).viewSettings.getBackgroundState(1)).toEqual({ layerId: null, opacity: 30, color: '050505' });
 
         service.ngOnDestroy();
         routerStub.events.complete();
     });
 
     it('uses the configured default background opacity when a persisted layer no longer exists', async () => {
-        const routerStub = createRouterStub({ bg: 'world-overview~100' });
+        const routerStub = createRouterStub({ bg: 'world-overview~100~121314' });
         const messageServiceStub = { showError: vi.fn(), showSuccess: vi.fn(), registerDefaultContainer: vi.fn(), showAlertDialogDefault: vi.fn() } as any;
         const service = new AppStateService(routerStub as unknown as Router, messageServiceStub);
         stateOwners(service);
@@ -1092,7 +1099,7 @@ describe('AppStateService', () => {
             'osm'
         );
 
-        expect(resolvedState).toEqual({ layerId: 'osm', opacity: 6 });
+        expect(resolvedState).toEqual({ layerId: 'osm', opacity: 6, color: '121314' });
 
         service.ngOnDestroy();
         routerStub.events.complete();
@@ -1127,7 +1134,7 @@ describe('AppStateService', () => {
         expect(stateOwners(service).viewSettings.cameraViewDataState.getValue(1)).not.toBe(stateOwners(service).viewSettings.cameraViewDataState.getValue(0));
         expect(stateOwners(service).viewSettings.mode2dState.getValue(1)).toBe(true);
         expect(stateOwners(service).layerState.getLayerSyncOption(1)).toBe(true);
-        expect(stateOwners(service).viewSettings.getBackgroundState(1)).toEqual({ layerId: null, opacity: 42 });
+        expect(stateOwners(service).viewSettings.getBackgroundState(1)).toEqual({ layerId: null, opacity: 42, color: '050505' });
         expect(stateOwners(service).viewSettings.viewTileBordersState.getValue(1)).toBe(false);
         expect(stateOwners(service).viewSettings.viewTileGridModeState.getValue(1)).toBe('xyz');
         expect(stateOwners(service).viewSettings.viewTileGridLevelState.getValue(1)).toBe(18);
@@ -1437,7 +1444,7 @@ describe('AppStateService', () => {
         expect(stateOwners(service).viewSettings.cameraViewDataState.getValue(2)).not.toBe(stateOwners(service).viewSettings.cameraViewDataState.getValue(1));
         expect(stateOwners(service).viewSettings.mode2dState.getValue(2)).toBe(true);
         expect(stateOwners(service).layerState.getLayerSyncOption(2)).toBe(true);
-        expect(stateOwners(service).viewSettings.getBackgroundState(2)).toEqual({ layerId: null, opacity: 17 });
+        expect(stateOwners(service).viewSettings.getBackgroundState(2)).toEqual({ layerId: null, opacity: 17, color: '050505' });
         expect(stateOwners(service).viewSettings.viewTileBordersState.getValue(2)).toBe(false);
         expect(stateOwners(service).viewSettings.viewTileGridModeState.getValue(2)).toBe('xyz');
         expect(stateOwners(service).viewSettings.viewTileGridLevelState.getValue(2)).toBe(20);

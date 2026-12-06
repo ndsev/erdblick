@@ -942,11 +942,12 @@ export class MapViewService implements AppActionContributor {
         actions.registerControl(
             {
                 name: "view.background",
-                description: "Configured background identity and opacity percentage; no URLs or credentials.",
+                description: "Background imagery, its opacity percentage and the solid RGB colour beneath it.",
                 selectorSchema: z.strictObject({ viewId: viewIdSchema }),
                 valueSchema: z.strictObject({
                     layerId: boundedUnicodeString(4096).nullable(),
-                    opacity: z.number().int().min(0).max(100)
+                    opacity: z.number().int().min(0).max(100),
+                    color: z.string().regex(/^[0-9a-f]{6}$/i).optional()
                 }),
                 readable: true,
                 writable: true,
@@ -963,7 +964,7 @@ export class MapViewService implements AppActionContributor {
                     )
                         rejectAction("Unknown background", "invalid_arguments");
                     this.stateService.transaction(() => {
-                        this.state.setBackgroundState(index, value.layerId, value.opacity);
+                        this.state.setBackgroundState(index, value.layerId, value.opacity, value.color);
                         this.syncBackgroundSettings(index);
                     });
                 }

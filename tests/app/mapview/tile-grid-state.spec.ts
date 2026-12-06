@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
     clampTileGridLevel,
     clampTileGridOpacity,
-    normalizeTileGridColor,
+    normalizeMapColor,
+    DEFAULT_TILE_GRID_COLOR,
     tileGridMaxLevel,
     tileGridRgba
 } from "../../../app/mapview/mapview.model";
@@ -18,8 +19,8 @@ describe("tile-grid state helpers", () => {
     });
 
     it("normalizes colour and clamps opacity at the AppState boundary", () => {
-        expect(normalizeTileGridColor("#A0b1C2")).toBe("a0b1c2");
-        expect(normalizeTileGridColor("not-a-colour")).toBe("f5f5f5");
+        expect(normalizeMapColor("#A0b1C2", DEFAULT_TILE_GRID_COLOR)).toBe("a0b1c2");
+        expect(normalizeMapColor("not-a-colour", DEFAULT_TILE_GRID_COLOR)).toBe("f5f5f5");
         expect(clampTileGridOpacity(-1)).toBe(0);
         expect(clampTileGridOpacity(101)).toBe(100);
         expect(clampTileGridOpacity(41.7)).toBe(42);

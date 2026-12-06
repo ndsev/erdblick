@@ -80,6 +80,7 @@ interface PreparedContextMenuPosition {
              [id]="canvasId"
              [attr.data-testid]="canvasId"
              class="mapviewer-renderlayer"
+             [style.--erdblick-map-bg]="'#' + viewSettings.backgroundState.getValue(viewIndex()).color"
              style="z-index: 0"></div>
         @if (viewerInitError) {
             <div class="mapviewer-error-state" role="alert">

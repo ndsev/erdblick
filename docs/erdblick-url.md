@@ -26,7 +26,7 @@ State written from server defaults is tracked as config-owned in browser storage
 - Camera state: latitude, longitude, altitude, orientation (heading, pitch, roll), and backward-compatible numeric map-centre offset fields for each view.
 - Number of map views, which view is focused, view sync flags (position/movement/projection/layers), and 2D/3D projection mode per view.
 - Active maps and the complete layer matrix: which layers are visible in which view and their zoom levels, plus per-view tile-border visibility.
-- Background-layer settings: selected background id (or off) plus opacity per view.
+- Background-layer settings: selected imagery (or off), opacity and solid colour per view.
 - Enabled styles plus the values of all style options per map layer and view.
 - Inspection state: open panels, locked vs. unlocked selections, panel sizes and highlight colors, and any active SourceData selection.
 - Search palette state and the last executed query.
@@ -57,7 +57,7 @@ The table below lists all query parameters used by erdblick when encoding or res
 | `m2d` | Per view | 2D projection mode flag for each view. |
 | `f` | Global | Index of the focused view (0-based), which receives keyboard focus and search-driven camera moves. |
 | `sync` | Global | Enabled view synchronisation flags. Contains a subset of `pos`, `mov`, `proj`, and `lay`. |
-| `bg` | Per view | Background layer id and opacity per view, encoded as `<layerId>~<opacity>`. An empty layer id disables the background for that view. |
+| `bg` | Per view | Background imagery, opacity and solid colour, encoded as `<layerId>~<opacity>[~rrggbb]`. An empty layer id disables imagery. Omitting the colour uses the default `050505`. |
 | `l` | Global | Ordered list of map layer identifiers. Other layer-related parameters index into this list. |
 | `v` | Per view | Layer visibility flags per view, aligned with the `l` list. |
 | `tb` | Per view | Tile-border visibility flag per view. |
@@ -81,7 +81,7 @@ When running the visualization-only build or embedding erdblick without UI panel
 | `lon`, `lat`, `alt` | Center position in degrees and altitude in meters. |
 | `h`, `p`, `r` | Camera orientation (radians: heading, pitch, roll). |
 | `px`, `py`, `pz` | Optional map-centre offset in metres for backward-compatible/exact camera input. The viewer canonicalizes an equivalent settled pose to a zero offset. |
-| `bg` | Background layer id and opacity, encoded as `<layerId>~<opacity>` per view. |
+| `bg` | Background imagery, opacity and optional six-digit solid colour, encoded as `<layerId>~<opacity>[~rrggbb]` per view. |
 | `tll` | Maximum number of tiles to load, per view. |
 
 Example:
