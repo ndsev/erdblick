@@ -108,21 +108,12 @@
       .material-symbols-outlined { font-size: 1.2em; }
 
       .map-display-chevron {
-        position: relative;
-
-        // A menu can overlap another view's header above or below it. Leave
-        // its button centre clickable, including at fractional pixel positions.
-        .map-display-anchor {
-          position: absolute;
-          inset-block: 0;
-          inset-inline-start: calc(50% + 0.25rem);
-          inline-size: 0;
-          pointer-events: none;
-        }
-
+        width: 1.5em !important;
+        display: grid;
+        place-items: center;
         border-start-end-radius: var(--p-button-border-radius);
         border-end-end-radius: var(--p-button-border-radius);
-        .pi { font-size: 0.6em; }
+        svg { display: block; width: 0.75em; height: 0.75em; }
       }
     }
   }

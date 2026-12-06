@@ -150,7 +150,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                         </span>
                                     </p-button>
                                     <map-display-options [viewIndex]="index"
-                                                         (menuToggle)="toggleViewPopover($event.event, $event.popover, $event.anchor)"
+                                                         (menuToggle)="toggleViewPopover($event.event, $event.popover)"
                                                          (generalPreferencesRequested)="generalPreferencesRequested.emit()"
                                                          (menuHidden)="viewPopoverHidden($event)">
                                         <ng-template mapDisplayOption="vertices" label="Vertices" icon="polyline"
@@ -1059,13 +1059,13 @@ export class MapPanelComponent implements OnDestroy {
     /** A single open popup can belong to either view. Capture outside presses before
      * the map canvas or an accordion button consumes the event. Nested pickers
      * open inside their owning popup so using them keeps the popup open. */
-    toggleViewPopover(event: MouseEvent, popover: Popover, anchor: HTMLElement): void {
+    toggleViewPopover(event: MouseEvent, popover: Popover): void {
         event.stopPropagation();
         const wasOpen = popover.overlayVisible;
         this.dismissViewPopover();
         if (wasOpen) return;
 
-        popover.show(event, anchor);
+        popover.show(event);
         this.openViewPopover = popover;
         this.outsideViewPopoverClick = new AbortController();
         const trigger = event.currentTarget as HTMLElement;

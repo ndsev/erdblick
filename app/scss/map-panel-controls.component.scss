@@ -166,31 +166,53 @@
   }
 }
 
-.p-popover.map-display-popover { --p-popover-arrow-offset: 0.25rem; }
+.p-popover.map-display-popover {
+  margin: 0;
+  --pointer-x: var(--pointer-offset);
+  --pointer-y: -0.5px;
+  &::before, &::after { display: none; }
+
+  // The two outer edges of this square continue the popup border into its pointer.
+  .map-display-pointer {
+    position: absolute;
+    pointer-events: none;
+    left: var(--pointer-x);
+    top: var(--pointer-y);
+    width: 0.65rem;
+    height: 0.65rem;
+    background: var(--p-popover-background);
+    border: solid var(--p-popover-border-color);
+    border-width: 1px 0 0 1px;
+    transform: translate(-50%, -50%) rotate(var(--pointer-rotation, 45deg));
+  }
+
+  &[data-placement='above'] {
+    --pointer-y: calc(100% + 0.5px);
+    --pointer-rotation: 225deg;
+  }
+  &[data-placement='right'] {
+    --pointer-x: -0.5px;
+    --pointer-y: var(--pointer-offset);
+    --pointer-rotation: -45deg;
+  }
+  &[data-placement='left'] {
+    --pointer-x: calc(100% + 0.5px);
+    --pointer-y: var(--pointer-offset);
+    --pointer-rotation: 135deg;
+  }
+
+  &[data-constrained] .p-popover-content {
+    max-height: var(--menu-height);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
 
 .map-display-settings {
   display: grid;
   gap: 0.65rem;
   width: min(18rem, calc(100vw - 3rem));
   padding: 0.25em;
-}
-
-// Short windows still need access to the last row. In taller windows the
-// colour and background pickers can extend past the edge of the popover.
-@media (max-height: 36rem) {
-  // PrimeNG clamps the panel to the viewport before applying the arrow's
-  // gutter. A short screen can place the trigger behind the panel itself.
-  .p-popover.map-display-popover {
-    margin-block: 0;
-
-    &::before, &::after { display: none; }
-  }
-
-  .map-display-settings {
-    max-height: calc(100dvh - 3rem);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
 }
 
 .map-display-section {

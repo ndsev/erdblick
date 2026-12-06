@@ -1,7 +1,33 @@
+import type {Locator} from '@playwright/test';
 import {expect, test} from '../fixtures/test';
 import {openLayerDialog, openPreferencesDialog, waitForAppReady} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: null});
+
+/** Measure the painted pointer after PrimeNG's opening scale animation has finished. */
+async function expectMenuPointsAt(trigger: Locator, side: 'below' | 'above' | 'left' | 'right') {
+    const page = trigger.page();
+    const settings = page.getByTestId((await trigger.getAttribute('aria-controls'))!);
+    const menu = page.locator('.map-display-popover:not(.p-anchored-overlay-enter-active)').filter({has: settings});
+    await expect(menu).toHaveAttribute('data-placement', side);
+    const button = (await trigger.boundingBox())!;
+    const panel = (await menu.boundingBox())!;
+    const pointer = (await menu.locator('.map-display-pointer').boundingBox())!;
+    const vertical = side === 'above' || side === 'below';
+    const axis = vertical ? 'x' : 'y';
+    const size = vertical ? 'width' : 'height';
+    const center = pointer[axis] + pointer[size] / 2;
+    expect(Math.abs(center - button[axis] - button[size] / 2)).toBeLessThan(1);
+    // Both ends of the pointer base must land on the straight part of the border.
+    const corner = await menu.evaluate(el => parseFloat(getComputedStyle(el).borderTopLeftRadius));
+    expect(pointer[axis] - panel[axis]).toBeGreaterThan(corner);
+    expect(panel[axis] + panel[size] - pointer[axis] - pointer[size]).toBeGreaterThan(corner);
+    const gap = {
+        below: pointer.y - (button.y + button.height), above: button.y - (pointer.y + pointer.height),
+        right: pointer.x - (button.x + button.width), left: button.x - (pointer.x + pointer.width)
+    };
+    expect(Math.abs(gap[side])).toBeLessThan(2);
+}
 
 test('four independent Maps buttons and one dropdown edit the same view settings', async ({page}) => {
     await page.goto('/?v2=1&vid=0&n=1&vx=0&dd=0&tb=1&bg=world-overview~37');
@@ -34,17 +60,14 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     const titleChevron = await header.locator('.p-accordionheader-toggle-icon').boundingBox();
     for (const {name} of settings) {
         const toggle = await group.getByRole('button', {name, exact: true}).boundingBox();
-        expect(bounds!.width).toBe(toggle!.width);
+        expect(bounds!.width).toBe(toggle!.width - 4);
+        expect(bounds!.height).toBe(toggle!.height);
     }
     expect(titleChevron!.x - bounds!.x - bounds!.width).toBeGreaterThanOrEqual(10);
-    // Prime positions the caret separately from the panel, especially near the viewport edge.
-    const tip = await page.locator('.map-display-popover:not(.p-anchored-overlay-enter-active)').evaluate(panel => {
-        const caret = getComputedStyle(panel, '::before');
-        return panel.getBoundingClientRect().left + parseFloat(caret.left) +
-            parseFloat(caret.marginLeft) + parseFloat(caret.borderLeftWidth);
-    });
-    expect(tip).toBeGreaterThan(bounds!.x);
-    expect(tip).toBeLessThan(bounds!.x + bounds!.width);
+    const mark = (await chevron.locator('svg path').boundingBox())!;
+    expect(Math.abs(mark.x + mark.width / 2 - bounds!.x - bounds!.width / 2)).toBeLessThan(0.5);
+    expect(Math.abs(mark.y + mark.height / 2 - bounds!.y - bounds!.height / 2)).toBeLessThan(0.5);
+    await expectMenuPointsAt(chevron, 'below');
     for (const {name, enabled} of settings.filter(option => option.name !== 'Tile Grid')) {
         const toggle = menu.getByRole('switch', {name, exact: true});
         await expect(toggle).toBeChecked({checked: !enabled});
@@ -77,21 +100,45 @@ test('either split view can open its display menu while the other menu is visibl
     await waitForAppReady(page);
     await openLayerDialog(page);
     for (const index of [0, 1, 0]) {
-        await page.getByTestId(`map-display-options-button-${index}`).click();
+        const trigger = page.getByTestId(`map-display-options-button-${index}`);
+        await trigger.click();
         await expect(page.getByTestId(`map-display-options-${index}`)).toBeVisible();
         await expect(page.getByTestId(`map-display-options-${1 - index}`)).toBeHidden();
+        await expectMenuPointsAt(trigger, index === 0 ? 'right' : 'below');
     }
+});
+
+test('the display menu opens above its trigger near the bottom right corner', async ({page}) => {
+    await page.setViewportSize({width: 1000, height: 800});
+    await page.goto('/?v2=1&vid=0&n=1');
+    await waitForAppReady(page);
+    await openLayerDialog(page);
+    const trigger = page.getByTestId('map-display-options-button-0');
+    // Reproduce a Maps window moved to the far corner without depending on its drag handle.
+    await trigger.evaluate(el => {
+        const button = el.getBoundingClientRect();
+        el.closest<HTMLElement>('.p-dialog')!.style.translate =
+            `${innerWidth - button.right - 16}px ${innerHeight - button.bottom - 16}px`;
+    });
+    await trigger.click();
+    await expectMenuPointsAt(trigger, 'above');
 });
 
 test('the display menu fits a short viewport and keeps its nested settings usable', async ({page}) => {
     await page.setViewportSize({width: 390, height: 480});
-    await page.goto('/?v2=1&vid=0&n=1&tb=1&tgc=ff0000&bg=world-overview~37');
+    await page.goto('/?v2=1&vid=0&n=1&vx=0&tb=1&tgc=ff0000&bg=world-overview~37');
     await waitForAppReady(page);
     await page.getByRole('button', {name: 'Navigation'}).click();
     await page.getByRole('menuitem', {name: /Maps$/}).click();
-    await page.getByRole('button', {name: 'Map display settings'}).click();
+    const trigger = page.getByRole('button', {name: 'Map display settings'});
+    await trigger.click();
     const menu = page.getByRole('dialog', {name: 'Map display settings'});
     await expect(menu).toBeInViewport({ratio: 0.99});
+    const toolbar = (await page.locator('main-bar .p-menubar').boundingBox())!;
+    expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    const vertices = menu.getByRole('switch', {name: 'Vertices', exact: true});
+    await vertices.click();
+    await expect(vertices).toBeChecked();
     const selector = menu.getByRole('combobox', {name: 'Background layer'});
     await selector.click();
     await page.getByRole('option', {name: 'OpenStreetMap', exact: true}).click();
@@ -116,6 +163,7 @@ test('the display menu fits a short viewport and keeps its nested settings usabl
     await expect(scale).toBeInViewport({ratio: 1});
     await scale.press('End');
     await expect(scale).toHaveValue('250');
+    await expectMenuPointsAt(trigger, 'left');
 });
 
 test('General Preferences and the display dropdown share one fixed-width scale readout', async ({page}) => {
