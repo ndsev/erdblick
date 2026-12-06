@@ -124,10 +124,10 @@ Use the **Maps & Layers** panel to:
 - copy one view’s visibility and style-option state with **Sync visualization options**
 - toggle tile borders per view
 - configure tile-grid mode, level, colour, and opacity independently from the feature-layer levels
-- control the OSM overlay and its opacity per view
+- choose background imagery, its opacity, and the solid map colour for each view
 - add the right-hand split view for side-by-side comparison
 
-Each view header groups four display buttons. Use **Vertices**, **Digitization direction**, **Background**, and **Tile Grid** to toggle each setting independently. The chevron at the end opens **Map display settings**, where the same switches sit alongside vertex occlusion, background imagery, grid appearance, and map symbol scale.
+Each view header groups four display buttons. Use **Vertices**, **Digitization direction**, **Background**, and **Tile Grid** to toggle each setting independently. The chevron at the end opens **Map display settings**, where **Off**, **XYZ**, and **NDS** select the grid in one row. The background colour sits beside imagery opacity and stays available when imagery is off. Imagery credits appear on the map. **More settings** opens General Preferences.
 
 On desktop, the panel grows to accommodate wider control rows and can also be resized. Its width is capped by the viewport; horizontal scrolling is retained only as the narrow-screen or exceptionally-wide-content fallback.
 
@@ -239,7 +239,7 @@ hint: "Discover app.preferences channels for supported rendering, navigation, in
 Open **Edit -> Preferences** to access the main viewer preferences:
 
 - **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in **Map display settings** edits the same browser preference.
-- **Max Tiles to Load** limits how much data the current view may page in
+- **Max Tiles to Load** under **General** limits how much data the current view may page in
 - **Max Inspections** controls how many locked inspection panels can stay open
 - **Location Matches** controls how many place-name search results the palette requests and displays; the default is 10 and the supported range is 1 to 50. Its input, slider, and Apply control are disabled while location search is off.
 - **Enable location search** under **Inspect & Search** is on by default. Turning it off cancels location-provider queries, hides location entries (including history suggestions), and disables the boundary and match controls while retaining their values.
@@ -249,7 +249,7 @@ Open **Edit -> Preferences** to access the main viewer preferences:
 - **Tile pull compression** toggles compressed tile downloads
 - **WebGL antialiasing** controls multisample rendering when the browser/device supports it
 - **Semantic layer compositing** is a default-on diagnostic switch. Disabling it recreates the renderer without semantic ordering passes and hides semantic decorations, such as cinematic lane markings, and their picking. It is saved locally, not in shared URLs; other rendering effects remain enabled.
-- **Point clouds** under **Rendering** controls downsampling and the maximum points per object. See [Point-cloud presets and preferences](erdblick-stylesystem.md#ndslive-point-clouds) for the count, Apply workflow, and persistence.
+- **Point clouds** under **Rendering** controls downsampling and the maximum points per object. See [Point-cloud presets and preferences](erdblick-stylesystem.md#ndslive-point-clouds) for the per-object limit and how to apply it.
 - **Connection** controls automatic reconnection and its delays; see [Connection Retry](#connection-retry). It does not control datasource startup or tile freshness.
 - **Contact shading** uses final scene depth to darken nearby lower surfaces and can be disabled on slower GPUs
 - **LOD 3 Tile Threshold** controls the default visible-tile-count boundary between stylesheet LOD 2 and LOD 3; styles can override the full LOD ladder
@@ -265,7 +265,7 @@ search behavior, and rendering controls remain easy to scan:
 **Feature zoom clearance** controls the distance left around a feature when zooming to it.
 
 Under **Inspect & Search**, **Drill Pick Radius** widens the pixel area used to
-find nearby pick candidates. Under **Rendering**, **Max Tiles to Load** bounds
+find nearby pick candidates. Under **General**, **Max Tiles to Load** bounds
 the workload when exploring dense maps; it does not change the per-object
 point-cloud sampling quota.
 
@@ -273,8 +273,8 @@ If a GPU material buffer fills up, one **GPU material buffer exhausted** warning
 visible until dismissed; further warnings do not stack while it is open. Its
 **Adjust downsampling to reduce GPU load** link dismisses the warning and opens
 **Preferences → Rendering**. Enable point-cloud downsampling, lower **Maximum points
-per cloud object**, and press **Apply** to reload with fewer points. **Max Tiles to Load**
-can also reduce the total rendering load. The warning does not change settings automatically.
+per cloud object**, then click the checkmark or press Enter to reload with fewer points.
+**Max Tiles to Load** in **General** can also reduce the total rendering load. The warning does not change settings automatically.
 
 ### Connection Retry
 

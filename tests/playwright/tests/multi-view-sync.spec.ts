@@ -35,13 +35,12 @@ test.describe('Multi-view synchronisation', () => {
         await leftSettingsButton.click();
         const leftTileGridPopover = page.getByTestId('map-display-options-0').getByRole('region', {name: 'Tile Grid'});
         await expect(leftTileGridPopover).toBeVisible();
-        const leftTileGridModeXyz = leftTileGridPopover.getByTestId('tile-grid-mode-xyz-0');
-        await leftTileGridModeXyz.click();
-        await expect(leftTileGridModeXyz.locator('input')).toBeChecked();
-        const leftTileGridEnabled = leftTileGridPopover.getByTestId('tile-grid-enabled-0').locator('input');
-        await expect(leftTileGridEnabled).toBeChecked();
-        await leftTileGridEnabled.click();
-        await expect(leftTileGridEnabled).not.toBeChecked();
+        const xyz = leftTileGridPopover.getByRole('button', {name: 'XYZ'});
+        await xyz.click();
+        await expect(xyz).toHaveAttribute('aria-pressed', 'true');
+        const off = leftTileGridPopover.getByRole('button', {name: 'Off'});
+        await off.click();
+        await expect(off).toHaveAttribute('aria-pressed', 'true');
         await page.keyboard.press('Escape');
 
         const rightSettingsButton = rightTab.getByTestId('map-display-options-button-1');
@@ -116,6 +115,15 @@ test.describe('Multi-view synchronisation', () => {
         await leftBackgroundEnabled.click();
         await expect(leftBackgroundEnabled).toBeChecked();
         await expect(leftBackgroundSelect).toContainText('OpenStreetMap');
+        const leftMenu = page.getByTestId('map-display-options-0');
+        const picker = leftMenu.getByLabel('Background color', {exact: true});
+        await picker.click();
+        await leftMenu.locator('.p-colorpicker-color-selector').click({position: {x: 40, y: 45}});
+        await picker.press('Tab');
+        const leftCanvas = page.getByTestId('mapViewContainer-0').locator('canvas').first();
+        await expect(leftCanvas).not.toHaveCSS('background-color', 'rgb(5, 5, 5)');
+        const syncedColor = await leftCanvas.evaluate(el => getComputedStyle(el).backgroundColor);
+        await expect(secondViewCanvas).toHaveCSS('background-color', syncedColor);
         await page.keyboard.press('Escape');
 
         // The synced right view should track the same enabled background state.

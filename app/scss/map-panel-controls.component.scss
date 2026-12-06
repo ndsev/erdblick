@@ -166,6 +166,8 @@
   }
 }
 
+.p-popover.map-display-popover { --p-popover-arrow-offset: 0.4rem; }
+
 .map-display-settings {
   display: grid;
   gap: 0.65rem;
@@ -198,22 +200,18 @@
   padding-bottom: 0.65rem;
   border-bottom: 1px solid var(--p-content-border-color);
 
-  > .map-header-switch-row:first-child label { font-weight: 600; }
+  > .map-header-switch-row:first-child > :is(label, span) { font-weight: 600; }
 }
 
 .map-header-switch-row,
-.tile-grid-mode-row,
 .tile-grid-level-row,
-.tile-grid-appearance-row,
-.background-opacity-row,
-.background-details {
+.map-appearance-row {
   display: flex;
   align-items: center;
   gap: 0.75em;
 }
 
 .map-header-switch-row,
-.tile-grid-mode-row,
 .tile-grid-level-row {
   justify-content: space-between;
 }
@@ -260,66 +258,35 @@
   }
 }
 
-.tile-grid-appearance-row {
-  .tile-grid-color-picker,
-  .tile-grid-color-picker .p-colorpicker,
-  .tile-grid-color-picker .p-colorpicker input,
-  .tile-grid-color-picker .p-colorpicker-preview {
+.map-appearance-row {
+  p-colorpicker, .p-colorpicker-preview {
     flex: 0 0 auto;
     height: 1.5em;
     width: 1.5em;
   }
 
-  .tile-grid-opacity-value {
-    min-width: 2.75rem;
+  .p-colorpicker-preview { border: 1px solid var(--p-form-field-border-color); }
+
+  .opacity-value {
+    width: 2.75rem;
+    font-variant-numeric: tabular-nums;
     font-size: 0.85rem;
     font-weight: 600;
   }
 
-  .tile-grid-opacity-slider {
-    flex: 1 1 auto;
+  p-slider { flex: 1 1 auto; min-width: 0; }
+}
+
+.grid-mode-select {
+  .p-togglebutton {
+    width: 3rem;
     min-width: 0;
+    padding: 0.12rem;
   }
+  .p-togglebutton-content { padding: 0.15rem 0.25rem; }
 }
-
-.tile-grid-radio-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.75em;
-}
-
-.tile-grid-radio-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3em;
-}
-
-.map-display-section {
-  .background-layer-select {
-    width: 100%;
-  }
-
-  .background-opacity-row {
-    align-items: center;
-  }
-
-  .background-opacity-value {
-    min-width: 2.75rem;
-    font-size: 0.85rem;
-    font-weight: 600;
-  }
-
-  .background-opacity-slider {
-    flex: 1 1 auto;
-  }
-
-  .background-details {
-    align-items: flex-start;
-    color: var(--p-surface-500);
-    font-size: 0.8rem;
-    line-height: 1.3;
-  }
-}
+.map-display-section .background-layer-select { width: 100%; }
+.map-display-more { justify-self: start; }
 
 .background-option {
   display: flex;

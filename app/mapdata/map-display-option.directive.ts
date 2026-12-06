@@ -11,5 +11,7 @@ export class MapDisplayOptionDirective {
     readonly icon = input.required<string>();
     readonly enabled = input.required<boolean>();
     readonly enabledChange = output<boolean>();
+    /** A mode selector can replace the binary switch in the settings row. */
+    readonly headerControl = input<TemplateRef<unknown>>();
     readonly details = inject<TemplateRef<unknown>>(TemplateRef);
 }

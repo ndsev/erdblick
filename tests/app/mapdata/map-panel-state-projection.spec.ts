@@ -1,4 +1,5 @@
 import "@angular/compiler";
+import { TestBed } from "@angular/core/testing";
 import { BehaviorSubject } from "rxjs";
 import {
     afterEach,
@@ -67,11 +68,11 @@ function fixture() {
     maps.maps.destroy();
     maps.maps$.next(tree);
     cleanup.push(() => tree.destroy());
-    const panel = new MapPanelComponent(
+    const panel = TestBed.runInInjectionContext(() => new MapPanelComponent(
         maps, views, {} as never, persistence, { registerShortcut: vi.fn() } as never,
         owners.configService, {} as never, owners.searchService, {} as never, {} as never,
         presets, styles, owners.layerState, owners.layout.state, owners.inspectionState, owners.viewSettings
-    );
+    ));
     cleanup.push(() => panel.subscriptions.forEach(subscription => subscription.unsubscribe()));
     const projections: MapTreeViewNode[][][] = [];
     const subscription = panel.mapTreeView$.subscribe(value => projections.push(value.nodesByView));

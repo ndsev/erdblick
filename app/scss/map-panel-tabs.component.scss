@@ -51,18 +51,8 @@
   }
 
   .p-accordionheader {
-    position: relative;
     padding: 0.25em !important;
-
-    // Both views share this edge in the left-docked Maps panel. Anchoring
-    // here keeps either header accessible when the other menu opens upward.
-    .map-display-anchor {
-      position: absolute;
-      inset-block: 0;
-      inset-inline-end: 0;
-      inline-size: 0;
-      pointer-events: none;
-    }
+    column-gap: 0.75rem;
 
     .maps-header {
       display: flex;
@@ -118,7 +108,19 @@
       .material-symbols-outlined { font-size: 1.2em; }
 
       .map-display-chevron {
-        width: 1.1em !important;
+        position: relative;
+        width: 2em !important;
+
+        // Start the panel at this button. When it flips upwards the centre
+        // of the other view's button remains available for switching menus.
+        .map-display-anchor {
+          position: absolute;
+          inset-block: 0;
+          inset-inline-start: calc(50% + 1px);
+          inline-size: 0;
+          pointer-events: none;
+        }
+
         border-start-end-radius: var(--p-button-border-radius);
         border-end-end-radius: var(--p-button-border-radius);
         .pi { font-size: 0.6em; }

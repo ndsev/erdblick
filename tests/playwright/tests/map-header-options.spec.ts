@@ -30,19 +30,42 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await chevron.press('Enter');
     await expect(chevron).toHaveAttribute('aria-expanded', 'true');
     await expect(menu.getByRole('switch', {name: 'Vertices', exact: true})).toBeFocused();
-    for (const {name, enabled} of settings) {
+    const bounds = await chevron.boundingBox();
+    const titleChevron = await header.locator('.p-accordionheader-toggle-icon').boundingBox();
+    expect(bounds!.width).toBeGreaterThanOrEqual(28);
+    expect(titleChevron!.x - bounds!.x - bounds!.width).toBeGreaterThanOrEqual(10);
+    // Prime positions the caret separately from the panel, especially near the viewport edge.
+    const tip = await page.locator('.map-display-popover:not(.p-anchored-overlay-enter-active)').evaluate(panel => {
+        const caret = getComputedStyle(panel, '::before');
+        return panel.getBoundingClientRect().left + parseFloat(caret.left) +
+            parseFloat(caret.marginLeft) + parseFloat(caret.borderLeftWidth);
+    });
+    expect(tip).toBeGreaterThan(bounds!.x);
+    expect(tip).toBeLessThan(bounds!.x + bounds!.width);
+    for (const {name, enabled} of settings.filter(option => option.name !== 'Tile Grid')) {
         const toggle = menu.getByRole('switch', {name, exact: true});
         await expect(toggle).toBeChecked({checked: !enabled});
         await toggle.press('Space');
         await expect(toggle).toBeChecked({checked: enabled});
         await expect(group.getByRole('button', {name, exact: true})).toHaveAttribute('aria-pressed', String(enabled));
     }
+    await expect(menu).not.toContainText('NASA Blue Marble:');
+    await expect(page.getByTestId('map-attribution')).toContainText('NASA Blue Marble:');
     await expect(menu.getByRole('combobox', {name: 'Background layer'})).toContainText('Blue Marble');
     await expect(menu.getByRole('slider', {name: 'Background opacity'})).toHaveAttribute('aria-valuenow', '37');
-    await menu.getByRole('switch', {name: 'Tile Grid'}).press('Escape');
+    const modes = menu.getByRole('group', {name: 'Tile Grid'});
+    await expect(modes.getByRole('button', {name: 'Off'})).toHaveAttribute('aria-pressed', 'true');
+    await modes.getByRole('button', {name: 'XYZ'}).click();
+    await expect(group.getByRole('button', {name: 'Tile Grid'})).toHaveAttribute('aria-pressed', 'true');
+    await modes.getByRole('button', {name: 'XYZ'}).press('Escape');
     await expect(menu).toBeHidden();
     await expect(chevron).toBeFocused();
     await expect(header).toHaveAttribute('aria-expanded', expanded!);
+    const gridButton = group.getByRole('button', {name: 'Tile Grid'});
+    await gridButton.click();
+    await gridButton.click();
+    await chevron.click();
+    await expect(modes.getByRole('button', {name: 'XYZ'})).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('the display menu fits a short viewport and keeps its nested settings usable', async ({page}) => {
@@ -58,8 +81,14 @@ test('the display menu fits a short viewport and keeps its nested settings usabl
     await selector.click();
     await page.getByRole('option', {name: 'OpenStreetMap', exact: true}).click();
     await expect(selector).toContainText('OpenStreetMap');
-    await menu.getByRole('radio', {name: 'XYZ'}).check();
-    await expect(menu.getByRole('radio', {name: 'XYZ'})).toBeChecked();
+    await menu.getByRole('button', {name: 'XYZ'}).click();
+    await expect(menu.getByRole('button', {name: 'XYZ'})).toHaveAttribute('aria-pressed', 'true');
+    const label = menu.getByText('Tile Grid', {exact: true});
+    expect(await label.evaluate(el => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        return text.getClientRects().length;
+    })).toBe(1);
     const colorInput = menu.getByTestId('tile-grid-color-0').locator('input');
     await colorInput.click();
     const palette = menu.locator('.p-colorpicker-color-selector');
@@ -105,20 +134,62 @@ test('General Preferences and the display dropdown share one fixed-width scale r
     await scale.press('End');
     await expect(value).toHaveText('250%');
     expect(await readLayout()).toEqual(atMin);
-    await scale.press('Escape');
-
-    const preferences = await openPreferencesDialog(page);
-    await preferences.getByTestId('preferences-tab-general').click();
+    await menu.getByRole('button', {name: 'More settings'}).click();
+    const preferences = page.getByRole('dialog', {name: 'Preferences', exact: true});
+    await expect(menu).toBeHidden();
+    await expect(preferences.getByTestId('preferences-tab-general')).toHaveAttribute('aria-selected', 'true');
     const preference = preferences.getByRole('slider', {name: 'Map symbol scale (all views)'});
     await expect(preference).toHaveValue('250');
     await preference.press('ArrowLeft');
     await expect(preference).toHaveAttribute('aria-valuetext', '245%');
+    await expect(preferences.getByTestId('max-tiles-to-load')).toBeVisible();
+    await preferences.getByTestId('preferences-tab-rendering').click();
+    await expect(preferences.getByTestId('max-tiles-to-load')).toBeHidden();
     await preferences.getByRole('button', {name: 'Close', exact: true}).click();
     await openLayerDialog(page);
     await chevron.click();
     await expect(scale).toHaveValue('245');
+    await menu.getByRole('button', {name: 'More settings'}).click();
+    await expect(preference).toBeVisible();
     await page.reload();
     await waitForAppReady(page);
     await openPreferencesDialog(page);
     await expect(preference).toHaveValue('245');
+});
+
+test('each map paints its own background color with imagery off and restores it from the link', async ({page}) => {
+    await page.goto('/?v2=1&n=2&vid=0,1&f=0&sync=&bg=~0~123456,~0~654321&tb=0,0&m=0');
+    await waitForAppReady(page);
+    const canvases = [0, 1].map(index => page.getByTestId(`mapViewContainer-${index}`).locator('canvas').first());
+    const colors = [[18, 52, 86], [101, 67, 33]];
+    for (const [index, canvas] of canvases.entries()) {
+        await expect(canvas).toHaveCSS('background-color', `rgb(${colors[index].join(', ')})`);
+        const bounds = (await canvas.boundingBox())!;
+        const pixel = await page.screenshot({clip: {
+            x: Math.floor(bounds.x + bounds.width * 0.6), y: Math.floor(bounds.y + bounds.height * 0.68),
+            width: 1, height: 1
+        }});
+        const painted = await page.evaluate(async png => {
+            const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+            const ctx = document.createElement('canvas').getContext('2d')!;
+            ctx.drawImage(image, 0, 0);
+            image.close();
+            return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
+        }, pixel.toString('base64'));
+        expect(painted).toEqual(colors[index]);
+    }
+    await openLayerDialog(page);
+    await page.getByTestId('map-display-options-button-0').click();
+    const menu = page.getByTestId('map-display-options-0');
+    await expect(menu.getByRole('switch', {name: 'Background', exact: true})).not.toBeChecked();
+    const picker = menu.getByLabel('Background color', {exact: true});
+    await picker.click();
+    await menu.locator('.p-colorpicker-color-selector').click({position: {x: 40, y: 45}});
+    await expect.poll(() => new URL(page.url()).searchParams.get('bg')).toMatch(/^~0~(?!123456)[a-f0-9]{6},~0~654321$/);
+    const color = (await canvases[0].evaluate(canvas => getComputedStyle(canvas).backgroundColor));
+    await expect(canvases[1]).toHaveCSS('background-color', 'rgb(101, 67, 33)');
+    await page.reload();
+    await waitForAppReady(page);
+    await expect(canvases[0]).toHaveCSS('background-color', color);
+    await expect(canvases[1]).toHaveCSS('background-color', 'rgb(101, 67, 33)');
 });

@@ -37,8 +37,8 @@ import {MapDisplayOptionDirective} from "./map-display-option.directive";
                 (click)="menuToggle.emit({event: $event, popover: menu, anchor: menuAnchor})"
                 (keydown.escape)="closeWithEscape($event, menu, chevron)">
             <span class="pi pi-chevron-down" aria-hidden="true"></span>
+            <span #menuAnchor class="map-display-anchor" aria-hidden="true"></span>
         </button>
-        <span #menuAnchor class="map-display-anchor" aria-hidden="true"></span>
         <p-popover #menu styleClass="map-display-popover" ariaLabel="Map display settings"
                    [baseZIndex]="30000" (onHide)="menuHidden.emit(menu)">
             <ng-template #content>
@@ -49,15 +49,24 @@ import {MapDisplayOptionDirective} from "./map-display-option.directive";
                         @let switchId = option.key() + '-enabled-' + viewIndex();
                         <section class="map-display-section" [attr.aria-labelledby]="switchId + '-label'">
                             <div class="map-header-switch-row">
-                                <label [id]="switchId + '-label'" [for]="switchId">{{ option.label() }}</label>
-                                <p-toggleswitch [inputId]="switchId" [attr.data-testid]="switchId"
-                                                [autofocus]="first" [ngModel]="option.enabled()"
-                                                (ngModelChange)="option.enabledChange.emit($event)"/>
+                                @if (option.headerControl(); as control) {
+                                    <span [id]="switchId + '-label'">{{ option.label() }}</span>
+                                    <ng-container [ngTemplateOutlet]="control"/>
+                                } @else {
+                                    <label [id]="switchId + '-label'" [for]="switchId">{{ option.label() }}</label>
+                                    <p-toggleswitch [inputId]="switchId" [attr.data-testid]="switchId"
+                                                    [autofocus]="first" [ngModel]="option.enabled()"
+                                                    (ngModelChange)="option.enabledChange.emit($event)"/>
+                                }
                             </div>
                             <ng-container [ngTemplateOutlet]="option.details"/>
                         </section>
                     }
                     <map-symbol-scale [inputId]="'symbol-scale-' + viewIndex()"/>
+                    <button class="p-button p-button-text map-display-more" type="button"
+                            (click)="menu.hide(); generalPreferencesRequested.emit()">
+                        <span class="pi pi-cog" aria-hidden="true"></span>More settings
+                    </button>
                 </div>
             </ng-template>
         </p-popover>
@@ -66,6 +75,7 @@ import {MapDisplayOptionDirective} from "./map-display-option.directive";
 export class MapDisplayOptionsComponent {
     readonly viewIndex = input.required<number>();
     readonly menuToggle = output<{event: MouseEvent; popover: Popover; anchor: HTMLElement}>();
+    readonly generalPreferencesRequested = output<void>();
     readonly menuHidden = output<Popover>();
     protected readonly options = contentChildren(MapDisplayOptionDirective);
     protected readonly menuId = computed(() => `map-display-options-${this.viewIndex()}`);

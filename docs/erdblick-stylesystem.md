@@ -122,11 +122,11 @@ Picking identifies the containing object, not an individual point.
 
 To reduce rendering load:
 
-1. Open **Edit -> Preferences -> Rendering -> Point clouds**.
-2. Leave **Enable point-cloud downsampling** on and lower **Maximum points per
+1. Open **Preferences → Rendering**.
+2. Leave **Point-cloud downsampling** on and lower **Maximum points per
    cloud object**. The range is 100,000 to 14,000,000; the default is 14,000,000.
    The slider steps by 100,000; the numeric field accepts an exact count.
-3. Press **Apply**. Editing the controls alone does not reload geometry.
+3. Click the checkmark beside the limit or press Enter in the number field. The **Off/On** choice takes effect immediately and preserves the saved limit.
 
 Objects within the count remain complete; larger objects retain evenly spaced
 original points. This is count-based sampling, not a spatial density guarantee.
@@ -138,7 +138,7 @@ A downsampled tile shows a warning without preventing rendering. An unsampled
 replacement clears its current warning; the log keeps previous entries. The
 preferences are browser-local and included in exported state snapshots, not
 shared URLs. The count is not a total memory budget: several smaller objects
-can still exhaust a GPU buffer. Lower **Max Tiles to Load** or hide unused
+can still exhaust a GPU buffer. Lower **Max Tiles to Load** in **General** or hide unused
 layers as well when needed.
 
 For custom styles, see [Point-cloud rules](#point-cloud-rules).
