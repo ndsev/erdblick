@@ -18,7 +18,8 @@ import {
     hasFeatureInspectionValidity,
     isFeatureInspectionSubTarget,
     stripFeatureInspectionTarget,
-    stripFeatureInspectionValidity
+    stripFeatureInspectionValidity,
+    type NamedFeatureReference
 } from "./feature-identity.model";
 import { InspectionPanelModel } from "./inspection.model";
 import { Column, FeatureFilterOptions, InspectionTreeComponent } from "./inspection-tree.component";
@@ -51,6 +52,7 @@ interface InspectionModelData {
     geoJsonPath?: string;
     mapId?: string;
     mapTileKey?: string;
+    featureReference?: NamedFeatureReference;
     incomingLoading?: boolean;
     retryIncoming?: () => void;
     nodeId?: string;
