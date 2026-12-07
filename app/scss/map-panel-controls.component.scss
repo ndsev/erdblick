@@ -308,7 +308,16 @@
   .p-togglebutton-content { padding: 0.15rem 0.25rem; }
 }
 .map-display-section .background-layer-select { width: 100%; }
-.map-display-more { justify-self: start; }
+
+.map-display-settings .map-display-more {
+  justify-self: stretch;
+  min-height: 1.75rem;
+  padding-block: 0.125rem;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  --p-button-text-primary-color: var(--p-primary-active-color);
+  --p-button-text-primary-hover-background: color-mix(in srgb, currentColor 16%, transparent);
+  --p-button-text-primary-active-background: color-mix(in srgb, currentColor 22%, transparent);
+}
 
 .background-option {
   display: flex;
