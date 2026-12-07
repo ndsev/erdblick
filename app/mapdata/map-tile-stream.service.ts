@@ -46,6 +46,7 @@ import {
     type ObjectPartitionId,
     type PartitionId
 } from "./partition.model";
+import { ViewportRequestWindow, type ViewportWindowSnapshot } from "./viewport-request-window.model";
 import { TileExpiryScheduler } from "./tile-expiry-scheduler.util";
 import { MapTileStreamClientInteractive, MapTileStreamClientTiles } from "./map-tile-stream.client";
 import {
@@ -126,6 +127,12 @@ export class MapTileStreamService implements OnDestroy {
     private readonly filterSubscriptionsById =
         new Map<string, FilterSubscriptionRef>();
     private nextFilterSubscriptionId = 0;
+    private generationSerial = 0;
+    private readonly viewportWindow = new ViewportRequestWindow();
+    private admissionRetry?: ReturnType<typeof setTimeout>;
+    private busyAttempts = 0;
+    private partitionLimit = Infinity;
+    private omitOffsets = false;
     private updateTimer: ReturnType<typeof setTimeout> | null = null;
     private acknowledgementTimer: ReturnType<typeof setTimeout> | null = null;
     private acknowledgementPending = false;
@@ -181,11 +188,7 @@ export class MapTileStreamService implements OnDestroy {
     private readonly acknowledgementQuietMs = 100;
     private readonly acknowledgementMaxLatencyMs = 500;
     private lastUpdateAt = 0;
-    private backendRequestProgress: BackendRequestProgress = {
-        done: 0,
-        total: 0,
-        allDone: true
-    };
+
     private viewportLoadStartedAtMs: number | null = null;
     private viewportCompletedAtMs: number | null = null;
     private sourceCatalogReloadPromise: Promise<void> | null = null;
@@ -215,6 +218,7 @@ export class MapTileStreamService implements OnDestroy {
         ));
         this.stateSubscriptions.add(this.mapInfo.dataSourceInfoChanged.subscribe(() => {
             this.ngZone.runOutsideAngular(() => {
+                this.resetViewportWindow();
                 this.tileStream?.resetAfterDataSourceInfoChange();
                 this.scheduleUpdate();
             });
@@ -244,7 +248,9 @@ export class MapTileStreamService implements OnDestroy {
             this.ngZone.runOutsideAngular(() => this.acceptSubset(payload));
         this.tileStream.onFields = () =>
             this.mapInfo.invalidateFieldDictBlobCache();
-        this.tileStream.onStatus = status =>
+        this.tileStream.onRequestContext = context =>
+            this.ngZone.runOutsideAngular(() => this.acknowledgeWindow(context.requestId));
+        this.tileStream.onWindowStatus = status =>
             this.ngZone.runOutsideAngular(() => this.acceptRequestStatus(status));
         this.tileStream.onFilterStatus = status =>
             this.ngZone.runOutsideAngular(() => this.acceptFilterStatus(status));
@@ -264,7 +270,7 @@ export class MapTileStreamService implements OnDestroy {
             this.connectionNotice = undefined;
             this.protocolNotice = undefined;
             // A websocket reconnect creates a blank server-side session, so
-            // resend the authoritative complete pending-work snapshot.
+            // offer current demand from the browser backlog.
             this.scheduleUpdate();
         });
         this.tileStream.onProtocolMismatch = mismatch => {
@@ -272,6 +278,7 @@ export class MapTileStreamService implements OnDestroy {
                 `${mismatch.actual.major}.${mismatch.actual.minor}.${mismatch.actual.patch}`;
             const expected =
                 `${mismatch.expected.major}.${mismatch.expected.minor}.x`;
+            this.resetViewportWindow();
             this.backendProtocolMismatchActive = true;
             ++this.catalogEpoch;
             this.catalogRefreshController?.abort();
@@ -298,6 +305,7 @@ export class MapTileStreamService implements OnDestroy {
             }
         };
         this.tileStream.onClose = event => {
+            this.resetViewportWindow();
             if (this.pageHidden) {
                 return;
             }
@@ -345,11 +353,12 @@ export class MapTileStreamService implements OnDestroy {
         this.catalogRefreshController?.abort();
         this.connectionRetryScheduler.cancelOwner(this.catalogRetryOwner);
         this.clearUpdateTimers();
+        this.resetViewportWindow();
         this.tileStream?.setFrameProcessingPaused(true);
         this.tileStream?.close(1000, "page hidden");
     };
 
-    /** A back/forward-cache restore needs a new session and the complete current pending snapshot. */
+    /** A back/forward-cache restore opens a new session from the current browser backlog. */
     private readonly onPageShow = (): void => {
         this.cancelPageResume();
         if (!this.pageHidden || this.destroyed) {
@@ -394,6 +403,11 @@ export class MapTileStreamService implements OnDestroy {
     /** Sends an action reply on its original live connection without opening another transport. */
     sendActionControl(clientId: string, payload: object): boolean {
         return this.tileStream?.sendActionControl(clientId, payload) ?? false;
+    }
+
+    /** A reused filter ID cannot accept a delayed delivery from its previous owner. */
+    nextFilterGeneration(): number {
+        return ++this.generationSerial;
     }
 
     createFilterSubscription(
@@ -665,7 +679,14 @@ export class MapTileStreamService implements OnDestroy {
         if (!ref.released &&
             this.filterSubscriptionsById.get(ref.filterId) === ref) {
             if (force) {
+                if (ref.pendingPartitionCount) {
+                    this.viewportLoadStartedAtMs = performance.now();
+                    this.viewportCompletedAtMs = null;
+                }
                 this.forceNextUpdate = true;
+                this.scheduleUpdate();
+            } else if (this.viewportWindow.applied && !this.viewportWindow.offered && !this.viewportWindow.hasLiveOverlap()) {
+                // A drained window can refill immediately, even after a burst of fast installs.
                 this.scheduleUpdate();
             } else {
                 this.scheduleAcknowledgementUpdate();
@@ -1306,7 +1327,6 @@ export class MapTileStreamService implements OnDestroy {
     /** Coalesces error/close callbacks for one failed connection attempt. */
     private scheduleConnectionRetry(message: string): void {
         if (this.pageHidden || this.backendProtocolMismatchActive || this.connectionTerminalError) return;
-        this.backendRequestProgress = { done: 0, total: 0, allDone: true };
         this.connectionRetry = recordConnectionFailure(this.connectionRetry, message);
         this.connectionRetry.at = connectionRetryDeadline(this.retryPolicy, this.connectionRetry);
         this.connectionRetryScheduler.schedule(this.connectionRetryOwner, "connection", 0, this.connectionRetry.at);
@@ -1326,7 +1346,7 @@ export class MapTileStreamService implements OnDestroy {
         const activeFilters = [...this.filterSubscriptionsById.values()].some(ref =>
             !ref.released && !ref.suspended && ref.pendingPartitionCount > 0);
         const loading = this.isTileStreamConnected() && !this.connectionRetry &&
-            (this.activeInspectionLoads > 0 || (!this.backendRequestProgress.allDone && activeFilters));
+            (this.activeInspectionLoads > 0 || activeFilters);
         const describe = (retry: ConnectionRetryAttempt, source: string) => {
             const action = !this.retryPolicy.enabled ? "Automatic retry disabled." :
                 retry.at > 0 ? `Retry in ${Math.max(0, Math.ceil((retry.at - Date.now()) / 1000))} s.` : "Retrying.";
@@ -1373,7 +1393,13 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     getBackendRequestProgress(): BackendRequestProgress {
-        return { ...this.backendRequestProgress };
+        let total = 0;
+        let pending = 0;
+        for (const ref of this.filterSubscriptionsById.values()) {
+            total += ref.coveredPartitionCount;
+            pending += ref.pendingPartitionCount;
+        }
+        return {done: total - pending, total, allDone: pending === 0, requestId: this.viewportWindow.applied?.id};
     }
 
     currentViewportRenderSeconds(): number {
@@ -1398,6 +1424,8 @@ export class MapTileStreamService implements OnDestroy {
             updateInProgress: this.updateInProgress,
             transport: this.tileStream?.getDebugState() ?? null,
             backendRequestProgress: this.getBackendRequestProgress(),
+            appliedWindowOutputs: this.viewportWindow.applied?.snapshot.count ?? 0,
+            offeredWindowOutputs: this.viewportWindow.offered?.snapshot.count ?? 0,
             tileExpiry: {
                 scheduledTiles: this.tileExpiryScheduler.size,
                 pendingFilterTiles: [...this.filterSubscriptionsById.values()]
@@ -1488,51 +1516,117 @@ export class MapTileStreamService implements OnDestroy {
             this.updatePending = true;
             return;
         }
-        this.updateInProgress = true;
+        const stream = this.tileStream;
+        if (!stream) return;
+        // A rejection leaves the previous request in force. Wait for the tagged
+        // reply before computing another replacement against that same window.
+        const cancelOffer = this.viewportWindow.canWithdrawOffer();
+        if (this.viewportWindow.offered && !cancelOffer) {
+            this.updatePending = true;
+            return;
+        }
         this.updatePending = false;
+        const withdrawing = cancelOffer || this.admissionRetry !== undefined;
+        if (!cancelOffer && withdrawing && (!this.viewportWindow.applied?.snapshot.count || this.viewportWindow.hasLiveOverlap())) return;
+
+        this.updateInProgress = true;
         const force = this.forceNextUpdate;
         this.forceNextUpdate = false;
         try {
-            const activeRefs = [...this.filterSubscriptionsById.values()]
-                .filter(ref => !ref.released && !ref.suspended);
-            const requests = activeRefs.map(ref => ref.requestJson())
-                // The envelope is a complete replacement. Omitting an empty
-                // subscription both avoids useless startup work and cancels
-                // previously sent coverage when its last tile disappears.
-                .filter(request =>
-                    Array.isArray(request["partitions"]) &&
-                    request["partitions"].length > 0
-                );
-            const updateResult =
-                await this.tileStream?.updateRequest(requests, force);
-            if (updateResult && updateResult !== "failed") {
-                for (const ref of activeRefs) {
-                    if (this.filterSubscriptionsById.get(ref.filterId) === ref) {
-                        ref.notifyRequestSynchronized();
-                    }
+            const refs = [...this.filterSubscriptionsById.values()].filter(ref => !ref.released && !ref.suspended);
+            if (cancelOffer && refs.some(ref => ref.pendingPartitionCount)) this.updatePending = true;
+            const limit = stream.nextWindow;
+            const snapshot = this.viewportWindow.select(refs,
+                withdrawing ? 0 : Math.min(this.partitionLimit, limit.maxPartitions), limit.groupBytes);
+            const offer = {id: limit.id, snapshot};
+            this.viewportWindow.offered = offer;
+            const requests = snapshot.groups.map(group =>
+                group.ref.requestJson([...group.outputs.values()].map(output => output.partition)));
+            let result;
+            try {
+                result = await stream.updateRequest(requests, force, this.omitOffsets);
+            } catch (error) {
+                if (this.viewportWindow.offered !== offer) return;
+                if (error instanceof RangeError) {
+                    this.rejectWindow({type: "mapget.tiles.status", requestId: offer.id, requests: [], allDone: true,
+                        admission: {code: "window_exceeded"}, message: error.message});
+                } else {
+                    this.viewportWindow.offered = undefined;
+                    stream.failInteractiveConnection("Could not send viewport replacement.", error);
                 }
+                return;
             }
-            if (updateResult === "sent") {
-                this.backendRequestProgress = {
-                    done: 0,
-                    total: requests.length,
-                    allDone: requests.length === 0
-                };
-                this.viewportLoadStartedAtMs = performance.now();
-                this.viewportCompletedAtMs = requests.length === 0
-                    ? this.viewportLoadStartedAtMs
-                    : null;
-            }
-            if (updateResult === "failed" && !this.isTileStreamConnected()) {
-                this.scheduleConnectionRetry("Could not connect to the map backend.");
+            // The context, a close, or a protocol rejection can arrive before send resolves.
+            if (this.viewportWindow.offered !== offer) return;
+            if (result === "unchanged") {
+                this.viewportWindow.offered = undefined;
+                if (this.viewportWindow.applied) this.notifySynchronized(snapshot);
+            } else if (result === "failed") {
+                this.viewportWindow.offered = undefined;
+                if (this.isTileStreamConnected()) stream.failInteractiveConnection("Could not send viewport replacement.");
+                else this.scheduleConnectionRetry("Could not connect to the map backend.");
             }
         } finally {
             this.updateInProgress = false;
             this.lastUpdateAt = Date.now();
-            if (this.updatePending) {
+            if (this.updatePending && (!this.viewportWindow.offered || this.viewportWindow.canWithdrawOffer())) {
                 this.scheduleUpdate();
             }
         }
+    }
+
+    private notifySynchronized(snapshot: ViewportWindowSnapshot): void {
+        for (const [ref, revision] of snapshot.owners) {
+            if (this.filterSubscriptionsById.get(ref.filterId) === ref && ref.demandRevision === revision) {
+                ref.notifyRequestSynchronized();
+            }
+        }
+    }
+
+    private acknowledgeWindow(id: number | undefined): void {
+        const accepted = this.viewportWindow.acknowledge(id);
+        if (!accepted) return;
+        if (accepted.snapshot.count) this.busyAttempts = 0;
+        this.notifySynchronized(accepted.snapshot);
+        if (this.updatePending) this.scheduleUpdate();
+    }
+
+    /** Socket-local acknowledgements and retry deadlines expire with their server session. */
+    private resetViewportWindow(): void {
+        this.viewportWindow.reset();
+        clearTimeout(this.admissionRetry);
+        this.admissionRetry = undefined;
+        this.busyAttempts = 0;
+        this.partitionLimit = Infinity;
+        this.omitOffsets = false;
+    }
+
+    /** Retry only the most recent viewport. The payload pull continues during backoff. */
+    private rejectWindow(status: MapTileStreamStatusPayload): void {
+        const rejected = this.viewportWindow.reject(status.requestId);
+        if (!rejected) return;
+        this.forceNextUpdate = true;
+        if (status.admission?.code === "busy") {
+            const backoff = Math.min(5000, 250 * 2 ** Math.min(this.busyAttempts++, 5));
+            const hint = status.admission.retryAfterMs ?? 0;
+            const delay = Math.min(30_000, Math.max(backoff, Number.isFinite(hint) ? hint : 0));
+            clearTimeout(this.admissionRetry);
+            this.admissionRetry = setTimeout(() => {
+                this.admissionRetry = undefined;
+                this.scheduleUpdate();
+            }, delay);
+        } else if (rejected.count > 1) {
+            this.partitionLimit = Math.min(this.partitionLimit, Math.floor(rejected.count / 2));
+            this.omitOffsets = true;
+        } else if (rejected.count && !this.omitOffsets) {
+            this.omitOffsets = true;
+        } else {
+            for (const group of rejected.groups) {
+                this.viewportWindow.noteTerminalRejection(group.ref);
+                group.ref.failPending([...group.outputs.values()], status.message || "The server rejected this partition.");
+            }
+        }
+        if (rejected.count) this.scheduleUpdate();
     }
 
     private acceptSubset(subsetBlob: Uint8Array): void {
@@ -1585,12 +1679,21 @@ export class MapTileStreamService implements OnDestroy {
             return;
         }
 
+        let installing: {partition: PartitionId; token: number} | undefined;
         try {
             const mapId = String(metadata.layer.mapName);
             const layerId = String(metadata.layer.layerName);
             const partition = parsePartition(metadata.layer.partition);
-            if (!subscription.covers(partition)) {
+            if (!subscription.matchesLayer(mapId, layerId) || !subscription.covers(partition)) {
                 return;
+            }
+            const key = partitionKey(partition);
+            const token = subscription.pendingToken(key);
+            if (token === undefined) {
+                if (!subscription.hasInstalled(key)) return;
+            } else {
+                if (!this.viewportWindow.contains(subscription, key, token)) return;
+                installing = {partition, token};
             }
             const scalarFields =
                 metadata.layer.scalarFields &&
@@ -1614,7 +1717,7 @@ export class MapTileStreamService implements OnDestroy {
                 mapId,
                 layerId,
                 partition,
-                partitionKey: partitionKey(partition),
+                partitionKey: key,
                 mapTileKey: coreLib.createMapTileKey(
                     "Features",
                     mapId,
@@ -1664,7 +1767,8 @@ export class MapTileStreamService implements OnDestroy {
             const message =
                 `Failed to install filter '${filterId}' generation ${generation}: ` +
                 (error instanceof Error ? error.message : String(error));
-            subscription.reportError(message);
+            if (installing) subscription.failPending([installing], message);
+            else subscription.reportError(message);
             throw new Error(message, { cause: error });
         }
     }
@@ -1683,37 +1787,38 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     private acceptRequestStatus(status: MapTileStreamStatusPayload): void {
-        if (!status || status.type !== "mapget.tiles.status") {
+        if (this.destroyed || this.pageHidden || !status || status.type !== "mapget.tiles.status") {
             return;
         }
+        const offer = this.viewportWindow.offered;
+        if (status.requestId !== undefined && status.requestId !== offer?.id &&
+            status.requestId !== this.viewportWindow.applied?.id) return;
         this.clearConnectionFailure();
-        const total = status.requests.length || this.backendRequestProgress.total;
-        const done = status.allDone
-            ? total
-            : status.requests.filter(request =>
-                request.status !== MapTileRequestStatus.Open
-            ).length;
-        this.backendRequestProgress = {
-            done,
-            total,
-            allDone: Boolean(status.allDone),
-            requestId: status.requestId
-        };
-        const failures = status.allDone
-            ? status.requests.filter(request =>
-                request.status !== MapTileRequestStatus.Success
-            )
-            : [];
-        if (failures.length) {
-            // Viewport failures can arrive in bulk. Keep them in diagnostics
-            // (which captures console errors), not in one toast per request.
-            console.error(
-                "Filter request failed: " +
-                failures.map(request =>
-                    `${request.mapId}/${request.layerId}: ${request.statusText}`
-                ).join(", ")
-            );
+        if (status.admission || (offer && offer.id === status.requestId && offer.snapshot.count &&
+            status.allDone && !status.requests.length && status.message)) {
+            this.rejectWindow(status);
+            return;
         }
+        this.acknowledgeWindow(status.requestId);
+        const applied = this.viewportWindow.applied;
+        if (!applied || (status.requestId !== undefined && status.requestId !== applied.id)) return;
+        for (const request of status.requests) {
+            if (request.status === MapTileRequestStatus.Open || request.status === MapTileRequestStatus.Success) continue;
+            const group = applied.snapshot.groups[request.index];
+            if (!group || group.ref.generation !== group.generation ||
+                !group.ref.matchesLayer(request.mapId, request.layerId)) continue;
+            // A group-level failure can cover a mixture of queued payloads and genuine failures.
+            // Retain every outstanding output and ask for an individual status next time.
+            if (group.outputs.size > 1) {
+                this.viewportWindow.isolate(group);
+                this.scheduleUpdate();
+            } else {
+                const message = `${request.mapId}/${request.layerId}: ${request.noDataSourceReason || request.statusText}`;
+                group.ref.failPending([...group.outputs.values()], message);
+            }
+        }
+        // Even a successful allDone may precede the HTTP pull. Only installation
+        // (or terminal disposal above) transfers a slot to the next partition.
     }
 
     private async fetchTileAttachment(

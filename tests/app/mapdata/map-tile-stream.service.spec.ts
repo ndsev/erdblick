@@ -197,40 +197,253 @@ describe("MapTileStreamService request failures", () => {
         } finally {fetchSpy.mockRestore(); service.ngOnDestroy();}
     });
 
-    it("logs bulk viewport failures without flooding error toasts", () => {
+    it("ignores terminal statuses from withdrawn windows without flooding error toasts", () => {
         const service = serviceHarness();
         const messages = { showError: vi.fn() };
         const internal = service as any;
         internal.messageService = messages;
-        const log = vi.spyOn(console, "error").mockImplementation(() => { });
+        const ref = service.createFilterSubscription({mapId: "Map", layerId: "Lane", channels: []},
+            {partitions: [tilePartition(1)]}, {onTile: vi.fn()});
         try {
             for (let requestId = 1; requestId <= 30; ++requestId) {
-                const status: MapTileStreamStatusPayload = {
-                    type: "mapget.tiles.status",
-                    requestId,
-                    allDone: true,
-                    requests: [{
-                        index: 0,
-                        mapId: "Map",
-                        layerId: "Lanes",
-                        status: MapTileRequestStatus.Aborted,
-                        statusText: "SmartLayerService: HTTP 429 Too Many Requests"
-                    }]
-                };
-                internal.acceptRequestStatus(status);
+                internal.acceptRequestStatus({type: "mapget.tiles.status", requestId, allDone: true,
+                    requests: [{index: 0, mapId: "Map", layerId: "Lane",
+                        status: MapTileRequestStatus.Aborted, statusText: "Aborted"}]});
             }
-
             expect(messages.showError).not.toHaveBeenCalled();
-            expect(log).toHaveBeenCalledTimes(30);
-            expect(log).toHaveBeenLastCalledWith(
-                "Filter request failed: Map/Lanes: SmartLayerService: HTTP 429 Too Many Requests"
-            );
-            expect(service.getBackendRequestProgress()).toEqual({
-                done: 1, total: 1, allDone: true, requestId: 30
-            });
+            expect(ref.pendingPartitionCount).toBe(1);
+            expect(service.getBackendRequestProgress()).toMatchObject({done: 0, total: 1, allDone: false});
         } finally {
-            log.mockRestore();
+            service.ngOnDestroy();
         }
+    });
+});
+
+/** Drive the real service with independently controlled WebSocket status and HTTP subset delivery. */
+function windowHarness(maxPartitions = 3) {
+    let nextId = 1;
+    let metadata: unknown;
+    const service = serviceHarness({tileLayerParser: {readTileSubsetLayerMetadata: () => metadata}});
+    const scheduled = vi.spyOn(service as any, "scheduleUpdate").mockImplementation(() => {});
+    vi.spyOn(service as any, "scheduleAcknowledgementUpdate").mockImplementation(() => {});
+    type Group = {filterId: string; partitions: ReturnType<typeof tilePartition>[]};
+    const sent: {id: number; groups: Group[]; omitOffsets: boolean}[] = [];
+    const client = {
+        get nextWindow() {return {id: nextId, maxPartitions, groupBytes: 16_384};},
+        updateRequest: async (groups: Group[], _force: boolean, omitOffsets: boolean) => {
+            sent.push({id: nextId++, groups, omitOffsets});
+            return "sent";
+        },
+        setFrameProcessingPaused: vi.fn(), close: vi.fn(), destroy: vi.fn()
+    };
+    (service as any).tileStream = client;
+    const status = (requestId: number, codes: MapTileRequestStatus[], admission?: MapTileStreamStatusPayload["admission"]) =>
+        service["acceptRequestStatus"]({type: "mapget.tiles.status", requestId, allDone: true, admission,
+            requests: codes.map((code, index) => ({index, mapId: "M", layerId: "L", status: code, statusText: MapTileRequestStatus[code]}))});
+    const add = (name: string, ids: number[], onTile = vi.fn(() => ({status: "accepted" as const, valueVersion: 1}))) => {
+        const failed = vi.fn();
+        const ref = service.createFilterSubscription({mapId: "M", layerId: "L", channels: []},
+            {partitions: ids.map(tilePartition)}, {onTile, onPartitionsFailed: failed}, name);
+        return {ref, onTile, failed};
+    };
+    const deliver = (filterId: string, generation: number, id: number, error?: string) => {
+        metadata = {filterId, generation, layer: {mapName: "M", layerName: "L", partition: tilePartition(id), error}};
+        service["acceptSubset"](new Uint8Array([0]));
+    };
+    return {service, scheduled, sent, status, add, deliver, update: () => service["runUpdate"](),
+        ack: (id: number) => service["acknowledgeWindow"](id)};
+}
+
+describe("interactive viewport admission", () => {
+    it("holds the slot through server allDone and advances on an actual installed subset, including an empty one", async () => {
+        const h = windowHarness(2);
+        const a = h.add("roads", [1, 2, 3, 4]);
+        const b = h.add("lanes", [8, 9]);
+        await h.update();
+        expect(h.sent[0].groups.map(g => g.partitions)).toEqual([[tilePartition(1)], [tilePartition(8)]]);
+        h.status(1, [MapTileRequestStatus.Success, MapTileRequestStatus.Success]);
+        expect(h.service.getBackendRequestProgress()).toMatchObject({done: 0, total: 6, allDone: false});
+        h.deliver("roads", a.ref.generation, 3);
+        expect(a.onTile).not.toHaveBeenCalled();
+        h.deliver("roads", a.ref.generation, 1);
+        await h.update();
+        expect(h.sent[1].groups.map(g => g.partitions)).toEqual([[tilePartition(8)], [tilePartition(2)]]);
+        h.deliver("roads", a.ref.generation, 2); // Pull overtakes the request context.
+        h.ack(2);
+        expect(h.service.getBackendRequestProgress()).toMatchObject({done: 2, total: 6, allDone: false});
+        expect(b.onTile).not.toHaveBeenCalled();
+        h.service.ngOnDestroy();
+    });
+
+    it("drains thousands of outputs in bounded windows beside a paused consumer and a small active viewport", async () => {
+        const slow = windowHarness(128);
+        const large = windowHarness(128);
+        const small = windowHarness(128);
+        const ids = Array.from({length: 4096}, (_, i) =>
+            coreLib.getTileIdFromPosition(-179.95 + i * 360 / 4096, 48, 13));
+        const paused = slow.add("slow", ids);
+        const active = large.add("large", ids);
+        const nearby = small.add("small", [7, 8]);
+        try {
+            await Promise.all([slow.update(), large.update(), small.update()]);
+            for (const h of [slow, large, small]) h.status(1, [MapTileRequestStatus.Success]);
+            for (const id of [7, 8]) small.deliver("small", nearby.ref.generation, id);
+            await small.update();
+            expect(small.sent[1].groups).toEqual([]);
+            expect(slow.sent).toHaveLength(1);
+            expect(paused.ref.pendingPartitionCount).toBe(4096);
+            const installed = new Set<number>();
+            let highWater = 0;
+            while (installed.size < ids.length) {
+                const window = large.sent.at(-1)!;
+                const visible = window.groups.flatMap(group => group.partitions);
+                highWater = Math.max(highWater, visible.length);
+                expect(visible.length).toBeGreaterThan(0);
+                expect(visible.length).toBeLessThanOrEqual(128);
+                large.status(window.id, [MapTileRequestStatus.Success]);
+                // Slow, out-of-order downstream drain leaves most of the window in flight.
+                for (const partition of visible.slice(-32).reverse()) {
+                    if (installed.has(partition.id)) throw new Error("Installed output was readmitted");
+                    installed.add(partition.id);
+                    large.deliver("large", active.ref.generation, partition.id);
+                }
+                await large.update();
+            }
+            expect(highWater).toBe(128);
+            expect(large.sent.at(-1)!.groups).toEqual([]);
+            expect(large.service.getBackendRequestProgress()).toMatchObject({done: 4096, total: 4096, allDone: true});
+            expect(slow.sent[0].groups[0].partitions).toHaveLength(128);
+            paused.ref.release();
+            await slow.update();
+            expect(slow.sent[1].groups).toEqual([]);
+        } finally {
+            for (const h of [slow, large, small]) h.service.ngOnDestroy();
+        }
+    });
+
+    it("keeps draining accepted work on busy, coalesces pans, and withdraws obsolete work during backoff", async () => {
+        vi.useFakeTimers();
+        const h = windowHarness(2);
+        try {
+            const a = h.add("roads", [1, 2, 3, 4]);
+            await h.update();
+            h.ack(1);
+            h.deliver("roads", a.ref.generation, 1);
+            await h.update();
+            h.status(2, [], {code: "busy", retryAfterMs: 1200});
+            a.ref.setCoverage({partitions: [2, 8, 9].map(tilePartition)});
+            await h.update();
+            expect(h.sent).toHaveLength(2);
+            h.deliver("roads", a.ref.generation, 3); // Never admitted by mapget.
+            h.deliver("roads", a.ref.generation, 2);
+            expect(a.onTile).toHaveBeenCalledTimes(2);
+            a.ref.setCoverage({partitions: [9, 10, 11].map(tilePartition)});
+            await h.update();
+            expect(h.sent[2].groups).toEqual([]);
+            h.ack(3);
+            await vi.advanceTimersByTimeAsync(1199);
+            await h.update();
+            expect(h.sent).toHaveLength(3);
+            await vi.advanceTimersByTimeAsync(1);
+            await h.update();
+            expect(h.sent[3].groups[0].partitions).toEqual([tilePartition(9), tilePartition(10)]);
+            h.status(2, [], {code: "window_exceeded"});
+            expect(h.service["viewportWindow"].offered?.id).toBe(4);
+        } finally {
+            h.service.ngOnDestroy();
+            vi.useRealTimers();
+        }
+    });
+
+    it("shrinks a rejected offer, disposes indivisible failures once and serves a different ref", async () => {
+        const h = windowHarness(3);
+        const a = h.add("roads", [1, 2, 3]);
+        const b = h.add("lanes", [4]);
+        await h.update();
+        h.status(1, [], {code: "window_exceeded"});
+        await h.update();
+        expect(h.sent[1]).toMatchObject({omitOffsets: true, groups: [{filterId: "roads", partitions: [tilePartition(1)]}]});
+        h.status(2, [], {code: "window_exceeded"});
+        h.status(2, [], {code: "window_exceeded"});
+        expect(a.failed).toHaveBeenCalledExactlyOnceWith([tilePartition(1)], a.ref.generation, expect.any(String));
+        // A second oversized output cannot starve the other subscription.
+        await h.update();
+        expect(h.sent[2].groups[0].filterId).toBe("lanes");
+        expect(b.ref.pendingPartitionCount).toBe(1);
+        h.service.ngOnDestroy();
+    });
+
+    it("preserves successful siblings of a mixed group and disposes only its identified failed output", async () => {
+        const h = windowHarness(3);
+        const a = h.add("roads", [1, 2, 3, 4]);
+        await h.update();
+        h.status(1, [MapTileRequestStatus.Aborted]);
+        expect(a.failed).not.toHaveBeenCalled();
+        await h.update();
+        expect(h.sent[1].groups.map(group => group.partitions)).toEqual([1, 2, 3].map(n => [tilePartition(n)]));
+        h.status(2, [MapTileRequestStatus.Success, MapTileRequestStatus.Aborted, MapTileRequestStatus.Success]);
+        expect(a.failed).toHaveBeenCalledExactlyOnceWith([tilePartition(2)], a.ref.generation, "M/L: Aborted");
+        h.deliver("roads", a.ref.generation, 2);
+        expect(a.onTile).not.toHaveBeenCalled();
+        h.deliver("roads", a.ref.generation, 1);
+        await h.update();
+        expect(h.sent[2].groups.map(group => group.partitions)).toEqual([[tilePartition(3)], [tilePartition(4)]]);
+        h.service.ngOnDestroy();
+    });
+
+    it("withdraws a suspended outstanding offer immediately and ignores its delayed acknowledgement", async () => {
+        const h = windowHarness(2);
+        const a = h.add("roads", [1, 2, 3]);
+        await h.update();
+        a.ref.suspend();
+        await h.update();
+        expect(h.sent[1].groups).toEqual([]);
+        a.ref.resume();
+        h.ack(1);
+        h.deliver("roads", a.ref.generation, 1);
+        expect(a.onTile).not.toHaveBeenCalled();
+        await h.update();
+        expect(h.sent).toHaveLength(2);
+        h.ack(2);
+        await h.update();
+        expect(h.sent[2].groups[0].partitions).toEqual([tilePartition(1), tilePartition(2)]);
+        h.service.ngOnDestroy();
+    });
+
+    it("ignores late responses after release, filter-ID reuse and reconnection", async () => {
+        const h = windowHarness(1);
+        const old = h.add("same", [3]);
+        await h.update();
+        old.ref.release();
+        const current = h.add("same", [3]);
+        expect(current.ref.generation).toBeGreaterThan(old.ref.generation);
+        h.service["resetViewportWindow"]();
+        await h.update();
+        h.ack(1);
+        h.status(1, [MapTileRequestStatus.NoDataSource]);
+        h.deliver("same", old.ref.generation, 3);
+        expect(current.onTile).not.toHaveBeenCalled();
+        expect(current.failed).not.toHaveBeenCalled();
+        h.ack(2);
+        h.deliver("same", current.ref.generation, 3);
+        expect(current.onTile).toHaveBeenCalledOnce();
+        expect(h.service.getBackendRequestProgress()).toMatchObject({done: 1, allDone: true});
+        await h.update();
+        expect(h.sent[2].groups).toEqual([]);
+        h.service.ngOnDestroy();
+    });
+
+    it("records a poisoned install before disconnect so reconnect can admit another output", async () => {
+        const h = windowHarness(1);
+        const a = h.add("roads", [1, 2], vi.fn(() => {throw new Error("broken payload");}));
+        await h.update();
+        h.ack(1);
+        expect(() => h.deliver("roads", a.ref.generation, 1)).toThrow("broken payload");
+        expect(a.failed).toHaveBeenCalledOnce();
+        h.service["resetViewportWindow"]();
+        await h.update();
+        expect(h.sent[1].groups[0].partitions).toEqual([tilePartition(2)]);
+        h.service.ngOnDestroy();
     });
 });
 
@@ -328,7 +541,7 @@ describe("MapTileStreamService page lifecycle", () => {
         await vi.advanceTimersByTimeAsync(100);
 
         expect(service['pageHidden']).toBe(false);
-        expect(client.updateRequest).toHaveBeenCalledExactlyOnceWith([], true);
+        expect(client.updateRequest).toHaveBeenCalledExactlyOnceWith([], true, false);
         expect(client.setFrameProcessingPaused).toHaveBeenLastCalledWith(false);
     });
 
@@ -340,7 +553,7 @@ describe("MapTileStreamService page lifecycle", () => {
 
         window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
         await vi.advanceTimersByTimeAsync(100);
-        expect(client.updateRequest).toHaveBeenCalledExactlyOnceWith([], true);
+        expect(client.updateRequest).toHaveBeenCalledExactlyOnceWith([], true, false);
 
         window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
         await vi.advanceTimersByTimeAsync(100);
@@ -536,60 +749,23 @@ describe("MapTileStreamService TTL expiry scheduling", () => {
         );
     });
 
-    it("passes a forced complete pending snapshot to the transport", async () => {
-        const service = Object.create(
-            MapTileStreamService.prototype
-        ) as MapTileStreamService;
+    it("confirms cleanup only after the backend accepts the replacement", async () => {
+        const service = serviceHarness();
         const internal = service as any;
-        const request = {
-            mapId: "Map",
-            layerId: "Layer",
-            filterId: "first",
-            generation: 1,
-            partitions: [tilePartition(7)]
-        };
-        const firstRef = {
-            filterId: "first",
-            released: false,
-            suspended: false,
-            requestJson: vi.fn(() => request),
-            notifyRequestSynchronized: vi.fn()
-        };
-        const emptyRef = {
-            filterId: "empty",
-            released: false,
-            suspended: false,
-            requestJson: vi.fn(() => ({
-                mapId: "Map",
-                layerId: "Layer",
-                filterId: "empty",
-                generation: 1,
-                partitions: []
-            })),
-            notifyRequestSynchronized: vi.fn()
-        };
-        const updateRequest = vi.fn().mockResolvedValue("sent");
-        internal.tilePipelinePaused$ = new BehaviorSubject(false);
-        internal.updateInProgress = false;
-        internal.updatePending = false;
-        internal.forceNextUpdate = true;
-        internal.filterSubscriptionsById = new Map([
-            [firstRef.filterId, firstRef],
-            [emptyRef.filterId, emptyRef]
-        ]);
-        internal.tileStream = { updateRequest };
-        internal.lastUpdateAt = 0;
-        internal.backendRequestProgress = { done: 0, total: 0, allDone: true };
-        internal.viewportLoadStartedAtMs = null;
-        internal.viewportCompletedAtMs = null;
         internal.scheduleUpdate = vi.fn();
-
+        const synchronized = vi.fn();
+        const callbacks = {onTile: vi.fn(), onRequestSynchronized: synchronized};
+        service.createFilterSubscription({mapId: "Map", layerId: "Layer", channels: []},
+            {partitions: [tilePartition(7)]}, callbacks, "first");
+        service.createFilterSubscription({mapId: "Map", layerId: "Layer", channels: []},
+            {partitions: []}, callbacks, "empty");
+        const send = vi.fn().mockResolvedValue("sent");
+        internal.tileStream = {nextWindow: {id: 1, maxPartitions: 1, groupBytes: 1024}, updateRequest: send};
         await internal.runUpdate();
-
-        expect(updateRequest).toHaveBeenCalledWith([request], true);
-        expect(internal.forceNextUpdate).toBe(false);
-        expect(firstRef.notifyRequestSynchronized).toHaveBeenCalledOnce();
-        expect(emptyRef.notifyRequestSynchronized).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0][0]).toMatchObject([{filterId: "first", partitions: [tilePartition(7)]}]);
+        expect(synchronized).not.toHaveBeenCalled();
+        internal.acknowledgeWindow(1);
+        expect(synchronized).toHaveBeenCalledTimes(2);
     });
 });
 
@@ -744,7 +920,9 @@ describe("failed tile expiry", () => {
         const service = serviceHarness();
         const internal = service as any;
         const updates = vi.fn().mockResolvedValue("sent");
-        internal.tileStream = { updateRequest: updates };
+        let nextId = 1;
+        internal.tileStream = {get nextWindow() {return {id: nextId++, maxPartitions: 128, groupBytes: 4096};},
+            updateRequest: updates};
         const ref = service.createFilterSubscription({ mapId: "Map", layerId: "Layer", channels: [] },
             { partitions: [tilePartition(1), tilePartition(2)] },
             { onTile: () => ({ status: "accepted", valueVersion: 1 }) });
@@ -763,6 +941,7 @@ describe("failed tile expiry", () => {
         ref.setCoverage({ partitions: [tilePartition(1), tilePartition(2), tilePartition(3)] });
         await vi.advanceTimersByTimeAsync(100);
         expect(updates.mock.calls.at(-1)![0][0].partitions).toEqual([{ kind: "tile", id: 3 }]);
+        internal.acknowledgeWindow(1);
         // Turning off connection retries does not disable value freshness.
         internal.stateService.connectionRetryPolicy = { ...DEFAULT_CONNECTION_RETRY_POLICY, enabled: false };
         internal.applyRetryPolicy();

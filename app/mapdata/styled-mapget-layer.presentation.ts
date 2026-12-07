@@ -107,6 +107,12 @@ export class StyledMapgetLayer {
                     this.acceptTile(delivery, remainsPending),
                 onPartitionsPending: (partitions, generation) =>
                     this.markPartitionsPending(partitions, generation),
+                onPartitionsFailed: (partitions, generation, message) => {
+                    for (const partition of partitions) {
+                        this.tileStates.get(partitionKey(partition))?.fail(generation, message, true);
+                    }
+                    this.events.next({type: "error", message});
+                },
                 onStatus: status => this.acceptStatus(status),
                 onError: message => this.acceptError(message),
                 onRequestSynchronized: () => this.disposeRetiredTileStates()
@@ -420,13 +426,13 @@ export class StyledMapgetLayer {
         }
     }
 
-    /** Forward backend completion and convert status errors into tile failures. */
+    /** Publish generation-wide diagnostics. Terminal per-partition status arrives separately. */
     private acceptStatus(status: MapTileStreamFilterStatusPayload): void {
         this.latestStatus = status;
         this.events.next({type: "status", status});
-        if (status.error) {
-            this.acceptError(status.error);
-        }
+        // Filter progress spans replacement windows. Only a tagged group disposition
+        // or an actual subset can mark particular pending tile states as failed.
+        if (status.error) this.events.next({type: "error", message: status.error});
     }
 
     /** Record errors on currently pending outputs while retaining previously installed bytes. */

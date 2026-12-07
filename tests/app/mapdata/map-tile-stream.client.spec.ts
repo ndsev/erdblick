@@ -541,93 +541,50 @@ describe('MapTileStreamClient', () => {
         }
     });
 
-    it('chunks one logical pending snapshot with aligned tile-indexed fields', () => {
+    it('bounds the whole logical replacement before handshake and negotiates smaller limits', async () => {
         const client = new MapTileStreamClient('/interactive');
-        const tileStream = client as any;
+        const send = vi.spyOn(client as any, "sendSerializedRequests").mockImplementation(() => client);
         try {
-            const tileIds = Array.from({length: 250_000}, (_, index) => index + 1);
-            const request = {
-                mapId: "Map",
-                layerId: "Layer",
-                filterId: "large",
-                generation: 1,
-                channels: [{channelId: "all", scope: "feature"}],
-                tileIds,
-                priorityTileIds: tileIds.slice(0, 200),
-                roots: tileIds.slice(0, 200).map(tileId => ({
-                    tileId,
-                    featureId: `root-${tileId}`
-                }))
-            };
-
-            const payloads = tileStream.buildRequestPayloads([request], {}, 17);
-            const decoded = payloads.map((payload: string) => JSON.parse(payload));
-            const pieces = decoded.flatMap((payload: any) => payload.requests);
-
-            expect(payloads.length).toBeGreaterThan(1);
-            expect(payloads.every((payload: string) =>
-                new TextEncoder().encode(payload).byteLength <= 9 * 1024 * 1024
-            )).toBe(true);
-            expect(decoded.map((payload: any) => payload.chunk.index)).toEqual(
-                decoded.map((_: any, index: number) => index)
-            );
-            expect(decoded.at(-1).chunk.isLast).toBe(true);
-            expect(pieces.flatMap((piece: any) => piece.tileIds)).toEqual(tileIds);
-            for (const piece of pieces) {
-                const membership = new Set(piece.tileIds);
-                expect(piece.roots.every((root: any) =>
-                    membership.has(root.tileId)
-                )).toBe(true);
-                expect(piece.priorityTileIds.every((tileId: number) =>
-                    membership.has(tileId)
-                )).toBe(true);
-            }
+            expect(client.nextWindow.maxPartitions).toBe(128);
+            const emptyGroup = {partitions: []};
+            await expect(client.updateRequest([{tileIds: Array(128).fill(1)}, emptyGroup])).rejects.toThrow(/partition window/);
+            expect(send).not.toHaveBeenCalled();
+            client['handleFrame'](jsonFrame(MAP_TILE_STREAM_TYPE_REQUEST_CONTEXT, {
+                type: "mapget.tiles.request-context", requestId: 0, requestWindow: {maxPartitions: 3, maxBytes: 240}
+            }), MAP_TILE_STREAM_TYPE_REQUEST_CONTEXT);
+            await expect(client.updateRequest([{tileIds: [1, 2, 3]}, emptyGroup])).rejects.toThrow(/partition window/);
+            await expect(client.updateRequest([{filterId: "🗺".repeat(26), tileIds: [1, 2, 3]}])).rejects.toThrow(/byte window/);
+            const group = {mapId: "M", partitions: [{kind: "object", id: "18446744073709551615"}]};
+            vi.spyOn(client.parser, "getFieldDictOffsets").mockReturnValue({small: 1, ["長".repeat(100)]: 100});
+            expect(await client.updateRequest([group])).toBe("sent");
+            const payloads = send.mock.calls[0][0] as string[];
+            expect(payloads).toHaveLength(1);
+            expect(new TextEncoder().encode(payloads[0]).length).toBeLessThanOrEqual(240);
+            expect(JSON.parse(payloads[0])).toMatchObject({requests: [group], stringPoolOffsets: {small: 1}});
+            expect(Object.keys(JSON.parse(payloads[0]).stringPoolOffsets)).toEqual(["small"]);
+            await client.updateRequest([]);
+            expect(JSON.parse((send.mock.calls[1][0] as string[])[0])).toEqual({requestId: 2, requests: []});
+            client.close();
+            expect(client.nextWindow.maxPartitions).toBe(128);
         } finally {
             client.destroy();
         }
     });
 
-    it('keeps tagged object partitions aligned while chunking', () => {
+    it('routes tagged admission and still permits an identical rejected offer to be retried', async () => {
         const client = new MapTileStreamClient('/interactive');
-        const tileStream = client as any;
+        vi.spyOn(client as any, "sendSerializedRequests").mockImplementation(() => client);
+        const status = vi.fn();
+        client.onWindowStatus = status;
+        const request = {tileIds: [7]};
         try {
-            const partitions = [
-                {kind: "object", id: "9007199254740993"},
-                {kind: "object", id: "18446744073709551615"},
-                {kind: "tile", id: -1}
-            ];
-            const pieces = tileStream.partitionRequestGroup({
-                mapId: "Map",
-                layerId: "Layer",
-                partitions,
-                priorityPartitions: [...partitions].reverse(),
-                roots: partitions.map(partition => ({
-                    partition,
-                    featureId: `${partition.kind}-${partition.id}`
-                })),
-                featureIds: partitions.map(partition => ({
-                    partition,
-                    ids: [`feature-${partition.id}`]
-                }))
-            }, 2);
-
-            expect(pieces.flatMap((piece: any) => piece.partitions))
-                .toEqual(partitions);
-            for (const piece of pieces) {
-                const membership = new Set(
-                    piece.partitions.map((partition: unknown) =>
-                        JSON.stringify(partition))
-                );
-                for (const field of [
-                    "priorityPartitions",
-                    "roots",
-                    "featureIds"
-                ]) {
-                    expect(piece[field].every((value: any) => membership.has(
-                        JSON.stringify(value.partition ?? value)
-                    ))).toBe(true);
-                }
-            }
+            await client.updateRequest([request]);
+            const id = client.nextWindow.id - 1;
+            const rejection = {type: "mapget.tiles.status", requestId: id, allDone: true, requests: [],
+                admission: {code: "busy", retryAfterMs: 200}};
+            client['handleFrame'](jsonFrame(MAP_TILE_STREAM_TYPE_STATUS, rejection), MAP_TILE_STREAM_TYPE_STATUS);
+            expect(status).toHaveBeenCalledWith(rejection);
+            expect(await client.updateRequest([request])).toBe("sent");
         } finally {
             client.destroy();
         }

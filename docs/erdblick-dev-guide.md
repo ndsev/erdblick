@@ -441,14 +441,16 @@ sequenceDiagram
 
   Controller->>Styled: set ordered coverage/options/roots
   Styled->>Stream: replace filter definition + generation
-  Stream->>WS: current logical request
-  WS->>Mapget: channels, bindings, ordered pending tiles
+  Stream->>WS: replace bounded window of pending outputs
+  WS->>Mapget: channels, bindings, admitted partitions and exact roots
   Mapget-->>WS: request context + status
   Stream->>Pull: long-poll(clientId, maxBytes)
   Mapget-->>Pull: VTLV subset/string-pool frames
   Pull-->>Stream: binary frame batch
   Stream-->>Styled: TileSubsetDelivery
   Styled-->>Controller: tile-ready
+  Styled-->>Stream: subset installed
+  Stream->>WS: retain live overlaps and fill vacant slots
 ```
 
 Processing order follows request tile order; stream arrival order may differ.
@@ -460,6 +462,36 @@ batch. Pausing frame processing therefore applies backpressure to HTTP fetching.
 Closing the connection also releases these batch waits and discards their bytes.
 `/tiles` and `/tiles/next` remain fallback aliases for stale proxy
 deployments; new clients use `/interactive` and `/interactive/payload`.
+
+### Viewport request window
+
+Each filter subscription owns its ordered viewport and its pending outputs in the browser.
+`ViewportRequestWindow` shares one allowance across active subscriptions. On a pan it retains
+overlapping outputs already in flight, removes obsolete ones, then gives each subscription
+one new output per turn. Within a subscription, priority partitions go first. The selected
+group carries the original filter generation, tagged partition IDs, and all exact roots for
+its selected outputs, in their declared order. Object IDs remain decimal strings.
+
+The browser starts with a limit of 128 partition entries and 1 MiB per logical replacement.
+A request context can lower either limit. The calculation includes the UTF-8 envelope, channel
+definitions, roots, priority lists, dictionary offsets, and the identity strings mapget copies
+into output keys. The planner selects entries before serializing request groups. One bounded
+WebSocket message replaces the current window. An empty request array withdraws all work.
+
+There are two distinct acknowledgements. A tagged request context or ordinary status confirms
+which replacement mapget accepted. A successful subset installation releases one pending
+output in the browser. The server can report `allDone` while the corresponding subsets still
+wait in its payload queue. Progress counts the installed and terminally disposed outputs
+against the full active viewport. Search keeps its match count from installed contributions
+and finishes after their result rows have been ingested. A mixed group failure is retried as single-partition groups
+so queued successful siblings can still arrive.
+
+A `busy` rejection leaves the previous window active. Payloads keep draining while one timer
+waits to retry the latest viewport. If all the old work becomes obsolete, an empty replacement
+can withdraw it during the backoff. On `window_exceeded`, the browser reduces the window and
+omits optional offsets. A partition whose own definition or exact roots exceed the allowance
+gets an individual error and other partitions continue. Refreshing its filter or removing
+and re-adding the partition permits a fresh attempt.
 
 ### Document lifecycle
 
@@ -474,8 +506,8 @@ Early `beforeunload` cancellation is necessary because WebKit can reject
 payload fetches before delivering `pagehide`. A next-animation-frame recovery
 resumes streaming if the document renders again; a later `pagehide` cancels that
 recovery or closes a session already reopened. `pageshow` also restores a
-suspended document. Restoration forces the complete current pending snapshot
-into a new session and preserves the user's diagnostic pause and sticky
+suspended document. Restoration opens a new bounded window from current demand
+and preserves the user's diagnostic pause and sticky
 protocol-incompatibility state. Angular service destruction removes the
 listeners and disposes the client.
 
@@ -500,10 +532,9 @@ source-data panel. It uses one timer regardless of active tile count,
 browser task for `A` finite-lifetime retained tiles.
 
 When a subset expires, its immutable bytes remain presentation-eligible while
-the output re-enters pending membership. Erdblick sends the ordinary complete
-pending snapshot; there is no sparse renewal operation or wire delivery
-epoch. Expiry-triggered snapshots may bypass identical-body suppression so an
-already-expired handoff can be reconciled without an omission/re-add phase.
+the output re-enters pending membership and competes for room in the next window.
+An already-expired handoff goes behind fresh work in the same subscription. Expiry
+can force reconciliation even if the bounded request body happens to be identical.
 
 A frontend-only `valueVersion` prevents an old heap token from expiring a
 newer installation. It does not order wire values. Same-generation deliveries
@@ -1398,7 +1429,7 @@ See [Style System](erdblick-stylesystem.md).
   refreshed tiles need not form a transactionally consistent global snapshot.
 - An ambiguous payload fetch, invalid dictionary update, undecodable VTLV message, or failure to install
   a current subset closes the interactive connection. Ordinary reconnect
-  starts a fresh mapget session and resends the complete pending snapshot.
+  starts a fresh mapget session and rebuilds the window from current pending outputs.
 - A VTLV protocol mismatch is terminal for that client rather than retried.
 - Successful negative values with a positive TTL are refreshable; values with
   no positive TTL remain durable for the lifetime of their owner.

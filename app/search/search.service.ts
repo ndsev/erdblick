@@ -1558,16 +1558,18 @@ export class SearchService implements AppActionContributor {
                 continue;
             }
             total += presentation.styledLayer.tileStates.size;
-            completed += [...presentation.styledLayer.tileStates.values()]
-                .filter(state =>
-                    state.status === "ready" && !state.backendPending
-                ).length;
+            for (const state of presentation.styledLayer.tileStates.values()) {
+                if (!state.backendPending) ++completed;
+            }
         }
         session.results.progressTotal = Math.max(1, total);
         session.results.progressDone = total === 0 ? 1 : completed;
         session.results.backendComplete = session.paused || completed >= total;
-        this.updateSearchResultIngressProgress(session);
-        this.updateSessionCompletion(session);
+        if (this.updateSessionCompletion(session)) {
+            session.endTime = Date.now();
+            session.timeElapsed = this.formatTime(session.endTime - session.startTime);
+            this.updateDiagnosticsForCompletedSearch(session);
+        }
         this.progress.next(session);
     }
     /** Clears result ownership without changing the persisted definition or UI surface. */
@@ -2106,7 +2108,7 @@ export class SearchService implements AppActionContributor {
         }
         if (event.type === "error") {
             session.results.errors.add(event.message);
-            this.progress.next(session);
+            this.applySearchCoverageSnapshot(session.id);
             return;
         }
         if (event.type === "tiles-removed") {
@@ -2370,34 +2372,8 @@ export class SearchService implements AppActionContributor {
             matches: SearchResults.nonNegativeNumber(status.entriesEmitted, 0),
             terminal
         });
-        const progressEntries = [...session.results.progressByRequestKey.values()];
-        const total = progressEntries.reduce(
-            (sum, item) => sum + item.tilesQueued,
-            0
-        );
-        const done = progressEntries.reduce(
-            (sum, item) => sum + item.tilesSearched,
-            0
-        );
-        session.results.progressTotal = Math.max(1, total);
-        session.results.progressDone = Math.min(session.results.progressTotal, done);
-        session.results.backendComplete =
-            session.paused ||
-            (progressEntries.length > 0 &&
-                progressEntries.every(item => item.terminal));
-        session.results.totalFeatureCount = progressEntries.reduce(
-            (sum, item) => sum + item.matches,
-            0
-        );
-        this.updateSearchResultIngressProgress(session);
-        const becameComplete = this.updateSessionCompletion(session);
-        if (becameComplete) {
-            session.endTime = Date.now();
-            session.timeElapsed = this.formatTime(
-                session.endTime - session.startTime
-            );
-            this.updateDiagnosticsForCompletedSearch(session);
-        }
+        // A filter generation spans many windows. Keep the latest backend counters
+        // for diagnostics. Installed subsets own the viewport totals and result counts.
         this.progress.next(session);
     }
 
@@ -2538,6 +2514,10 @@ export class SearchService implements AppActionContributor {
             if (presentation.sessionId !== session.id) continue;
             for (const state of presentation.styledLayer.tileStates.values()) {
                 ++total;
+                if (state.outputRejected) {
+                    ++done;
+                    continue;
+                }
                 const contribution = session.results.searchResultTilesBySourceKey.get(presentation.key ? `${presentation.key}\n${state.mapTileKey}` : state.mapTileKey);
                 if (!state.backendPending &&
                     state.deliveredGeneration === presentation.styledLayer.generation &&
