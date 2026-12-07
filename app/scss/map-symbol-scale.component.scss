@@ -14,17 +14,11 @@
   flex: 1 1 12rem;
   max-width: 20rem;
   min-width: 0;
+  min-height: var(--p-slider-handle-height);
 }
 
 output {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   font-size: 0.85rem;
-}
-
-input {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  accent-color: var(--p-primary-color);
 }

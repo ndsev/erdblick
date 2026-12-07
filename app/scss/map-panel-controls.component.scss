@@ -213,6 +213,9 @@
   gap: 0.65rem;
   width: min(18rem, calc(100vw - 3rem));
   padding: 0.25em;
+
+  // The thumb is centred on the track endpoint at minimum and maximum.
+  p-slider { margin-inline: calc(var(--p-slider-handle-width) / 2); }
 }
 
 .map-display-section {

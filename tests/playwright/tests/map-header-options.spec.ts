@@ -162,7 +162,10 @@ test('the display menu fits a short viewport and keeps its nested settings usabl
     await scale.scrollIntoViewIfNeeded();
     await expect(scale).toBeInViewport({ratio: 1});
     await scale.press('End');
-    await expect(scale).toHaveValue('250');
+    await expect(scale).toHaveAttribute('aria-valuenow', '250');
+    const thumb = (await scale.boundingBox())!;
+    const popup = (await menu.boundingBox())!;
+    expect(thumb.x + thumb.width).toBeLessThanOrEqual(popup.x + popup.width);
     await expectMenuPointsAt(trigger, 'left');
 });
 
@@ -178,7 +181,7 @@ test('General Preferences and the display dropdown share one fixed-width scale r
     // Measure CSS layout before the popover's opening transform scales its painted bounds.
     const readLayout = () => menu.locator('map-symbol-scale').evaluate(control => {
         const output = control.querySelector('output')!;
-        const slider = control.querySelector('input')!;
+        const slider = control.querySelector<HTMLElement>('p-slider')!;
         return {
             outputWidth: output.offsetWidth,
             outputRight: output.offsetLeft + output.offsetWidth,
@@ -188,12 +191,19 @@ test('General Preferences and the display dropdown share one fixed-width scale r
             sliderBottom: slider.offsetTop + slider.offsetHeight
         };
     });
+    await menu.getByText('Map symbol scale (all views)', {exact: true}).click();
+    await expect(scale).toBeFocused();
     await scale.press('Home');
     await expect(value).toHaveText('50%');
     const atMin = await readLayout();
     expect(atMin.outputRight).toBeLessThan(atMin.sliderLeft);
     expect(atMin.outputMiddle).toBeGreaterThanOrEqual(atMin.sliderTop);
     expect(atMin.outputMiddle).toBeLessThanOrEqual(atMin.sliderBottom);
+    const track = menu.locator('map-symbol-scale p-slider');
+    const bounds = (await track.boundingBox())!;
+    // Cross the midpoint by one pixel so pointer rounding reaches the 150% step.
+    await track.click({position: {x: bounds.width / 2 + 1, y: bounds.height / 2}});
+    await expect(scale).toHaveAttribute('aria-valuetext', '150%');
     await scale.press('End');
     await expect(value).toHaveText('250%');
     expect(await readLayout()).toEqual(atMin);
@@ -202,7 +212,7 @@ test('General Preferences and the display dropdown share one fixed-width scale r
     await expect(menu).toBeHidden();
     await expect(preferences.getByTestId('preferences-tab-general')).toHaveAttribute('aria-selected', 'true');
     const preference = preferences.getByRole('slider', {name: 'Map symbol scale (all views)'});
-    await expect(preference).toHaveValue('250');
+    await expect(preference).toHaveAttribute('aria-valuenow', '250');
     await preference.press('ArrowLeft');
     await expect(preference).toHaveAttribute('aria-valuetext', '245%');
     await expect(preferences.getByTestId('max-tiles-to-load')).toBeVisible();
@@ -211,13 +221,13 @@ test('General Preferences and the display dropdown share one fixed-width scale r
     await preferences.getByRole('button', {name: 'Close', exact: true}).click();
     await openLayerDialog(page);
     await chevron.click();
-    await expect(scale).toHaveValue('245');
+    await expect(scale).toHaveAttribute('aria-valuenow', '245');
     await menu.getByRole('button', {name: 'More settings'}).click();
     await expect(preference).toBeVisible();
     await page.reload();
     await waitForAppReady(page);
     await openPreferencesDialog(page);
-    await expect(preference).toHaveValue('245');
+    await expect(preference).toHaveAttribute('aria-valuenow', '245');
 });
 
 test('each map paints its own background color with imagery off and restores it from the link', async ({page}) => {
