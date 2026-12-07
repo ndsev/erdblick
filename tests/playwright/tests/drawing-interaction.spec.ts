@@ -1,3 +1,4 @@
+import {startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -32,8 +33,7 @@ async function openScene(page: Page): Promise<void> {
 
 /** Start the same distance preset exposed by the ordinary File menu. */
 async function startDistance(page: Page): Promise<void> {
-    const menu = await openMainMenu(page, 'File');
-    await menu.getByRole('menuitem', {name: /Measure distance$/}).click();
+    await startDrawing(page,true);
     await expect(page.getByTestId('drawing-toolbar')).toBeVisible();
 }
 
@@ -54,7 +54,7 @@ test('hands inspection back on pause and applies tool cursors without the 3D nav
     await openScene(page);
     await page.getByRole('button', {name: '3D', exact: true}).click();
     const menu = await openMainMenu(page, 'File');
-    await menu.getByRole('menuitem', {name: /New coordinates$/}).click();
+    await menu.getByRole('menuitem', {name: /Import GeoJSON \/ coordinates file$/}).click();
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'inspection.txt', mimeType: 'text/plain',
         buffer: Buffer.from('0 0 "Inspection target"\n')});
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');

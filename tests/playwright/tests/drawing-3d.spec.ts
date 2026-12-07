@@ -1,5 +1,6 @@
+import {startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
-import {captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
+import {captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot,  waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'drawing_3d',stateSnapshotOnce:true,actionTimeout:20000});
@@ -14,7 +15,7 @@ async function action(page:Page,name:string,input:Record<string,unknown>={}) {
 }
 async function start(page:Page) {
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Measure distance$/}).click();
+    await startDrawing(page,true);
     await expect(page.getByTestId('drawing-placement')).toContainText('Next height: 0 m');
     const bounds=(await page.locator('canvas').first().boundingBox())!;
     return {x:bounds.x+bounds.width*.25,y:bounds.y+bounds.height*.55};

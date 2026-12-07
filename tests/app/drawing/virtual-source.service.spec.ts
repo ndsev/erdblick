@@ -153,6 +153,92 @@ function documentFixture() {
     return {docs, editors, service, workspace, owners, persistence, maps};
 }
 
+describe('Drawing usability follow-up',()=>{
+    it('does not turn retained placement controls into a cursor tail while editing helpers',async()=>{
+        const f=toolFixture();await f.tools.newDocument();f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
+        const doc=f.docs.activeDocument!,id=(await f.service.rows(doc.mapId,0,1))[0].id;
+        await f.tools.editTarget(doc.mapId,id);
+        const preview=vi.spyOn(f.service,'updatePreview');
+        f.input.move(f.view,[.002,.002]);
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        expect(preview.mock.calls.some(([,text])=>JSON.parse(text).visible)).toBe(false);
+        expect([...f.service.sources.values()].find(source=>source.preview)?.summary.rowCount??0).toBe(0);
+        expect(f.tools.active).toBe(true);expect(f.tools.mode).toBe('select');
+    });
+    it('undoes a finished object to zero controls and redoes it without retaining a deleted selection',async()=>{
+        const f=toolFixture();await f.tools.newDocument();await f.tools.configureMeasurements({enabled:true});
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);f.input.click(f.view,[.001,.001]);await f.tools.pause();
+        const doc=f.docs.activeDocument!,notify=vi.spyOn(f.docs,'notify');
+        for(let count=2;count>=0;--count){
+            await f.docs.history('undo');expect(f.tools.points).toHaveLength(count);expect(f.tools.active).toBe(false);
+            if(count<2)expect(f.docs.selection.size).toBe(0);
+        }
+        for(let count=1;count<=3;++count){await f.docs.history('redo');expect(f.tools.points).toHaveLength(count);}
+        expect((await f.service.rows(doc.mapId,0,10))).toHaveLength(1);
+        expect(notify.mock.calls.some(([,message])=>message.includes('no longer exists'))).toBe(false);
+    });
+    it('saves before starting an independent hidden drawing and retains measurement defaults',async()=>{
+        const f=toolFixture();await f.tools.newDrawing('polyline');
+        await f.tools.configureMeasurements({enabled:true});
+        f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
+        const first=f.docs.activeDocument!,source=first.draft,defaults=structuredClone(f.owners.drawing.measurementPreferences.value);
+        await f.tools.newDocument();const second=f.docs.activeDocument!;
+        expect(second.mapId).not.toBe(first.mapId);expect(first.saved).toBe(true);expect(first.draft).toBe(source);
+        expect(f.editors.hasSession(first.sessionId)).toBe(false);expect(f.editors.hasSession(second.sessionId)).toBe(true);
+        expect(second.implicit).toBe(true);expect(second.saved).toBe(false);expect(f.service.sources.get(second.mapId)!.hidden).toBe(true);
+        expect(f.tools.points).toEqual([]);expect(f.tools.active).toBe(true);expect(f.owners.drawing.measurementPreferences.value).toEqual(defaults);
+        f.input.click(f.view,[2,2]);f.input.click(f.view,[3,3]);await f.tools.pause();
+        expect((await f.service.rows(first.mapId,0,10))).toHaveLength(1);expect((await f.service.rows(second.mapId,0,10))).toHaveLength(1);
+        expect(first.draft).toBe(source);
+    });
+    it.each(['incomplete','storage'])('keeps the active drawing and removes a new candidate after %s blocks switching',async reason=>{
+        const f=toolFixture();await f.tools.newDrawing('polyline');f.input.click(f.view,[0,0]);
+        if(reason==='storage')f.input.click(f.view,[.001,0]);
+        await f.tools.pause();const previous=f.docs.activeDocument!,before=previous.draft;
+        if(reason==='storage')vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new DOMException('Full','QuotaExceededError');});
+        await f.tools.newDocument();
+        expect(f.docs.activeDocument).toBe(previous);expect(f.docs.documents.size).toBe(1);expect(previous.draft).toBe(before);
+        expect(f.tools.points).toHaveLength(reason==='incomplete'?1:2);
+    });
+    it('edits a tray name and measurement visibility independently through shared history',async()=>{
+        const f=toolFixture();const feature={type:'Feature',properties:{description:'Original description'},geometry:{type:'LineString',coordinates:[[0,0],[.01,0]]}};
+        const doc=await f.docs.create('geojson','Imported',JSON.stringify({type:'FeatureCollection',features:[feature,feature]}));
+        const rows=await f.service.rows(doc.mapId,0,2),defaults=structuredClone(f.owners.drawing.measurementPreferences.value);
+        const tray=new DrawingTrayComponent(f.docs,f.tools,{markForCheck:vi.fn(),detectChanges:vi.fn()} as never);disposers.push(()=>tray.ngOnDestroy());
+        const item={key:'row',index:0,mapId:doc.mapId,name:doc.name,row:rows[0]};
+        tray.rename(item);tray.renaming!.value='Renamed';await tray.commitName();
+        expect((await f.service.rows(doc.mapId,0,1))[0].description).toBe('Renamed');
+        expect(JSON.parse(doc.draft).features[0].properties).toMatchObject({name:'Renamed',description:'Original description'});
+        await tray.toggleMeasurements(item);
+        expect((await f.service.rows(doc.mapId,0,2)).map(row=>tray.measurementsShown(row))).toEqual([true,false]);
+        expect(f.owners.drawing.measurementPreferences.value).toEqual(defaults);
+        expect(JSON.parse(doc.draft).features[0].geometry).toEqual({...feature.geometry,coordinates:[[0,0,0],[.01,0,0]]});
+        await f.docs.history('undo');expect(tray.measurementsShown((await f.service.rows(doc.mapId,0,1))[0])).toBe(false);
+        await f.docs.history('undo');expect(JSON.parse(doc.draft).features[0].properties.name).toBeUndefined();
+        await f.docs.history('redo');expect(JSON.parse(doc.draft).features[0].properties.name).toBe('Renamed');
+        tray.rename({...item,row:(await f.service.rows(doc.mapId,0,1))[0]});tray.renaming!.value='Stale name';
+        await f.docs.objectEdit(doc,[{type:'set',id:rows[0].id,path:'/properties/name',value:'Newer name'}]);
+        await tray.commitName();expect(tray.renaming?.value).toBe('Stale name');expect(JSON.parse(doc.draft).features[0].properties.name).toBe('Newer name');
+    });
+    it('routes paused drawing shortcuts and body fallback while respecting editors, menus and other views',async()=>{
+        const f=toolFixture();await f.tools.newDrawing('polyline');f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
+        const shell=new DrawingWorkspaceComponent(f.docs,f.tools,f.owners.viewSettings,{markForCheck:vi.fn()} as never);disposers.push(()=>shell.ngOnDestroy());
+        const history=vi.spyOn(f.docs,'history').mockResolvedValue();
+        const key=(target:HTMLElement,key='z',extra:KeyboardEventInit={})=>{
+            const event=new KeyboardEvent('keydown',{key,ctrlKey:true,cancelable:true,...extra});Object.defineProperty(event,'target',{value:target});shell.key(event);return event;
+        };
+        const canvas=document.createElement('canvas');expect(key(canvas).defaultPrevented).toBe(true);expect(history).toHaveBeenLastCalledWith('undo');
+        const focus=new Event('focusin');Object.defineProperty(focus,'target',{value:canvas});shell.trackHistoryFocus(focus);
+        expect(key(document.body,'y').defaultPrevented).toBe(true);expect(history).toHaveBeenLastCalledWith('redo');
+        expect(key(canvas,'Z',{shiftKey:true}).defaultPrevented).toBe(true);expect(history).toHaveBeenLastCalledWith('redo');
+        for(const target of [document.createElement('input'),Object.assign(document.createElement('div'),{className:'cm-editor'})])expect(key(target).defaultPrevented).toBe(false);
+        const menu=document.createElement('div');menu.setAttribute('role','menu');expect(key(menu).defaultPrevented).toBe(false);
+        expect(key(canvas,'z',{isComposing:true}).defaultPrevented).toBe(false);
+        vi.spyOn(f.owners.viewSettings,'viewIdAt').mockReturnValue('another-view');expect(key(canvas).defaultPrevented).toBe(false);
+        expect(history).toHaveBeenCalledTimes(3);
+    });
+});
+
 /** Real document/geometry owners with a minimal view boundary for input lifetime tests. */
 function toolFixture() {
     const f = documentFixture();

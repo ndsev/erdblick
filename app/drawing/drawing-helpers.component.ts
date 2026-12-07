@@ -3,11 +3,13 @@ import {Subscription} from 'rxjs';
 import {DrawingToolsService} from './drawing-tools.service';
 import {DrawingDocumentsService} from './drawing-documents.service';
 import type {DrawingHelper} from './drawing-helpers.controller';
+import {AppDragController} from '../layout/app-drag.controller';
 
 /** Presentation coordinates are transient; all selected cards remain expanded. */
 interface HelperCard {
     key:string; helper?:DrawingHelper; left:number; top:number; width:number; height:number;
     outside:boolean; leader?:string; offset:number; positioned:boolean;
+    anchor?:[number,number]; manualOffset?:[number,number];
 }
 
 /** Nonmodal map-anchored helpers share one projection frame and explicit focus owner. */
@@ -31,6 +33,9 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     private readonly observed=new Set<HTMLElement>();
     private layoutChanged=true;
     private lastBounds='';
+    private readonly dragController=new AppDragController();
+    private dragging?:{card:HelperCard;offset?:[number,number];left:number;top:number};
+    private viewId='';
 
     /** Observe scalar presentation changes without fetching geometry during map movement. */
     constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef) {
@@ -56,12 +61,14 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
 
     /** Reconcile keyed surfaces, preserving form DOM and stable offsets across live updates. */
     private update():void {
+        if(this.viewId!==this.tools.viewId){this.endDrag(undefined,true);this.cards=[];this.viewId=this.tools.viewId;}
         const previous=new Map(this.cards.map(card=>[card.key,card]));
         this.cards=this.tools.helpers.helpers.map(helper=>{
             const card=previous.get(helper.key)??this.card(helper.key);
             card.helper=helper;return card;
         });
         if(this.tools.annotationPrompt)this.cards.push(previous.get('pending-annotation')??this.card('pending-annotation'));
+        if(this.dragging&&!this.cards.includes(this.dragging.card))this.endDrag();
         if(this.cards.length!==previous.size)this.layoutChanged=true;
         this.cdr.markForCheck();this.schedule();
     }
@@ -119,13 +126,13 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
             if(position&&target&&live&&live.mapId===target.mapId&&live.objectId===target.objectId&&
                 card.helper?.rows[0]?.fields.some(field=>field.path===target.path&&field.altitudePeers?.includes(live.path+'/2')))
                 position=[position[0],position[1],live.position[2]??0];
-            const anchor=position&&this.tools.projectHelper(position);
+            const anchor=position&&this.tools.projectHelper(position);card.anchor=anchor;
             card.width=Math.max(140,Math.min(336,bounds.width-16));card.outside=!anchor;
             const clamp=(left:number,top:number)=>({left:Math.max(bounds.left+8,Math.min(bounds.right-card.width-8,left)),
                 top:Math.max(contentTop,Math.min(bottom-Math.min(this.maxHeight,card.height)-8,top))});
             if(anchor) {
                 const offsets=[[18,18],[-card.width-18,18],[18,-card.height-18],[-card.width-18,-card.height-18]];
-                if(!card.positioned||this.layoutChanged&&!live) {
+                if(!card.manualOffset&&(!card.positioned||this.layoutChanged&&!live)) {
                     let best=Infinity;
                     offsets.forEach(([x,y],index)=>{
                         const p=clamp(anchor[0]+x,anchor[1]+y);
@@ -134,7 +141,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
                         if(score<best){best=score;card.offset=index;}
                     });
                 }
-                const [x,y]=offsets[card.offset],p=clamp(anchor[0]+x,anchor[1]+y);
+                const [x,y]=card.manualOffset??offsets[card.offset],p=clamp(anchor[0]+x,anchor[1]+y);
                 card.left=p.left;card.top=p.top;
                 card.leader=[anchor[0],anchor[1],Math.max(card.left,Math.min(card.left+card.width,anchor[0])),Math.max(card.top,Math.min(card.top+card.height,anchor[1]))].join(' ');
             } else {
@@ -158,6 +165,38 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
         }
     }
 
+    /** Header movement affects only this card's offset, never its geometry or form draft. */
+    beginDrag(event:PointerEvent,card:HelperCard):void {
+        if((event.target as HTMLElement).closest('button,input,textarea')||
+            !this.dragController.begin(event,event.currentTarget as HTMLElement,card))return;
+        this.focusPending='';this.activate(card);
+        this.dragging={card,offset:card.manualOffset,left:card.left,top:card.top};
+        (event.currentTarget as HTMLElement).focus({preventScroll:true});
+    }
+    drag(event:PointerEvent):void {
+        const position=this.dragController.move(event);
+        if(position&&this.dragging)this.place(this.dragging.card,position.left,position.top);
+    }
+    /** Cancellation restores the chosen offset; releasing capture must not recursively cancel it. */
+    endDrag(event?:PointerEvent,cancel=false):void {
+        const drag=this.dragging;
+        if(!this.dragController.finish(event))return;
+        this.dragging=undefined;
+        if(cancel&&drag){drag.card.manualOffset=drag.offset;drag.card.left=drag.left;drag.card.top=drag.top;}
+        this.schedule();
+    }
+    private place(card:HelperCard,left:number,top:number):void {
+        card.manualOffset=card.anchor?[left-card.anchor[0],top-card.anchor[1]]:[left-card.left,top-card.top];
+        card.left=left;card.top=top;this.schedule();
+    }
+    /** Alt+arrows move the focused header without commandeering keys in its controls. */
+    moveWithKeyboard(event:KeyboardEvent,card:HelperCard):void {
+        if(event.target!==event.currentTarget||!event.altKey||!event.key.startsWith('Arrow'))return;
+        event.preventDefault();event.stopPropagation();const step=event.shiftKey?40:10;
+        this.place(card,card.left+(event.key==='ArrowRight'?step:event.key==='ArrowLeft'?-step:0),
+            card.top+(event.key==='ArrowDown'?step:event.key==='ArrowUp'?-step:0));
+    }
+
     /** Raise and focus a chosen helper without collapsing or moving any other surface. */
     activate(card:HelperCard):void {
         this.focused=card.key;
@@ -176,7 +215,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     /** Escape is local to this nonmodal surface and leaves accepted geometry and selection intact. */
     key(event:KeyboardEvent,card:HelperCard):void {
         if(event.defaultPrevented||event.isComposing||event.key!=='Escape')return;
-        event.preventDefault();event.stopPropagation();this.close(card);
+        event.preventDefault();event.stopPropagation();if(this.dragging)this.endDrag(undefined,true);else this.close(card);
     }
 
     /** Pending creation discards its placeholder; existing helpers only discard unapplied fields. */
@@ -200,6 +239,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
 
     /** Frame, observers and subscriptions belong to this UI lifetime, not the document catalog. */
     ngOnDestroy():void {
+        this.endDrag();
         this.subscriptions.unsubscribe();this.observer?.disconnect();this.observed.clear();
         if(this.frame!==undefined)cancelAnimationFrame(this.frame);
     }

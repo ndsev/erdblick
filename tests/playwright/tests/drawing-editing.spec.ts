@@ -1,3 +1,4 @@
+import {startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -28,7 +29,7 @@ async function action(page:Page,name:string,input:Record<string,unknown>={}):Pro
 test('edits curves, saves the existing document and exits editing without a second naming prompt',async({page},testInfo)=>{
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Measure distance$/}).click();
+    await startDrawing(page,true);
     const toolbar=page.getByTestId('drawing-toolbar'),tray=page.getByTestId('drawing-objects-tray');
     const canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.6},b={x:a.x+180,y:a.y},c={x:b.x,y:b.y-160};
@@ -101,7 +102,7 @@ test('edits curves, saves the existing document and exits editing without a seco
 
 test('opens a collapsed tray and scrolls to a picked object beyond the first virtual window',async({page})=>{
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/New GeoJSON$/}).click();
+    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
     const features=Array.from({length:250},(_,i)=>({type:'Feature',properties:{name:`Object ${i}`},geometry:{type:'Point',coordinates:i===249?[0,0]:[120,50]}}));
     await page.getByLabel('Choose drawing file').setInputFiles({name:'Many objects.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify({type:'FeatureCollection',features}))});
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.getByTestId('drawing-save')).toBeVisible();
@@ -124,7 +125,7 @@ test('opens a collapsed tray and scrolls to a picked object beyond the first vir
 
 test('edits a segment diamond while placing and continues the same measured line with its explicit action',async({page},testInfo)=>{
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Measure distance$/}).click();
+    await startDrawing(page,true);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.65},b={x:a.x+180,y:a.y};
     await page.mouse.click(a.x,a.y);await page.mouse.click(b.x,b.y);
@@ -152,7 +153,7 @@ test('edits a segment diamond while placing and continues the same measured line
 
 test('adds or deletes labels from a map-anchored popover with buttons and Enter or Escape',async({page},testInfo)=>{
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const anchor={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.8};
     let count=0;
@@ -183,7 +184,7 @@ test('adds or deletes labels from a map-anchored popover with buttons and Enter 
 
 test('filters a freehand stroke before storing its controls and keeps its endpoints',async({page})=>{
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     const toolbar=page.getByTestId('drawing-toolbar');await toolbar.getByTestId('drawing-tool-pen').click();
     const bounds=(await page.locator('canvas').first().boundingBox())!,x=bounds.x+bounds.width*.15,y=bounds.y+bounds.height*.6;
     await page.mouse.move(x,y);await page.mouse.down();

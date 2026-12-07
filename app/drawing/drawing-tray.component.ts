@@ -5,6 +5,7 @@ import {Subscription} from 'rxjs';
 import {DrawingDocumentsService} from './drawing-documents.service';
 import {DrawingToolsService} from './drawing-tools.service';
 import {DrawingRow} from './drawing.model';
+import {drawingMeasurementFamily,effectiveDrawingMeasurements} from './drawing-measurements.util';
 
 /** One windowed list contains the active document; Quick owns the detailed inspector. */
 @Component({selector:'drawing-tray',standalone:false,template:`
@@ -28,9 +29,16 @@ import {DrawingRow} from './drawing.model';
                             [style.top.px]="item.index * rowHeight" role="row" [attr.aria-rowindex]="item.index + 1" [attr.aria-selected]="selected(item)"
                             (mouseenter)="hover(item)" (mouseleave)="tools.highlight('')">
                             <div role="gridcell" style="display:contents">
-                                <button type="button" class="row-main" (click)="choose(item,$event.shiftKey)" (dblclick)="properties(item)"><i [class]="icon(item.row)" aria-hidden="true"></i><span>{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span></button>
+                                @if (renaming?.key === item.key) {
+                                    <input pInputText class="row-name-input" aria-label="Object name" [value]="renaming!.value" [disabled]="renaming!.busy"
+                                        (input)="renaming!.value=$any($event.target).value" (blur)="commitName()" (keydown)="nameKey($event)"/>
+                                } @else {
+                                    <button type="button" class="row-main" title="Double-click or F2 to rename" (click)="choose(item,$event.shiftKey)" (dblclick)="rename(item)"><i [class]="icon(item.row)" aria-hidden="true"></i><span>{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span></button>
+                                }
                                 <button type="button" aria-label="Center object" title="Center object" (click)="center(item)"><i class="pi pi-map-marker"></i></button>
                                 <button type="button" [disabled]="busy(item.mapId)" [attr.aria-label]="item.row.visible === false ? 'Show object' : 'Hide object'" (click)="visibility(item)"><i [class]="item.row.visible === false ? 'pi pi-eye-slash' : 'pi pi-eye'"></i></button>
+                                <button type="button" [disabled]="busy(item.mapId) || !measurementFamily(item.row)" [attr.aria-pressed]="measurementsShown(item.row)" [class.measurements-on]="measurementsShown(item.row)"
+                                    [attr.aria-label]="measurementsShown(item.row) ? 'Hide object measurements' : 'Show object measurements'" title="Object measurements" (click)="toggleMeasurements(item)"><span class="material-symbols-outlined" aria-hidden="true">straighten</span></button>
                                 <button type="button" [disabled]="busy(item.mapId)" aria-label="Edit object in map" (click)="edit(item)"><i class="pi pi-pencil"></i></button>
                                 <button type="button" aria-label="Object properties" (click)="properties(item)"><i class="pi pi-sliders-h"></i></button>
                                 <button type="button" [disabled]="busy(item.mapId)" aria-label="Delete object" (click)="remove(item)"><i class="pi pi-trash"></i></button>
@@ -50,7 +58,7 @@ import {DrawingRow} from './drawing.model';
         }
     </section>
     <p-popover #sizeOptions appendTo="body" [baseZIndex]="30000"><div (keydown.escape)="$event.stopPropagation();sizeOptions.hide()"><button pButton type="button" [text]="true" (click)="tools.state.traySize.next({width:320,height:260});sizeOptions.hide()">Compact tray</button><button pButton type="button" [text]="true" (click)="tools.state.traySize.next({width:480,height:480});sizeOptions.hide()">Large tray</button></div></p-popover>
-`,styles:[`:host{display:block;max-width:100%}.objects-tray{margin-left:auto}.objects-tray{position:relative;display:flex;flex-direction:column;overflow:hidden;min-width:min(280px,100%);min-height:min(160px,var(--tray-max-height,60vh));max-width:100%;max-height:var(--tray-max-height,60vh);border:1px solid var(--p-content-border-color);border-radius:6px;background:var(--p-content-background);box-shadow:0 2px 10px #0003}.objects-tray.collapsed{min-height:0}.tray-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto}.objects-tray>header,.objects-tray>footer,.tray-add{flex-shrink:0}header{display:flex;align-items:center;gap:.25rem;padding:.2rem}header strong{flex:1}header .save-options{width:24px}small{color:var(--p-text-muted-color);font-weight:400}header button{width:32px;height:32px;padding:.2rem}.tray-add{padding:.3rem}.tray-add p-select{width:100%;font-size:.8rem}.tray-viewport{flex:1;min-height:36px;overflow:auto;position:relative}.tray-spacer{position:relative}.tray-row{display:flex;align-items:center;position:absolute;height:36px;left:0;right:0;padding:0 .25rem;gap:.1rem;border-bottom:1px solid var(--p-content-border-color)}.tray-row button{background:transparent;color:inherit;border:0;border-radius:4px;min-width:30px;min-height:30px;padding:.3rem;cursor:pointer}.tray-row button:hover{background:var(--p-content-hover-background)}.tray-row .row-main{flex:1;display:flex;align-items:center;gap:.4rem;min-width:0;text-align:left}.row-main span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.selected{background:var(--p-highlight-background);color:var(--p-highlight-color)}.focused{outline:2px solid var(--p-primary-color);outline-offset:-2px}footer{display:flex;justify-content:space-between;font-size:.75rem;color:var(--p-text-muted-color);padding:.25rem .5rem}footer button{background:transparent;border:0;color:inherit;min-width:32px;min-height:24px;cursor:nwse-resize}`]})
+`,styles:[`:host{display:block;max-width:100%}.objects-tray{margin-left:auto}.objects-tray{position:relative;display:flex;flex-direction:column;overflow:hidden;min-width:min(280px,100%);min-height:min(160px,var(--tray-max-height,60vh));max-width:100%;max-height:var(--tray-max-height,60vh);border:1px solid var(--p-content-border-color);border-radius:6px;background:var(--p-content-background);box-shadow:0 2px 10px #0003}.objects-tray.collapsed{min-height:0}.tray-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:auto}.objects-tray>header,.objects-tray>footer,.tray-add{flex-shrink:0}header{display:flex;align-items:center;gap:.25rem;padding:.2rem}header strong{flex:1}header .save-options{width:24px}small{color:var(--p-text-muted-color);font-weight:400}header button{width:32px;height:32px;padding:.2rem}.tray-add{padding:.3rem}.tray-add p-select{width:100%;font-size:.8rem}.tray-viewport{flex:1;min-height:36px;overflow:auto;position:relative}.tray-spacer{position:relative}.tray-row{display:flex;align-items:center;position:absolute;height:36px;left:0;right:0;padding:0 .25rem;gap:.1rem;border-bottom:1px solid var(--p-content-border-color)}.tray-row button{background:transparent;color:inherit;border:0;border-radius:4px;min-width:30px;min-height:30px;padding:.3rem;cursor:pointer}.tray-row button:hover{background:var(--p-content-hover-background)}.tray-row .row-main{flex:1;display:flex;align-items:center;gap:.4rem;min-width:0;text-align:left}.row-name-input{flex:1;min-width:0;width:0;height:30px;font-size:inherit}.tray-row .measurements-on{color:var(--p-primary-color)}.tray-row .material-symbols-outlined{font-size:20px;vertical-align:middle}.row-main span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.selected{background:var(--p-highlight-background);color:var(--p-highlight-color)}.focused{outline:2px solid var(--p-primary-color);outline-offset:-2px}footer{display:flex;justify-content:space-between;font-size:.75rem;color:var(--p-text-muted-color);padding:.25rem .5rem}footer button{background:transparent;border:0;color:inherit;min-width:32px;min-height:24px;cursor:nwse-resize}`]})
 export class DrawingTrayComponent implements OnDestroy {
     @Input() collapsed=false;
     @Input() minimumWidth=0;
@@ -65,6 +73,7 @@ export class DrawingTrayComponent implements OnDestroy {
     readonly rowHeight=36;
     visible:TrayRow[]=[];
     focusedKey='';
+    renaming?:{key:string;mapId:string;id:string;revision:number;value:string;initial:string;busy:boolean};
     filterVisible=false;
     query='';
     searchStatus='';
@@ -79,7 +88,7 @@ export class DrawingTrayComponent implements OnDestroy {
     private readonly subscription:Subscription;
     /** Document changes invalidate only the visible window, not a full 100,000-object model. */
     constructor(public readonly documents:DrawingDocumentsService,public readonly tools:DrawingToolsService,private readonly cdr:ChangeDetectorRef){
-        this.subscription=documents.changed.subscribe(()=>{const key=documents.activeId+':'+documents.sources.sources.get(documents.activeId)?.summary.revision;if(key!==this.signature){this.signature=key;void this.windowRows();}void this.revealSelection();this.cdr.markForCheck();});
+        this.subscription=documents.changed.subscribe(()=>{if(this.renaming&&this.renaming.mapId!==documents.activeId)this.renaming=undefined;const key=documents.activeId+':'+documents.sources.sources.get(documents.activeId)?.summary.revision;if(key!==this.signature){this.signature=key;void this.windowRows();}void this.revealSelection();this.cdr.markForCheck();});
         queueMicrotask(()=>void this.windowRows());
     }
     /** Locate a picked object through its native ordinal, then load only its visible window. */
@@ -170,6 +179,44 @@ export class DrawingTrayComponent implements OnDestroy {
     }
     /** Visibility belongs to the source object and participates in history. */
     async visibility(item:TrayRow):Promise<void>{if(!item.row)return;try{await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'visibility',id:item.row.id,visible:item.row.visible===false}]);}catch(error){this.documents.notify('tray',String(error));}}
+    /** Row metadata supplies toggle state without loading every object's geometry or changing defaults. */
+    measurementFamily(row:DrawingRow){return drawingMeasurementFamily(row.kind,row.geometryType);}
+    measurementsShown(row:DrawingRow):boolean{return !!effectiveDrawingMeasurements(row.measurements??{},this.measurementFamily(row)).enabled;}
+    async toggleMeasurements(item:TrayRow):Promise<void>{
+        const family=this.measurementFamily(item.row);if(!family)return;
+        const revision=this.documents.sources.sources.get(item.mapId)?.summary.revision;
+        if(revision===undefined)return;
+        try{await this.documents.measurementEdit(item.mapId,item.row.id,{enabled:!this.measurementsShown(item.row)},revision,undefined,false,this.tools.state.measurementPreferences.value[family]);}
+        catch(error){this.documents.notify('measurements',String(error));}
+    }
+    /** Inline naming uses the same property as Quick and keeps descriptions/annotation text intact. */
+    rename(item:TrayRow):void {
+        if(this.busy(item.mapId)||this.renaming?.busy)return;
+        this.renaming={key:item.key,mapId:item.mapId,id:item.row.id,revision:this.documents.sources.sources.get(item.mapId)!.summary.revision,value:item.row.description,initial:item.row.description,busy:false};
+        this.cdr.detectChanges();
+        const field=this.viewport?.nativeElement.querySelector<HTMLInputElement>('.row-name-input');field?.focus();field?.select();
+    }
+    nameKey(event:KeyboardEvent):void {
+        if(event.isComposing)return;
+        if(event.key==='Enter'){event.preventDefault();event.stopPropagation();(event.target as HTMLInputElement).blur();}
+        if(event.key==='Escape'){event.preventDefault();event.stopPropagation();const key=this.renaming?.key;this.renaming=undefined;this.focusRow(key);}
+    }
+    async commitName():Promise<void>{
+        const draft=this.renaming;if(!draft||draft.busy)return;
+        if(draft.value===draft.initial){this.renaming=undefined;this.focusRow(draft.key);return;}
+        draft.busy=true;
+        try {
+            const doc=this.documents.documents.get(draft.mapId);if(!doc)throw new Error('Drawing no longer exists.');
+            await this.documents.objectEdit(doc,[{type:'set',id:draft.id,path:'/properties/name',value:draft.value.trim()}],draft.revision);
+            if(this.renaming===draft){this.renaming=undefined;this.focusRow(draft.key);}
+        } catch(error){this.documents.notify('rename-object',String(error));}
+        finally{draft.busy=false;this.cdr.markForCheck();}
+    }
+    private focusRow(key?:string):void {
+        this.cdr.detectChanges();
+        if(key&&(document.activeElement?.closest('.drawing-dock')||document.activeElement===document.body))
+            this.viewport?.nativeElement.querySelector<HTMLButtonElement>(`[id="${key}"] .row-main`)?.focus();
+    }
     /** Reuse the Quick/MCP fit action; centering does not change object selection. */
     async center(item:TrayRow):Promise<void>{try{await this.tools.fitObject(item.mapId,item.row.id,this.tools.compatibleView ? this.tools.viewId || undefined : undefined);}catch(error){this.documents.notify('center',String(error));}}
     /** Keep keyboard focus on a surviving row without stealing focus from a subsequent user action. */
@@ -210,6 +257,11 @@ export class DrawingTrayComponent implements OnDestroy {
     resize(event:KeyboardEvent):void{if(!event.key.startsWith('Arrow'))return;event.preventDefault();event.stopPropagation();const size=this.tools.state.traySize.value;this.tools.state.traySize.next({width:Math.max(this.minimumWidth,Math.min(this.availableWidth,size.width+(event.key==='ArrowRight'?20:event.key==='ArrowLeft'?-20:0))),height:Math.max(160,Math.min(1200,size.height+(event.key==='ArrowDown'?20:event.key==='ArrowUp'?-20:0)))});void this.windowRows();}
     /** Arrow navigation moves focus; Enter deliberately changes the selection. */
     async navigate(event:KeyboardEvent):Promise<void>{
+        if(event.isComposing||(event.target as HTMLElement).closest('input,textarea'))return;
+        if(event.key==='F2'){
+            const key=(event.target as HTMLElement).closest('.tray-row')?.id??this.focusedKey,item=this.visible.find(row=>row.key===key);
+            if(item){event.preventDefault();event.stopPropagation();this.rename(item);}return;
+        }
         if(event.target!==this.viewport?.nativeElement)return;
         const current=this.visible.find(row=>row.key===this.focusedKey)??this.visible[0];if(!current)return;
         if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(!this.selected(current))await this.choose(current);await this.tools.openSelectedHelpers();return;}

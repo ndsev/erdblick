@@ -1,4 +1,4 @@
-import {drawingLabelCount,currentDrawingMetrics} from '../utils/drawing-helpers';
+import {drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -90,7 +90,7 @@ test('imports coordinates, renders native subsets, edits and restores source wit
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     const requests = await localOnly(page);
-    await fileMenu(page, 'New coordinates');
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'route.txt', mimeType: 'text/plain',
         buffer: Buffer.from('0 0 0 "Start café"\n0.1 0 0 "East"\n0.1 0.1 "North"\n')});
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
@@ -124,21 +124,21 @@ test('imports coordinates, renders native subsets, edits and restores source wit
 
 test('imports GeoJSON with inert foreign members and keeps only the active drawing editor', async ({page}) => {
     const requests = await localOnly(page);
-    await fileMenu(page, 'New GeoJSON');
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'local.geojson', mimeType: 'application/geo+json',
         buffer: Buffer.from('{"type":"FeatureCollection","features":[{"type":"Feature","id":9007199254740993,"geometry":{"type":"Point","coordinates":[0,0]},"properties":{"description":"GeoJSON point","layer":"Other","nested":{"$mapgetRelation":{"mapId":"server"}}}}]}')});
     const first = page.locator('editor-surface[data-editor-kind="drawing"]').first();
     await expect(first.locator('.cm-content')).toContainText('9007199254740993');
     await expect(first.getByRole('table')).toHaveCount(0);
-    await fileMenu(page, 'New coordinates');
-    await page.getByRole('button', {name: 'Create empty', exact: true}).click();
+    await startDrawing(page);
+    await page.getByTestId('drawing-status-document').click();
     await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(1);
     expect(requests).toEqual([]);
 });
 
 test('measures a live tail, undoes to empty, and finishes without committing the cursor', async ({page}) => {
     const requests = await localOnly(page);
-    await fileMenu(page, 'Measure distance');
+    await startDrawing(page,true);
     const widget = page.getByTestId('drawing-toolbar');
     await expect(widget).toBeVisible();
     const canvas = page.locator('canvas').first();
@@ -173,7 +173,7 @@ test('selects local coordinates without inspection while ordinary hover labels a
     await preferences.getByRole('tab', {name: 'Hover Labels', exact: true}).click();
     await preferences.getByLabel('Show hover labels', {exact: true}).uncheck();
     await preferences.getByRole('button', {name: /Close$/}).last().click();
-    await fileMenu(page, 'New coordinates');
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'hover.txt', mimeType: 'text/plain',
         buffer: Buffer.from('0 0 "Local hover café"\n')});
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
@@ -227,7 +227,7 @@ test('saves converted GeoJSON locally and downloads only through Export', async 
 test('restores GeoJSON and invalid drafts after reload, then persistently removes a local map', async ({page}) => {
     const requests = await localOnly(page);
     const original = '\ufeff0\t0\t25\t"Persistent café"\r\n';
-    await fileMenu(page, 'New coordinates');
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'persistent.txt', mimeType: 'text/plain', buffer: Buffer.from(original)});
     let editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await editor.getByRole('tab', {name: 'Advanced', exact: true}).click();
@@ -259,7 +259,7 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     expect(coordinates.features[0].properties.description).toBe('Persistent café');
     if (await editor.getByTestId('drawing-save').getByRole('button').isEnabled()) await saveEditor(page, editor, 'persistent.geojson');
     await editor.getByTestId('surface-close-button').click();
-    await fileMenu(page, 'New GeoJSON');
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
     const geojson = '{"type":"Feature","id":9007199254740993,"geometry":{"type":"Point","coordinates":[0.1,0,0]},"properties":{"name":"Persistent GeoJSON"}}\r\n';
     await page.getByLabel('Choose drawing file').setInputFiles({name:'feature.geojson',mimeType:'application/geo+json',buffer:Buffer.from(geojson)});
     await expect(editor).toHaveCount(1);
@@ -288,7 +288,7 @@ test('reports unavailable browser storage and restores a drawing after a success
         };
         return () => { Storage.prototype.setItem = original; };
     });
-    await fileMenu(page, 'New coordinates');
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'retry.txt', mimeType: 'text/plain', buffer: Buffer.from('0 0 "Recoverable"\n')});
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.locator('.cm-content')).toContainText('FeatureCollection');
@@ -308,7 +308,7 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     test.skip(browserName !== 'chromium', 'Capacity qualification uses the Chromium software-rendering project.');
     test.setTimeout(180000);
     const requests = await localOnly(page);
-    await fileMenu(page, 'Measure distance');
+    await startDrawing(page,true);
     const widget = page.getByTestId('drawing-toolbar');
     const box = (await page.locator('canvas').first().boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.7);
@@ -351,7 +351,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
         stringPoolId: 'remote-fixture', layers: {}, maxParallelJobs: 0, addOn: false, extraJsonAttachment: {},
         protocolVersion: {major: 1, minor: 0, patch: 0}}]}));
     await page.reload(); await waitForAppReady(page);
-    await fileMenu(page, 'Measure distance');
+    await startDrawing(page,true);
     const widget = page.getByTestId('drawing-toolbar'), canvas = page.locator('canvas').first();
     const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.35);
@@ -413,7 +413,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     page.on('console', message => { if (message.type() === 'error') renderErrors.push(message.text()); });
     page.on('pageerror', error => renderErrors.push(error.message));
     const requests = await localOnly(page);
-    await fileMenu(page, 'Measure distance');
+    await startDrawing(page,true);
     const toolbar = page.getByTestId('drawing-toolbar');
     await expect(toolbar).toBeVisible();
     await expect(page.getByRole('dialog').filter({has: toolbar})).toHaveCount(0);
@@ -517,7 +517,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
 
 test('keeps the compact toolbar reachable after dragging, reload and a narrow viewport', async ({page}, testInfo) => {
     await localOnly(page);
-    await fileMenu(page, 'Measure distance');
+    await startDrawing(page,true);
     const toolbar = page.getByTestId('drawing-toolbar'), grip = toolbar.getByTestId('drawing-toolbar-grip');
     await page.getByRole('button',{name:'Toggle Objects tray',exact:true}).click();
     const before = (await toolbar.boundingBox())!;

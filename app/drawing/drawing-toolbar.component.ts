@@ -8,6 +8,7 @@ import {DrawingMeasurements,DrawingPlacement} from './drawing.model';
 import {drawingMeasurementOptions} from './drawing-measurements.util';
 import {DrawingToolsService} from './drawing-tools.service';
 import type {DrawingTool} from './drawing.model';
+import {AppDragController} from '../layout/app-drag.controller';
 
 /** Compact nonmodal map tools; contextual settings and the independent tray share one dock anchor. */
 @Component({selector:'drawing-toolbar',standalone:false,changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./drawing-toolbar.component.html',styleUrls:['../scss/drawing-toolbar.component.scss']})
@@ -28,7 +29,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     private observer?:ResizeObserver;
     private observedOptions?:HTMLElement;
     private frame?:number;
-    private session?:{pointerId:number;x:number;y:number;left:number;top:number;handle:HTMLElement};
+    private readonly dragController=new AppDragController();
     private readonly subscription:Subscription;
     @ViewChild('options') options?:Popover;
     /** Observe the toolbar size, including wrapping and browser zoom. */
@@ -59,6 +60,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     openPanel(panel:DrawingToolbarComponent['panel'],event:Event):void {
         const same=this.panel===panel;this.panel=panel;this.popupTrigger=event.currentTarget as HTMLElement;
         if(panel==='menu')this.menuItems=[
+            {label:'New drawing / measurement',disabled:this.busy,command:()=>{this.options?.hide();void this.tools.newDocument();}},
             {label:'Open in Editor',disabled:!this.documents.activeId,command:()=>{this.options?.hide();void this.openEditor();}},
             {label:'Snapping settings…',command:()=>{this.nextPanel='snap';this.options?.hide();}},
             {label:(this.documents.trayVisible?'Hide':'Show')+' Objects tray',command:()=>{this.toggleTray();this.options?.hide();}},
@@ -142,11 +144,11 @@ export class DrawingToolbarComponent implements OnDestroy {
     /** Reset the persistent dock preference. */
     snapTopRight():void{this.tools.state.toolbarPosition.next(null);this.keepInViewport();}
     /** Capture the grip so moving the toolbar cannot draw or pan. */
-    beginDrag(event:PointerEvent):void{if(event.button!==0||this.session||!this.element)return;event.preventDefault();event.stopPropagation();this.options?.hide();const bounds=this.element.getBoundingClientRect(),handle=event.currentTarget as HTMLElement;this.session={pointerId:event.pointerId,x:event.clientX,y:event.clientY,left:bounds.left,top:bounds.top,handle};handle.setPointerCapture(event.pointerId);}
+    beginDrag(event:PointerEvent):void{if(this.element&&this.dragController.begin(event,event.currentTarget as HTMLElement,this.element.getBoundingClientRect()))this.options?.hide();}
     /** Apply deltas to the captured starting bounds. */
-    drag(event:PointerEvent):void{const session=this.session;if(!session||session.pointerId!==event.pointerId)return;this.place(session.left+event.clientX-session.x,session.top+event.clientY-session.y);const bounds=this.bounds();this.docking=!!this.position&&!!this.element&&Math.abs(this.position.left+this.dockWidth-bounds.right+8)<28&&Math.abs(this.position.top-bounds.top-8)<28;}
+    drag(event:PointerEvent):void{const position=this.dragController.move(event);if(!position)return;this.place(position.left,position.top);const bounds=this.bounds();this.docking=!!this.position&&!!this.element&&Math.abs(this.position.left+this.dockWidth-bounds.right+8)<28&&Math.abs(this.position.top-bounds.top-8)<28;}
     /** Releasing near the owning view's corner activates the top-right dock. */
-    endDrag(event?:PointerEvent):void{const session=this.session;if(!session||(event&&session.pointerId!==event.pointerId))return;this.session=undefined;if(session.handle.hasPointerCapture(session.pointerId))session.handle.releasePointerCapture(session.pointerId);const bounds=this.bounds();const docked=this.position&&this.element&&Math.abs(this.position.left+this.dockWidth-bounds.right+8)<28&&Math.abs(this.position.top-bounds.top-8)<28;this.docking=false;this.tools.state.toolbarPosition.next(docked?null:this.position);this.keepInViewport();}
+    endDrag(event?:PointerEvent):void{if(!this.dragController.finish(event))return;const bounds=this.bounds();const docked=this.position&&this.element&&Math.abs(this.position.left+this.dockWidth-bounds.right+8)<28&&Math.abs(this.position.top-bounds.top-8)<28;this.docking=false;this.tools.state.toolbarPosition.next(docked?null:this.position);this.keepInViewport();}
     /** Moving the grip is available to keyboard users too. */
     moveWithKeyboard(event:KeyboardEvent):void{if(!this.element||!event.altKey||!event.key.startsWith('Arrow'))return;event.preventDefault();event.stopPropagation();const bounds=this.element.getBoundingClientRect(),step=event.shiftKey?40:10;this.place(bounds.left+(event.key==='ArrowRight'?step:event.key==='ArrowLeft'?-step:0),bounds.top+(event.key==='ArrowDown'?step:event.key==='ArrowUp'?-step:0));this.tools.state.toolbarPosition.next(this.position);}
     /** Roving focus follows toolbar convention and leaves typing to contextual inputs. */
@@ -172,7 +174,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         return{left:Math.max(0,view?.left??0)+(this.tools.controlsOnLeft?controls:0),top:Math.max(40,view?.top??40),right:Math.min(window.innerWidth,view?.right??window.innerWidth)-(this.tools.controlsOnLeft?0:controls),bottom:Math.min(window.innerHeight,view?.bottom??window.innerHeight)-80};
     }
     /** Resizing or changing split-view layouts preserves reachability. */
-    @HostListener('window:resize') keepInViewport():void{if(!this.element||this.session)return;const bounds=this.bounds();const saved=this.tools.state.toolbarPosition.value;this.place(saved?.left??bounds.right-this.dockWidth-8,saved?.top??bounds.top+8);}
+    @HostListener('window:resize') keepInViewport():void{if(!this.element||this.dragController.active)return;const bounds=this.bounds();const saved=this.tools.state.toolbarPosition.value;this.place(saved?.left??bounds.right-this.dockWidth-8,saved?.top??bounds.top+8);}
     /** Size the separate tray within the space below the compact toolbar. */
     private place(left:number,top:number):void{if(!this.element)return;const bounds=this.bounds();this.availableWidth=Math.max(160,bounds.right-bounds.left-16);if(this.compact&&!this.visibleModes.some(item=>item.id===this.focusKey)&&this.modes.some(item=>item.id===this.focusKey))this.focusKey='select';this.position={left:Math.max(bounds.left+8,Math.min(left,bounds.right-this.dockWidth-8)),top:Math.max(bounds.top+8,Math.min(top,bounds.bottom-this.element.offsetHeight-48))};this.trayHeight=Math.max(80,bounds.bottom-this.position.top-this.element.offsetHeight-16);this.cdr.markForCheck();}
     /** Retire pointer, observer and frame lifetimes on teardown. */

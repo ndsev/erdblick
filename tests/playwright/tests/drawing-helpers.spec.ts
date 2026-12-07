@@ -1,6 +1,6 @@
 import {expect,test} from '../fixtures/test';
 import {captureDocsScreenshotWithLabels,navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
-import {drawingAction as action,readDrawingFeature as feature} from '../utils/drawing-helpers';
+import {drawingAction as action,readDrawingFeature as feature,startDrawing} from '../utils/drawing-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
@@ -9,7 +9,7 @@ test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeo
 async function line(page:Page,space='2D'){
     await navigateToStateSnapshotRoot(page);
     if(space==='3D')await page.getByRole('button',{name:'3D',exact:true}).click();
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Measure distance$/}).click();
+    await startDrawing(page,true);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.18,y:bounds.y+bounds.height*.62},b={x:a.x+220,y:a.y},c={x:b.x+70,y:b.y-150};
     for(const [i,p] of [a,b,c].entries()){await page.mouse.click(p.x,p.y);await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${i+1} positions`);}
@@ -28,6 +28,7 @@ test('selects without mutation, shares Quick fields, and reopens helpers with En
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
     const f=await line(page),before=await feature(page,f.mapId,f.objectId);
     await page.mouse.click(f.a.x+35,f.a.y);await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
+    await expect(f.toolbar.getByRole('button',{name:'Edit selection',exact:true})).toBeVisible();
     expect((await action(page,'objects',{mapId:f.mapId})).revision).toBe(f.revision);
     await f.canvas.focus();await page.keyboard.press('Enter');
     let helper=page.getByTestId('drawing-helper');await expect(helper).toHaveCount(1);
@@ -104,7 +105,7 @@ for(const space of ['2D','3D'])test(`keeps mixed ${space} helpers live during a 
 
 test('bends the closing polygon edge after Finish and edits both control coordinates atomically',async({page},testInfo)=>{
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     await toolbar.getByTestId('drawing-tool-polygon').click();
     for(const [x,y] of [[.2,.7],[.45,.7],[.35,.35]])await page.mouse.click(bounds.x+bounds.width*x,bounds.y+bounds.height*y);
@@ -127,7 +128,7 @@ test.describe('small light view',()=>{
     test.use({darkMode:'off',viewport:{width:720,height:540}});
     test('keeps every overlapping helper expanded and reachable after resize and camera movement',async({page},testInfo)=>{
         await navigateToStateSnapshotRoot(page);
-        const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/New GeoJSON$/}).click();
+        const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
         const features=Array.from({length:12},(_,i)=>({type:'Feature',geometry:{type:'Point',coordinates:[0,0,i]},properties:{name:'Point '+(i+1)}}));
         await page.getByLabel('Choose drawing file').setInputFiles({name:'Crowded.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify({type:'FeatureCollection',features}))});
         const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.getByTestId('drawing-save')).toBeVisible();await editor.getByTestId('surface-close-button').click();

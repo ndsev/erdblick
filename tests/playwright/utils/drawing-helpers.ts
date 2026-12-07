@@ -1,5 +1,19 @@
 import {expect,type Page} from '@playwright/test';
-import {openLocationPreferences} from './ui-helpers';
+import {openLocationPreferences,openMainMenu} from './ui-helpers';
+
+/** Create an independent document through File, then optionally enable its measurement defaults. */
+export async function startDrawing(page:Page,measurements=false):Promise<void>{
+    const previous=(await drawingAction(page,'list')).activeId;
+    const menu=await openMainMenu(page,'File');
+    await menu.getByRole('menuitem',{name:/New drawing \/ measurement$/}).click();
+    await expect.poll(async()=>(await drawingAction(page,'list')).activeId).not.toBe(previous);
+    const toolbar=page.getByTestId('drawing-toolbar');
+    await expect(toolbar.getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();
+    if(measurements){
+        const toggle=toolbar.getByTestId('drawing-measurements-toggle');
+        if(await toggle.getAttribute('aria-pressed')!=='true')await toggle.click();
+    }
+}
 
 /** Use the native owner; retry only revision races on unversioned reads. */
 export async function drawingAction(page:Page,name:string,input:Record<string,unknown>={}):Promise<any>{

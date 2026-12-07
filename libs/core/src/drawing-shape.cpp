@@ -712,7 +712,8 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 bisector = glm::normalize(bisector);
                 // Use complete arm lengths, not the distance to a Bezier handle:
                 // tightening a handle must not pull the label back onto the vertex.
-                const auto distance = .5 * std::min(path.segments[previous], path.segments[i]);
+                // Keep the label near its vertex without changing the measured tangent wedge.
+                const auto distance = .15 * std::min(path.segments[previous], path.segments[i]);
                 auto anchor = b;
                 if (spatial) anchor = wgs(cart(b) + bisector * distance);
                 else {

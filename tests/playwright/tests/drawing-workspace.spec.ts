@@ -1,4 +1,4 @@
-import {setMapScalePreference} from '../utils/drawing-helpers';
+import {setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {addComparisonView, closeLayerDialog, captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import {mcpClient} from '../utils/mcp-client';
@@ -24,7 +24,7 @@ async function action(page:Page,name:string,input:Record<string,unknown>={}) {
 async function start(page:Page) {
     await page.route(/\/sources(?:\?.*)?$/,async route=>route.fulfill({response:await route.fetch(),json:[]}));
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Measure distance$/}).click();
+    await startDrawing(page,true);
     await expect(page.getByTestId('drawing-toolbar')).toBeVisible();
 }
 
@@ -326,7 +326,7 @@ test('pages a large single geometry with bounded replies and exact integer prope
     await navigateToStateSnapshotRoot(page);
     const coordinates=Array.from({length:10001},(_,i)=>[i/1000000,(i%2)/1000000]);
     const text=JSON.stringify({type:'Feature',geometry:{type:'LineString',coordinates},properties:{name:'Dense path',precise:'EXACT_INTEGER'}}).replace('"EXACT_INTEGER"','9007199254740993');
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/New GeoJSON$/}).click();
+    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
     await page.getByLabel('Choose drawing file').setInputFiles({name:'Dense path.geojson',mimeType:'application/geo+json',buffer:Buffer.from(text)});
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
     await editor.getByRole('button',{name:/Dense path/}).click();
@@ -364,7 +364,7 @@ test('automatically saves the previous drawing, keeps a flat tray and centers an
     await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
     await expect.poll(async()=>(await action(page,'list')).activeId).toMatch(/^drawing-/);
     const previous=(await action(page,'list')).activeId;
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/New GeoJSON$/}).click();
+    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
     await page.getByLabel('Choose drawing file').setInputFiles({name:'Elevated.geojson',mimeType:'application/geo+json',buffer:Buffer.from(JSON.stringify({type:'Feature',properties:{name:'High point'},geometry:{type:'Point',coordinates:[1,2,50000]}}))});
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor).toHaveCount(1);
     await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeDisabled();

@@ -536,16 +536,10 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
                 icon: 'folder_open',
                 items: [
                     {
-                        name: 'New GeoJSON', icon: 'add', command: () => this.drawingDocuments.begin('geojson')
+                        name: 'Import GeoJSON / coordinates file', icon: 'upload_file', command: () => this.drawingDocuments.beginImport()
                     },
                     {
-                        name: 'New coordinates', icon: 'add_location', command: () => this.drawingDocuments.begin('coordinates')
-                    },
-                    {
-                        name: 'Drawing tools', icon: 'draw', command: () => this.drawingTools.start()
-                    },
-                    {
-                        name: 'Measure distance', icon: 'straighten', command: () => this.drawingTools.select('distance')
+                        name: 'New drawing / measurement', icon: 'draw', command: () => this.drawingTools.newDocument()
                     },
                     {
                         name: 'Import Search',

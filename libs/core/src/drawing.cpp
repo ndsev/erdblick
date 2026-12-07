@@ -650,8 +650,10 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
         if(!row.surface.is_null())row.geometry=drawingSurfaceOutline(std::move(row.geometry));
         std::string description;
         if (props.is_object()) {
-            for (auto key : {"description", "name"}) {
-                if (props.contains(key) && props[key].is_string()) { description = props[key].get<std::string>(); break; }
+            for (auto key : {"name", "description"}) {
+                if (props.contains(key) && props[key].is_string() && !props[key].get_ref<std::string const&>().empty()) {
+                    description = props[key].get<std::string>(); break;
+                }
             }
         }
         auto const role = props.is_object() && props.contains("role") && props["role"].is_string()

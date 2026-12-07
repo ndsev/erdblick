@@ -1,6 +1,6 @@
 import {expect,test} from '../fixtures/test';
-import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
-import {drawingAction as action,readDrawingFeature,setMapScalePreference} from '../utils/drawing-helpers';
+import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot,waitForAppReady} from '../utils/ui-helpers';
+import {drawingAction as action,readDrawingFeature,setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
 
@@ -8,7 +8,7 @@ for(const space of ['2D','3D'])test(`edits point, freehand and ellipse through t
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
     await navigateToStateSnapshotRoot(page);
     if(space==='3D')await page.getByRole('button',{name:'3D',exact:true}).click();
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.23,y:bounds.y+bounds.height*.57};
     const metrics=toolbar.getByTestId('drawing-measurements-toggle');if(await metrics.getAttribute('aria-pressed')!=='true')await metrics.click();
@@ -59,7 +59,7 @@ test('anchors toolbar settings and persists the scale beside mirrored projection
     const firstScale=page.getByTestId('view-ui-container-0').getByTestId('map-scale');await expect(firstScale).toBeVisible();
     const firstControl=(await page.getByTestId('view-ui-container-0').getByTestId('scene-mode-toggle').boundingBox())!;
     expect((await firstScale.boundingBox())!.x).toBeGreaterThan(firstControl.x+firstControl.width);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     for(const id of ['drawing-measurements-settings','drawing-options-toggle']){
         const button=page.getByTestId(id);await button.locator('i').click();
         const panel=page.locator('.p-popover');await expect(panel).toBeInViewport({ratio:1});

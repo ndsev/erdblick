@@ -562,7 +562,16 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         }
         await this.newDrawing(mode);
     }
-    /** Start another result of the selected kind without removing the previous source. */
+    /** Start an independent local document using the same activation boundary as automation. */
+    newDocument():Promise<void> {
+        return this.transition ??= (async()=>{
+            await this.docs.newDocument();
+            await this.newDrawing();
+            await this.starting;
+            this.focusView();
+        })().catch(error=>{this.docs.notify('new-document',String(error));}).finally(()=>{this.transition=undefined;this.changed.next();});
+    }
+    /** Start another object in the active document; independent documents use newDocument. */
     async newDrawing(mode = this.mode): Promise<void> {
         if(!this.helpers.guardGesture())return;
         this.finish(); const epoch = this.inputEpoch;
@@ -622,7 +631,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         if(this.destroyed||epoch!==this.inputEpoch||this.docs.activeDocument!==doc)return;
                         this.editing={mapId:doc.mapId,object};
                         if(continuation?.id===object.id)this.continuation=continuation;
-                    } catch { /* The selected object may have been removed by Undo. */ }
+                    } catch { this.docs.selection.removeObject(doc.mapId,selectedId); }
                 } else if(input){
                     this.mode=input.mode;this.objectIdentity=input.identity;
                     let author=input.pending;
@@ -636,6 +645,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     }
                     if(author){this.points=author.points??[];this.curves=author.curves??{};this.continuedAuthor=author;this.annotation=author.text??'';this.placementSettings={measurements:author.measurements??{},unit:author.unit??'meters'};}
                 }
+                // Incomplete controls have no native object to select or measure yet.
+                if(!selecting&&!this.objectId)this.docs.selection.clear();
                 this.committedText=JSON.stringify(this.authoring());
                 await this.persistPending();this.restoreHandles();
             } finally {
@@ -1311,7 +1322,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             else feature={type:'Feature',geometry:null,properties:{},'erdblick:drawing':this.authoring()};
         }
         if (!feature && !this.points.length && !this.previewId && !this.previewFlushing) return;
-        const cursor = this.active && this.cursor ? (this.space === '2d'
+        const cursor = this.active && this.mode !== 'select' && this.cursor ? (this.space === '2d'
             ? [this.cursor[0], this.cursor[1], 0] as DrawingPosition : this.cursor) : undefined;
         const last = this.points.at(-1);
         const hasTail = !!cursor && !!last && cursor.some((value, index) => value !== (last[index] ?? 0));

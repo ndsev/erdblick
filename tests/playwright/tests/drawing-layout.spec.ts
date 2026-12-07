@@ -1,6 +1,6 @@
-import {setMapScalePreference} from '../utils/drawing-helpers';
+import {setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
 import {expect,test} from '../fixtures/test';
-import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
+import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot} from '../utils/ui-helpers';
 
 for(const darkMode of ['off','on'] as const){
     test.describe(`drawing keyboard and layout with dark mode ${darkMode}`,()=>{
@@ -9,7 +9,7 @@ for(const darkMode of ['off','on'] as const){
         test('keeps one toolbar tab stop, fits options, and follows its split-view owner',async({page},testInfo)=>{
             await page.route(/\/sources(?:\?.*)?$/,async route=>route.fulfill({response:await route.fetch(),json:[]}));
             await navigateToStateSnapshotRoot(page);
-            const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+            await startDrawing(page);
             const toolbar=page.getByTestId('drawing-toolbar');
             const select=toolbar.getByRole('button',{name:'Select / edit',exact:true});
             await expect(select).toBeEnabled();
@@ -20,7 +20,7 @@ for(const darkMode of ['off','on'] as const){
             await page.keyboard.press('End');await expect(toolbar.getByRole('button',{name:'Close drawing toolbar'})).toBeFocused();
             await page.keyboard.press('ArrowLeft');await page.keyboard.press('Enter');
             const options=page.getByTestId('drawing-options');await expect(options).toBeInViewport({ratio:1});
-            await expect(options.getByRole('menuitem')).toHaveCount(4);
+            await expect(options.getByRole('menuitem')).toHaveCount(5);
             await expect(options.getByRole('menu')).toBeFocused();
             // PrimeNG keeps focus on the menu and moves its active descendant.
             await page.keyboard.press('End');await page.keyboard.press('ArrowUp');await page.keyboard.press('ArrowUp');

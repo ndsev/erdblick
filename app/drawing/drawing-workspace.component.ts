@@ -5,13 +5,12 @@ import {DrawingToolsService} from './drawing-tools.service';
 import {MapViewState} from '../mapview/mapview.state';
 
 @Component({selector: 'drawing-workspace', standalone: false, template: `
-    <app-dialog [visible]="!!documents.importKind" [modal]="true" header="New local drawing" [closable]="true"
-                (visibleChange)="documents.importKind = undefined" [closeOnEscape]="true">
-        <p>{{documents.importKind === 'geojson' ? 'GeoJSON' : 'UTF-8 coordinates: longitude latitude [height in cm] description'}}</p>
-        @if (documents.importKind === 'coordinates') { <p>Coordinates are converted to GeoJSON for editing, browser storage, and export.</p> }
+    <app-dialog [visible]="documents.importVisible" [modal]="true" header="Import GeoJSON / coordinates file" [closable]="true"
+                (visibleChange)="documents.importVisible = false" [closeOnEscape]="true">
+        <p>Choose GeoJSON (.geojson, .json) or UTF-8 coordinates (.txt, .csv, .coordinates).</p>
+        <p>Coordinate rows: longitude latitude [height in cm] description. Coordinates are converted to GeoJSON for editing, browser storage, and export.</p>
         <p>Files and edits are kept in this browser and restored on reload. Use Export in the Editor to download a separate copy.</p>
-        <input type="file" multiple [accept]="documents.importKind === 'geojson' ? '.geojson,.json' : '.txt,.csv,.coordinates'" (change)="choose($event)" aria-label="Choose drawing file"/>
-        <p-button label="Create empty" (click)="empty()"/>
+        <input type="file" multiple accept=".geojson,.json,.txt,.csv,.coordinates" (change)="choose($event)" aria-label="Choose drawing file"/>
     </app-dialog>
     @if (documents.restoring) { <div class="drawing-storage-status" data-testid="drawing-storage-status" aria-live="polite">Restoring saved drawings…</div> }
     <app-dialog [visible]="!!documents.dialog" [modal]="true" [header]="documents.saveDialog ? 'Save document' : 'Unsaved drawing'"
@@ -43,6 +42,7 @@ import {MapViewState} from '../mapview/mapview.state';
 /** Full-UI file import, drag/drop, and floating measurement surfaces. */
 export class DrawingWorkspaceComponent implements OnDestroy {
     private readonly subscriptions = new Subscription();
+    private historyFocusOwned=false;
     /** Subscribe explicitly for zoneless async worker and file-picker updates. */
     constructor(public readonly documents: DrawingDocumentsService, public readonly tools: DrawingToolsService,
                 private readonly views: MapViewState, cdr: ChangeDetectorRef) {
@@ -68,14 +68,9 @@ export class DrawingWorkspaceComponent implements OnDestroy {
 
     /** Import only selected local bytes, never URLs or HTML drag payloads. */
     async choose(event: Event): Promise<void> {
-        const input = event.target as HTMLInputElement, files = Array.from(input.files ?? []), kind = this.documents.importKind;
+        const input = event.target as HTMLInputElement, files = Array.from(input.files ?? []);
         input.value = '';
-        for (const file of files) await this.documents.importFile(file, kind);
-    }
-    /** Share empty-document initialization with ordinary file imports. */
-    async empty(): Promise<void> {
-        if (this.documents.importKind) try { await this.documents.create(this.documents.importKind); }
-        catch (error) { this.documents.importError = error instanceof Error ? error.message : String(error); this.documents.notify('import', this.documents.importError); this.documents.changed.next(); }
+        for (const file of files) await this.documents.importFile(file);
     }
     /** Prevent browser file navigation only for actual file drags. */
     @HostListener('window:dragover', ['$event']) dragOver(event: DragEvent): void {
@@ -87,16 +82,28 @@ export class DrawingWorkspaceComponent implements OnDestroy {
         event.preventDefault();
         for (const file of Array.from(event.dataTransfer.files)) await this.documents.importFile(file);
     }
+    /** Firefox can leave body focused after a button click; retain only the last drawing interaction. */
+    @HostListener('document:pointerdown', ['$event'])
+    @HostListener('document:focusin', ['$event'])
+    trackHistoryFocus(event:Event):void {
+        const target=event.target as HTMLElement|null;
+        this.historyFocusOwned=!!target?.closest('.drawing-dock,.drawing-helper,.helper-navigation')||
+            target?.tagName==='CANVAS'&&this.ownsFocusedView;
+    }
+    private get ownsFocusedView():boolean {
+        return this.tools.visible&&this.tools.compatibleView&&this.views.viewIdAt(this.views.focusedView)===this.tools.viewId;
+    }
     /** Tool keys are consumed only outside editors and modal dialogs, in the captured view. */
     @HostListener('window:keydown', ['$event']) key(event: KeyboardEvent): void {
         const target = event.target as HTMLElement | null;
         const modal=document.querySelector('[aria-modal="true"]');
         if(modal?.getClientRects().length)return;
         if (event.defaultPrevented || event.isComposing || event.altKey ||
-            target?.closest('input,textarea,select,[contenteditable="true"],.cm-editor,[aria-modal="true"]')) return;
+            target?.closest('input,textarea,select,[contenteditable="true"],.cm-editor,[aria-modal="true"],[role="menu"]')) return;
         if (event.ctrlKey || event.metaKey) {
             const key=event.key.toLowerCase();
-            const owns=!!target?.closest('.drawing-dock,.drawing-helper,.helper-navigation') || target?.tagName==='CANVAS' && this.tools.active && this.views.viewIdAt(this.views.focusedView)===this.tools.viewId;
+            const owns=!!target?.closest('.drawing-dock,.drawing-helper,.helper-navigation') || this.ownsFocusedView&&
+                (target?.tagName==='CANVAS'||target===document.body&&this.historyFocusOwned);
             if(owns && (key==='z'||key==='y') && this.documents.activeId){
                 event.preventDefault();event.stopPropagation();
                 void this.documents.history(key==='y'||event.shiftKey?'redo':'undo').catch(error=>this.documents.notify('history',String(error)));

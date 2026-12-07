@@ -1,5 +1,6 @@
+import {startDrawing} from '../utils/drawing-helpers';
 import {expect,test} from '../fixtures/test';
-import {navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
+import {navigateToStateSnapshotRoot,waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:20000});
@@ -21,7 +22,7 @@ async function action(page:Page,name:string,input:Record<string,unknown>={}):Pro
 async function start(page:Page):Promise<void>{
     await page.route(/\/sources(?:\?.*)?$/,async route=>route.fulfill({response:await route.fetch(),json:[]}));
     await navigateToStateSnapshotRoot(page);
-    const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     await expect(page.getByTestId('drawing-status-document')).toHaveText('Unnamed drawing');
 }
 
@@ -56,14 +57,14 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await expect(tray.locator('.tray-target')).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
-    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(4);
+    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(5);
     await menu.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
     await page.reload();await waitForAppReady(page);
     const configuration=await action(page,'tool',{action:'configure'});
     expect(configuration.active).toBe(false);expect(configuration.measurementDefaults).toMatchObject({enabled:true,line:{angles:true,ticks:true,intervalMeters:10000}});
-    const file=await openMainMenu(page,'File');await file.getByRole('menuitem',{name:/Drawing tools$/}).click();
+    await startDrawing(page);
     await expect(toggle).toHaveAttribute('aria-pressed','true');
     await toolbar.getByTestId('drawing-tool-polygon').click();
     await expect(toggle).toHaveAttribute('aria-pressed','true');

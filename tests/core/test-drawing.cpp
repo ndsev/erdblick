@@ -56,6 +56,23 @@ TEST_CASE("Coordinate import becomes GeoJSON with units, identity and rollback",
     CHECK(Json::parse(reopened.rows(0, 100))[0]["description"] == edited[0]["description"]);
 }
 
+TEST_CASE("Object row names take precedence without overwriting descriptions", "[drawing]")
+{
+    DrawingSource source("drawing-names");
+    source.replace(drawingCoordinatesToGeoJson("10 10 Original description\n"));
+    auto row=Json::parse(source.rows(0,1))[0];
+    auto rename=[&](std::string const& name) {
+        source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},
+            {"operations",Json::array({{{"type","set"},{"id",row["id"]},{"path","/properties/name"},{"value",name}}})}}.dump());
+    };
+    rename("Survey point");
+    CHECK(Json::parse(source.rows(0,1))[0]["description"]=="Survey point");
+    CHECK(Json::parse(source.source())["features"][0]["properties"]["description"]=="Original description");
+    rename("");
+    CHECK(Json::parse(source.rows(0,1))[0]["description"]=="Original description");
+    CHECK(Json::parse(source.rows(0,1))[0]["id"]==row["id"]);
+}
+
 TEST_CASE("Join persists a polygon in GeoJSON in file order", "[drawing]")
 {
     DrawingSource source("virtual-join");
@@ -431,8 +448,8 @@ TEST_CASE("Angle labels occupy the measured wedge using curve tangents and the p
         auto p = anchor(result);
         CHECK(p[0].get<double>() * x > 0);
         CHECK(p[1].get<double>() * y > 0);
-        CHECK(std::abs(p[0].get<double>()) < .005);
-        CHECK(std::abs(p[1].get<double>()) < .005);
+        CHECK(std::abs(p[0].get<double>()) < .0015);
+        CHECK(std::abs(p[1].get<double>()) < .0015);
     }
     auto curve = authored("polyline", {{-.01, 0}, {0, 0}, {.01, 0}});
     curve["measurements"] = {{"angles", true}};
@@ -460,8 +477,8 @@ TEST_CASE("Angle labels occupy the measured wedge using curve tangents and the p
     auto spatial = authored("polyline", {global(0,100),global(0,0),global(100,0)});
     spatial["measurements"] = {{"angles",true}};
     auto local = Json::parse(drawingPlane(Json{{"action","local"},{"plane",frame},{"position",anchor(evaluateDrawingShape(spatial))}}.dump()));
-    CHECK(local[0].get<double>() == Catch::Approx(50 / std::sqrt(2)).margin(.001));
-    CHECK(local[1].get<double>() == Catch::Approx(50 / std::sqrt(2)).margin(.001));
+    CHECK(local[0].get<double>() == Catch::Approx(15 / std::sqrt(2)).margin(.001));
+    CHECK(local[1].get<double>() == Catch::Approx(15 / std::sqrt(2)).margin(.001));
     CHECK(local[2].get<double>() == Catch::Approx(0).margin(.001));
 }
 

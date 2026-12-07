@@ -62,7 +62,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     readonly messageActions: Record<string, (() => void | Promise<void>) | undefined> = {};
     readonly documents = new Map<string, DrawingDocument>();
     readonly changed = new Subject<void>();
-    importKind?: DrawingFileKind;
+    importVisible=false;
     importError = '';
     restoring = false;
     readonly restoreErrors: string[] = [];
@@ -161,8 +161,15 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         }
     }
 
-    /** Opens the shared new/import choice from either File menu item. */
-    begin(kind: DrawingFileKind): void { this.importKind = kind; this.importError = ''; this.changed.next(); }
+    /** One import dialog uses the same per-file detection as drag and drop. */
+    beginImport(): void { this.importVisible = true; this.importError = ''; this.changed.next(); }
+
+    /** New and automation share save-before-switch, hidden recovery and failed-candidate cleanup. */
+    async newDocument(name='Untitled drawing',signal?:AbortSignal):Promise<DrawingDocument> {
+        const next=await this.create('geojson',name,EMPTY_DRAWING,false,{openEditor:false,signal,implicit:true});
+        try {signal?.throwIfAborted();await this.openTray(next.mapId);return next;}
+        catch(error){await this.remove(next.mapId,false);throw error;}
+    }
 
     /** Read UTF-8 strictly, with the same pre-read limit as the native importer. */
     async importFile(file: File, kind?: DrawingFileKind): Promise<void> {
@@ -176,7 +183,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
                 if (imported.storageError) { this.importError=''; this.notify('import',''); this.changed.next(); return; }
                 throw new Error(imported.error || 'Import could not be saved.');
             }
-            this.importKind = undefined; this.importError = '';
+            this.importVisible = false; this.importError = '';
         } catch (error) { this.importError = this.message(error); }
         this.notify('import', this.importError);
         this.changed.next();
@@ -214,7 +221,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             try { await this.open(mapId); }
             catch(error){await this.remove(mapId,false);throw error;}
         }
-        this.importKind = undefined; this.changed.next();
+        this.importVisible = false; this.changed.next();
         return doc;
     }
 

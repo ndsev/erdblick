@@ -81,9 +81,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
             if (!activating && !target) rejectAction('Supply one explicit document target and its revisions.','invalid_arguments','document_required');
             let saved:boolean|undefined;
             if (input.action === 'new') {
-                const next = await owner.create('geojson',input.name?.trim() || 'Untitled drawing',undefined,false,{openEditor:false,signal,implicit:true});
-                try { await owner.openTray(next.mapId); }
-                catch(error){await owner.remove(next.mapId,false);throw error;}
+                await owner.newDocument(input.name?.trim() || 'Untitled drawing',signal);
             } else if (input.action === 'open' || input.action === 'select') {
                 if (!input.mapId) rejectAction('Supply the document mapId to open.','invalid_arguments','document_required');
                 doc(input.mapId); await owner.openTray(input.mapId);
@@ -107,7 +105,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
             owner.changed.next();
             return {activeId:owner.activeId,activeTarget:owner.captureTarget()??null,...(saved===undefined?{}:{saved})};
         },()=>[
-            {id:'drawing:new',name:'viewer_drawing_workspace',label:'New drawing',icon:'draw',iconType:'material',color:'#44a58e',enabled:true,input:{action:'new' as const,target:owner.captureTarget()??null}},
+            {id:'drawing:new',name:'viewer_drawing_workspace',label:'New drawing / measurement',icon:'draw',iconType:'material',color:'#44a58e',enabled:true,input:{action:'new' as const,target:owner.captureTarget()??null}},
             ...[...owner.documents.values()].map(d=>({id:'drawing:open:'+d.mapId,name:'viewer_drawing_workspace',label:'Open drawing: '+d.name,icon:'draw',iconType:'material' as const,color:'#44a58e',enabled:true,input:{action:'open' as const,mapId:d.mapId,target:owner.captureTarget()??null}}))
         ]);
     actions.registerAction({name:'viewer_drawing_history',description:'Undo/redo one edit in the active, revision-checked document. Switching documents releases previous history.',mutation:true,

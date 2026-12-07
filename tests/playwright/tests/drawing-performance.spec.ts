@@ -1,6 +1,6 @@
-import {drawingLabelCount} from '../utils/drawing-helpers';
+import {drawingLabelCount,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
-import {navigateToStateSnapshotRoot, openMainMenu} from '../utils/ui-helpers';
+import {navigateToStateSnapshotRoot} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: 'location_navigation', stateSnapshotOnce: true});
 
@@ -10,8 +10,7 @@ for (const space of ['2D', '3D']) {
         page.on('pageerror', error => errors.push(error.message));
         await navigateToStateSnapshotRoot(page);
         if (space === '3D') await page.getByRole('button', {name: '3D', exact: true}).click();
-        const menu = await openMainMenu(page, 'File');
-        await menu.getByRole('menuitem', {name: /Measure distance$/}).click();
+        await startDrawing(page,true);
         const toolbar = page.getByTestId('drawing-toolbar');
         await expect(toolbar).toBeVisible();
 
