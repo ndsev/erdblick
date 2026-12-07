@@ -5,6 +5,33 @@ import {
     vi
 } from "vitest";
 import {FeaturePanelComponent} from "../../../app/inspection/feature-panel.component";
+import {InspectionTreeComponent} from "../../../app/inspection/inspection-tree.component";
+import {coreLib} from "../../../app/integrations/wasm.adapter";
+
+it("routes converted cross-map relation rows through their structured identity", () => {
+    const featurePanel = Object.create(FeaturePanelComponent.prototype) as any;
+    featurePanel.selectedFeatures = [{featureTile: {mapName: "Local"}}];
+    const reference = {mapId: "Remote", typeId: "Road", id: {tileId: 545556589, roadId: 40}};
+    const [section] = featurePanel.getFeatureTreeDataFromModel([[{
+        key: "Relations", children: [
+            {key: "target", type: coreLib.ValueType.FEATUREID.value, value: JSON.stringify(reference), featureReference: reference},
+            {key: "target", type: coreLib.ValueType.FEATUREID.value, value: "Road.545556589.41"}
+        ]
+    }]]);
+    const [remote, local] = section.children.map((row: {data: unknown}) => row.data);
+    const tree = Object.create(InspectionTreeComponent.prototype) as any;
+    tree.jumpService = {
+        highlightFeatureReference: vi.fn().mockResolvedValue(undefined),
+        highlightByJumpTargetFilter: vi.fn().mockResolvedValue(undefined)
+    };
+
+    tree.onValueClick({stopPropagation: vi.fn()}, remote);
+    tree.highlightVisibleFeatureReference(remote);
+    expect(tree.jumpService.highlightFeatureReference.mock.calls.map(([target]: [unknown]) => target))
+        .toEqual([reference, reference]);
+    tree.onValueClick({stopPropagation: vi.fn()}, local);
+    expect(tree.jumpService.highlightByJumpTargetFilter).toHaveBeenCalledWith("Local", "Road.545556589.41");
+});
 
 describe("point cloud selection and export", () => {
     it("rebuilds inspection without exporting geometry and exports all coordinates on demand", () => {

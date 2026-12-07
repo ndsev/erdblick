@@ -606,6 +606,9 @@ export class FeaturePanelComponent implements OnDestroy {
                 if (data?.hasOwnProperty("mapId")) {
                     node.data["mapId"] = data.mapId;
                 }
+                if (data?.featureReference) {
+                    node.data["featureReference"] = data.featureReference;
+                }
                 if (data?.hasOwnProperty("geoJsonPath")) {
                     node.data["geoJsonPath"] = data.geoJsonPath;
                 }
