@@ -2,7 +2,7 @@ import {DrawingHelpersController} from './drawing-helpers.controller';
 import {drawingTargetKey} from './drawing-selection.model';
 import type {DrawingTarget} from './drawing.model';
 import {InspectionSelectionService} from '../inspection/inspection-selection.service';
-import {drawingActions, drawingPositionSchema, drawingTargetSchema} from './drawing-action.util';
+import {drawingActions, drawingPositionSchema, drawingTargetSchema, drawingDocumentTargetSchema, drawingCoordinateSchema} from './drawing-action.util';
 import {z} from 'zod';
 import {boundedCollection} from '../action/action.model';
 import type {AppActionContributor, AppActionRegistration} from '../action/action-contributor.model';
@@ -18,6 +18,15 @@ import type {DrawingInputHistory} from './drawing-history.model';
 import {EMPTY_DRAWING, DrawingTool, DrawingPosition, DrawingHandle, DrawingAuthoring, DrawingObject, DrawingObjectEdit, DrawingPreviewRequest, DrawingReply, DrawingMeasurements, DrawingPlacement, recognizedDrawingAuthoring} from './drawing.model';
 import {configureDrawingMeasurements, drawingMeasurementFamily, drawingMeasurementSchema, DrawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-measurements.util';
 
+
+const drawingToolModeSchema=z.enum(['select','polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']);
+const drawingToolStatusSchema=z.object({viewId:z.string(),measurementBasis:z.enum(['ground','physical']),active:z.boolean(),snap:z.boolean(),
+    mode:drawingToolModeSchema,interaction:z.enum(['select','draw','edit']),visible:z.boolean(),color:z.string(),unit:z.enum(['meters','miles']),
+    placement:z.enum(['height','map']),elevation:z.number(),placementHint:z.string(),
+    measurements:drawingMeasurementSchema,measurementDefaults:z.object({enabled:z.boolean(),line:drawingMeasurementSchema,area:drawingMeasurementSchema}),
+    activeTarget:drawingDocumentTargetSchema.nullable(),pointCount:z.number(),pendingObject:z.boolean(),pendingFields:z.boolean(),annotationPrompt:z.boolean(),
+    canResume:z.boolean(),canContinue:z.boolean(),undo:z.boolean(),redo:z.boolean(),busy:z.boolean(),error:z.string(),
+    trayVisible:z.boolean(),trayCollapsed:z.boolean(),snapTarget:z.string(),resolvedPosition:drawingCoordinateSchema.nullable().optional()});
 
 /** One tool owns map clicks at a time, bound to a stable view identity. */
 @Injectable({providedIn: 'root'})
@@ -399,8 +408,10 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
 
     registerActions(actions: AppActionRegistration): void {
         actions = drawingActions(actions);
-        actions.registerAction({name:'viewer_drawing_presentation',description:'Select native typed targets without editing their source, enter editing/open helpers, dismiss helpers, clear or page selection, highlight/fit an object, or show/collapse the tray. Typed selection requires a document revision and one explicit view. Geometry edits use viewer_drawing_edit.',mutation:true,
-            inputSchema:z.strictObject({action:z.enum(['select','edit','dismiss','clear','read','highlight','fit','show','collapse']),viewId:z.string(),
+        actions.registerAction({name:'viewer_drawing_state',description:'Read drawing mode, owning view, active target, point count, pending input/fields, history availability, tray state, errors and measurement preferences without changing them.',mutation:false,
+            inputSchema:z.strictObject({}),outputSchema:drawingToolStatusSchema},()=>this.toolStatus());
+        actions.registerAction({name:'viewer_drawing_presentation',description:'Select native typed targets without editing their source, enter editing/open helpers, dismiss helpers, clear or page selection, highlight/unhighlight/fit an object, show/collapse/hide the tray, or apply/reset pending helper fields (with mapId and revision). Typed selection requires a document revision and one explicit view. Geometry edits use viewer_drawing_edit.',mutation:true,
+            inputSchema:z.strictObject({action:z.enum(['select','edit','dismiss','clear','read','highlight','unhighlight','fit','show','collapse','hide','apply','reset']),viewId:z.string(),
                 mapId:z.string().optional(),objectId:z.string().optional(),revision:z.number().int().nonnegative().optional(),
                 targets:z.array(drawingTargetSchema).min(1).max(100).optional(),mode:z.enum(['replace','add','remove']).default('replace'),
                 offset:z.number().int().nonnegative().default(0),count:z.number().int().min(1).max(100).default(50)}),
@@ -437,6 +448,13 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     await this.resolveTarget({mapId:input.mapId,objectId:input.objectId,kind:'object',path:''},input.revision);
                     if(input.action==='highlight')this.highlight(input.mapId,input.objectId);
                     else await this.fitObject(input.mapId,input.objectId,input.viewId);
+                } else if(input.action==='unhighlight') {
+                    this.highlight('');
+                } else if(input.action==='apply'||input.action==='reset') {
+                    if(!input.mapId||input.mapId!==this.docs.activeId||input.revision!==this.sources.sources.get(input.mapId)?.summary.revision)throw new Error('Pending fields require the active document and current revision.');
+                    if(input.action==='apply')await this.helpers.apply(input.mapId);else this.helpers.cancel();
+                } else if(input.action==='hide') {
+                    this.docs.trayVisible=false;this.highlight('');
                 } else if(input.action==='show'||input.action==='collapse') {
                     this.docs.trayVisible=true;this.visible=true;this.state.trayCollapsed.next(input.action==='collapse');if(input.action==='collapse')this.highlight('');
                 }
@@ -447,38 +465,100 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 return {viewId:this.viewId||input.viewId,activeId:this.docs.activeId,revision:this.sources.sources.get(this.docs.activeId)?.summary.revision??0,
                     active:this.active,total:selected.length,nextOffset:end<selected.length?end:null,primary:this.docs.selection.primary??null,targets:page.items};
             });
-        actions.registerAction({name: 'viewer_drawing_tool', description: 'Configure/start the view-bound drawing tool, snapping, elevation and measurement defaults. Measurement changes default to future objects; current scope requires an explicit document/object/revision target and also updates defaults. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. Use viewer_drawing_edit for programmatic geometry.', mutation: true,
-            inputSchema: z.strictObject({action: z.enum(['start', 'finish', 'done', 'continue', 'configure']), mode: z.enum(['select','polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']).optional(),
+        actions.registerAction({name: 'viewer_drawing_tool', description: 'Configure/start the view-bound drawing tool, snapping, elevation and measurement defaults. Measurement changes default to future objects; current scope requires an explicit document/object/revision target and also updates defaults. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. New starts another object in the same document. Resolve projects position into the owning view and returns resolvedPosition through the live snapping/placement path (null on a miss). Pass that position to point or viewer_drawing_edit to accept it. Point places one explicit lon/lat[/height] (no screen hit-test); preview sets its cursor tail. Bend edits a current line segment before continue resumes placement. Point/preview/backspace/clear/new/bend/resolve require the current document target. Use viewer_drawing_edit for complete geometry or freehand strokes.', mutation: true,
+            inputSchema: z.strictObject({action: z.enum(['start', 'finish', 'done', 'continue', 'configure','new','point','preview','backspace','clear','bend','resolve']), mode: drawingToolModeSchema.optional(),
+                target:drawingDocumentTargetSchema.optional(),position:drawingCoordinateSchema.optional(),shift:z.boolean().optional(),segment:z.number().int().nonnegative().optional(),
                 viewId:z.string().optional(), unit:z.enum(['meters','miles']).optional(),
                 measurements:drawingMeasurementSchema.optional(),measurementScope:z.enum(['defaults','current']).optional(),measurementFamily:z.enum(['line','area']).optional(),
                 measurementTarget:z.strictObject({mapId:z.string(),objectId:z.string(),revision:z.number().int().nonnegative()}).optional(),
                 placement:z.enum(['height','map']).optional(),
                 snap: z.boolean().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), elevation: z.number().finite().optional(), annotation: z.string().max(4096).optional()}),
-            outputSchema: z.object({viewId: z.string(), measurementBasis: z.enum(['ground','physical']), active: z.boolean(), snap: z.boolean(),
-                placement:z.enum(['height','map']),elevation:z.number(),placementHint:z.string(),
-                measurements:drawingMeasurementSchema,measurementDefaults:z.object({enabled:z.boolean(),line:drawingMeasurementSchema,area:drawingMeasurementSchema})})}, async input => {
-                if(input.measurementScope==='current'&&!input.measurementTarget)throw new Error('Current-object measurements require an explicit mapId, objectId and revision.');
-                if(input.measurementTarget&&input.measurementScope!=='current')throw new Error('A measurement target requires current-object scope.');
-                const target=input.viewId??(this.viewId||this.viewState.viewIdAt(this.viewState.focusedView));
-                if(!this.viewState.viewIds.includes(target))throw new Error('Specify an existing viewId.');
-                if(input.mode&&input.mode!=='select'&&input.mode!==this.mode&&this.points.length&&!this.completeShape)throw new Error('Finish or clear the incomplete object before switching tools.');
-                if(input.viewId && target!==this.viewId){this.invalidatePreview();this.editGesture=undefined;this.heightEdit=undefined;this.viewId=target;this.restoreHandles();}
-                if(input.mode)await this.select(input.mode);
-                if(input.placement)this.placement=input.placement;
-                if(input.measurements||input.unit)await this.configureMeasurements(input.measurements??{},input.unit,{defaultsOnly:input.measurementScope!=='current',family:input.measurementFamily,target:input.measurementTarget});
-                if (input.snap !== undefined) this.snapGeometry = input.snap;
-                if (input.color) this.setColor(input.color);
-                if (input.elevation !== undefined) this.setElevation(input.elevation);
-                if (input.annotation !== undefined) this.annotation = input.annotation;
-                if (input.action === 'start' && input.mode!=='select') this.start();
-                if (input.action === 'finish') await this.pause();
-                if (input.action === 'done') { this.doneEditing(); await this.pause(); }
-                if (input.action === 'continue') await this.continueLine();
-                if(this.points.length && (input.elevation!==undefined||input.placement))await this.persistPending();
-                this.changed.next(); return {viewId: this.viewId, measurementBasis: this.measurementBasis, active: this.active, snap: this.snapGeometry,
-                    placement:this.placement,elevation:this.elevation,placementHint:this.placementHint,
-                    measurements:this.measurements,measurementDefaults:this.state.measurementPreferences.value};
+            outputSchema: drawingToolStatusSchema}, async (input,signal) => {
+                const abort=()=>this.finish(true,true);signal?.addEventListener('abort',abort,{once:true});
+                try {
+                    let resolvedPosition:DrawingPosition|undefined;
+                    if(['point','preview','backspace','clear','new','bend','resolve'].includes(input.action)) {
+                        if(!input.target||input.target.mapId!==this.docs.activeId)throw new Error('Supply the active document target before changing placed points.');
+                        this.docs.assertTarget(input.target);
+                        if(Object.keys(input).some(key=>!['action','target','position','shift','segment','annotation','viewId'].includes(key)))throw new Error('Configure the tool before changing placed points.');
+                        if(input.viewId&&input.viewId!==this.viewId)throw new Error('Use the input owning view.');
+                        if(this.editing&&input.action!=='resolve')throw new Error('Finish object editing before changing placed points; use viewer_drawing_edit for selected geometry.');
+                        if(!this.helpers.guardGesture())throw new Error('Apply or reset pending fields first.');
+                    }
+                    if(['point','preview','resolve'].includes(input.action)&&(!input.position||!this.active||!this.compatibleView||this.mode==='pen'))
+                        throw new Error('Explicit positions require an active point-placement tool and position; use viewer_drawing_edit for a pen stroke.');
+                    if(input.position&&(Math.abs(input.position[0])>180||Math.abs(input.position[1])>90))throw new Error('Longitude/latitude are outside their geographic range.');
+                    if(input.position&&!['point','preview','resolve'].includes(input.action))throw new Error('Position is only used by point or preview.');
+                    if(input.annotation!==undefined&&new TextEncoder().encode(input.annotation).length>4096)throw new Error('A label supports at most 4,096 UTF-8 bytes.');
+                    if(input.measurementScope==='current'&&!input.measurementTarget)throw new Error('Current-object measurements require an explicit mapId, objectId and revision.');
+                    if(input.measurementTarget&&input.measurementScope!=='current')throw new Error('A measurement target requires current-object scope.');
+                    const target=input.viewId??(this.viewId||this.viewState.viewIdAt(this.viewState.focusedView));
+                    if(!this.viewState.viewIds.includes(target))throw new Error('Specify an existing viewId.');
+                    if(input.mode&&input.mode!=='select'&&input.mode!==this.mode&&this.points.length&&!this.completeShape)throw new Error('Finish or clear the incomplete object before switching tools.');
+                    if(input.viewId && target!==this.viewId){this.invalidatePreview();this.editGesture=undefined;this.heightEdit=undefined;this.viewId=target;this.restoreHandles();}
+                    if(input.mode)await this.select(input.mode);
+                    signal?.throwIfAborted();
+                    if(input.placement)await this.setPlacement(input.placement);
+                    if(input.measurements||input.unit)await this.configureMeasurements(input.measurements??{},input.unit,{defaultsOnly:input.measurementScope!=='current',family:input.measurementFamily,target:input.measurementTarget});
+                    signal?.throwIfAborted();
+                    if (input.snap !== undefined) this.snapGeometry = input.snap;
+                    if (input.color) this.setColor(input.color);
+                    if (input.elevation !== undefined) this.setElevation(input.elevation);
+                    if (input.annotation !== undefined) {this.annotation = input.annotation;if(this.annotationPrompt&&input.annotation.trim())this.completeAnnotation(input.annotation);}
+                    if (input.action === 'start' && input.mode!=='select') this.start();
+                    if (input.action === 'finish') await this.pause();
+                    if (input.action === 'done') { this.doneEditing(); await this.pause(); }
+                    if (input.action === 'continue') {
+                        if(!this.canContinueLine)throw new Error('No line continuation is available.');
+                        await this.continueLine();
+                    }
+                    if(input.action==='bend') {
+                        if(input.segment===undefined||!this.objectId||!['polyline','distance','angle'].includes(this.mode)||input.segment>=this.points.length-1)throw new Error('Choose an existing segment of the current line.');
+                        await this.beginCurve(input.segment,false,signal);
+                    }
+                    if(input.action==='new') {
+                        if(this.points.length&&!this.completeShape)throw new Error('Finish or clear the incomplete object before starting another.');
+                        await this.newDrawing();
+                    }
+                    if(input.action==='resolve') {
+                        this.shift=input.shift??false;
+                        const handle=this.editing?this.selectedHandle:undefined;
+                        if(this.editing&&!handle)throw new Error('Select one vertex, curve control or label before resolving an edit position.');
+                        if(this.editGesture||this.heightEdit||this.handlePress)throw new Error('Finish the active drag before resolving a position.');
+                        // Reuse drag configuration for self-exclusion and the current handle's height.
+                        if(handle)this.editGesture={target:this.handleTarget(handle),path:handle.coordinatePath??handle.path,start:handle.position,position:handle.position,revision:input.target!.revision};
+                        try {
+                            resolvedPosition=this.views.drawingViewGeometry.get(target)?.resolve(input.position!);
+                            if(resolvedPosition){resolvedPosition=this.snapped(resolvedPosition);if(handle)resolvedPosition=this.dragPosition(resolvedPosition,handle.position);}
+                        } finally {this.editGesture=undefined;}
+                    }
+                    if(input.action==='point') {
+                        if(this.points.length>=10000)throw new Error('Drawing is limited to 10,000 positions.');
+                        this.click(target,input.position!,input.shift??false);
+                        if(this.mode==='annotation'&&input.annotation?.trim())this.completeAnnotation(input.annotation);
+                    }
+                    if(input.action==='preview')this.move(target,input.position!,input.shift??false);
+                    if(input.action==='backspace')this.backspace();
+                    if(input.action==='clear')await this.clear();
+                    await this.starting;await this.flushColor();await this.queue;
+                    if(this.error&&['point','backspace','clear'].includes(input.action))throw new Error(this.error);
+                    if(this.points.length && (input.elevation!==undefined||input.placement))await this.persistPending();
+                    this.changed.next(); return {...this.toolStatus(),...(input.action==='resolve'?{resolvedPosition:resolvedPosition??null}:{})};
+                } finally {signal?.removeEventListener('abort',abort);}
             });
+    }
+
+    /** Bounded state shared by read-only discovery and mutation acknowledgements. */
+    private toolStatus():z.infer<typeof drawingToolStatusSchema> {
+        return {viewId:this.viewId,measurementBasis:this.measurementBasis,active:this.active,snap:this.snapGeometry,
+            mode:this.mode,interaction:this.interaction,visible:this.visible,color:this.color,unit:this.measurementUnit,
+            placement:this.placement,elevation:this.elevation,placementHint:this.placementHint,
+            measurements:this.measurements,measurementDefaults:this.state.measurementPreferences.value,
+            activeTarget:this.docs.captureTarget()??null,pointCount:this.points.length,pendingObject:!!this.docs.activeDocument?.pendingObject,
+            pendingFields:!!this.docs.fieldEditor?.pending(this.docs.activeId),annotationPrompt:this.annotationPrompt,
+            canResume:this.canResume,canContinue:this.canContinueLine,undo:this.docs.canHistory('undo'),redo:this.docs.canHistory('redo'),
+            busy:this.preparing||this.pendingUpdates||this.measurementBusy||this.measurementLoading||this.helpers.busy||!!this.docs.activeDocument?.busy||!!this.docs.activeDocument?.saving||!!this.docs.workspaceBusy,
+            error:this.error||this.docs.activeDocument?.error||'',trayVisible:this.docs.trayVisible,trayCollapsed:this.state.trayCollapsed.value,snapTarget:this.snapTarget};
     }
 
     /** Fixed-point tools must be undone or restarted before accepting another position. */
@@ -656,7 +736,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 this.committedText=JSON.stringify(this.authoring());
                 await this.persistPending();this.restoreHandles();
             } finally {
-                if(!this.destroyed&&epoch===this.inputEpoch&&this.docs.activeDocument===doc){this.active=active&&this.compatibleView;this.publishPreview();this.changed.next();}
+                if(!this.destroyed&&epoch===this.inputEpoch&&this.docs.activeDocument===doc){this.active=active&&!doc.error&&this.compatibleView;this.publishPreview();this.changed.next();}
             }
         };
     }
@@ -744,16 +824,16 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         return this.selectedSegment !== undefined && !!this.editing?.object.feature['erdblick:drawing']?.curves?.[this.selectedSegment];
     }
     /** Curve controls use the same native, revision-checked operation as helpers and MCP. */
-    async curveSegment(enabled: boolean): Promise<void> {
+    async curveSegment(enabled: boolean,reportOnly=true,signal?:AbortSignal): Promise<void> {
         const editing = this.editing, index = this.selectedSegment, epoch = this.inputEpoch;
         if (!editing || index === undefined) return;
         const doc = this.docs.documents.get(editing.mapId);
         if (!doc) return;
         try {
-            await this.docs.objectEdit(doc, [{type:'curve', id:editing.object.id, index, enabled}], editing.object.revision, true);
+            await this.docs.objectEdit(doc, [{type:'curve', id:editing.object.id, index, enabled}], editing.object.revision, true,signal);
             this.docs.notify('curve', '');
             if (this.inputEpoch === epoch && this.editing?.object.id === editing.object.id) await this.refreshEditing();
-        } catch (error) { this.docs.notify('curve', String(error)); }
+        } catch (error) { this.docs.notify('curve', String(error)); if(!reportOnly)throw error; }
     }
     /** Midpoint actions share native geographic/planar interpolation with the curve evaluator. */
     private segmentHandles(author: DrawingAuthoring): DrawingHandle[] {
@@ -766,9 +846,9 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if(this.space==='3d' && !['pen','annotation'].includes(this.mode))this.handles.push(...this.points.map((position,index)=>({path:'/erdblick:drawing/points/'+index,position})));
     }
     /** Consume a segment action before placement, then edit the existing object's controls. */
-    private beginCurve(index: number): void {
-        if (this.curveTransition) return;
-        this.curveTransition = (async()=>{
+    private beginCurve(index: number,reportOnly=true,signal?:AbortSignal): Promise<void> {
+        if (this.curveTransition) return this.curveTransition;
+        return this.curveTransition = (async()=>{
             const placing = this.mode !== 'select', mode = this.mode;
             const paused=this.pause(),epoch=this.inputEpoch;
             await paused;
@@ -777,14 +857,16 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             if(!mapId||!id)return;
             await this.docs.documents.get(mapId)?.mutation;
             if(epoch!==this.inputEpoch||this.destroyed)return;
+            signal?.throwIfAborted();
             await this.editTarget(mapId,id);
+            signal?.throwIfAborted();
             if(!this.active||this.editing?.mapId!==mapId||this.editing.object.id!==id)return;
             if(placing)this.continuation={mode,mapId,id};
             await this.docs.selectObject(mapId,id,'/erdblick:drawing/points/'+index,true);
-            if(!this.selectedSegmentCurved)await this.curveSegment(true);
+            if(!this.selectedSegmentCurved)await this.curveSegment(true,reportOnly,signal);
             await this.docs.selectTarget({mapId,objectId:id,path:'segment/'+index,kind:'segment'},'replace',true);
             this.helpers.openSelection(false);
-        })().catch(error=>this.docs.notify('curve',String(error))).finally(()=>{this.curveTransition=undefined;this.changed.next();});
+        })().catch(error=>{this.docs.notify('curve',String(error));if(!reportOnly)throw error;}).finally(()=>{this.curveTransition=undefined;this.changed.next();});
     }
     get canContinueLine(): boolean { return !!this.continuation && this.editing?.mapId===this.continuation.mapId && this.editing?.object.id===this.continuation.id; }
     /** Continue the same line and identity, retaining accepted curve edits and measurement settings. */

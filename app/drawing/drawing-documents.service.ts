@@ -242,14 +242,31 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     /** Explicit formatting is one CodeMirror action, never a validation-time rewrite. */
-    async format(doc: DrawingDocument): Promise<void> {
+    async format(doc: DrawingDocument, reportOnly=true, signal?:AbortSignal): Promise<void> {
         try {
+            signal?.throwIfAborted();
+            if(signal)this.fieldEditor?.guardEdit(doc.mapId);
             await this.fieldEditor?.apply(doc.mapId);
             const revision=doc.revision,source=doc.draft;
             const text=await this.formatted(source);
+            signal?.throwIfAborted();
             if(this.documents.get(doc.mapId)!==doc||doc.revision!==revision||doc.draft!==source)throw new Error('Document changed during formatting; retry.');
-            if(this.editors.hasSession(doc.sessionId))this.editors.updateSessionSource(doc.sessionId,text);
-        } catch(error) { this.notify('format',this.message(error)); }
+            if(this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId))throw new Error('The active drawing changed during formatting.');
+            this.editors.updateSessionSource(doc.sessionId,text);
+        } catch(error) { this.notify('format',this.message(error)); if(!reportOnly)throw error; }
+    }
+
+    /** Automation writes the same active CodeMirror draft as typing, retaining invalid input for repair. */
+    async replaceDraft(target:DrawingDocumentTarget,text:string,signal?:AbortSignal):Promise<void> {
+        let doc=this.assertTarget(target);
+        if(doc.mapId!==this.activeId)throw new Error('Open the drawing before changing its editor draft.');
+        this.fieldEditor?.guardEdit(doc.mapId);
+        await doc.stopInput?.(true);await doc.mutation;await doc.pending;
+        signal?.throwIfAborted();doc=this.assertTarget(target);
+        if(this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId))throw new Error('The active drawing changed before draft replacement.');
+        if(doc.busy||doc.saving)throw new Error('Wait for an idle document before editing.');
+        this.editors.updateSessionSource(doc.sessionId,text);
+        await this.validate(doc);
     }
 
     /** Coordinate files become new GeoJSON files; a previous extension is not retained. */
@@ -544,15 +561,17 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     registerActions(actions: AppActionRegistration): void { registerDrawingActions(this, actions); }
-    async replaceSource(doc: DrawingDocument, text: string, revision: number, convertInvalidDraft = false, signal?: AbortSignal): Promise<void> {
+    async replaceSource(doc: DrawingDocument, text: string, revision: number, convertInvalidDraft = false, signal?: AbortSignal, activeOnly=false): Promise<void> {
         signal?.throwIfAborted();
+        const draftRevision=doc.revision;
         await doc.stopInput?.(true); await doc.mutation;
-        if (doc.busy || doc.saving || (doc.error && !convertInvalidDraft) || this.sources.sources.get(doc.mapId)?.summary.revision !== revision) throw new Error('Stale or busy document.');
-        const draftRevision = doc.revision;
+        signal?.throwIfAborted();
+        if(activeOnly&&(this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId)))throw new Error('The active drawing changed before source replacement.');
+        if (doc.revision!==draftRevision || doc.busy || doc.saving || (doc.error && !convertInvalidDraft) || this.sources.sources.get(doc.mapId)?.summary.revision !== revision) throw new Error('Stale or busy document.');
         const inactive=doc.mapId!==this.activeId, before=this.sources.sources.get(doc.mapId)!.text;
         if(inactive)doc.retainText();
         doc.busy = true;
-        try { await this.sources.change({type: 'replace', mapId: doc.mapId, text}, signal, () => doc.revision === draftRevision && this.documents.has(doc.mapId)); } finally { doc.busy = false; }
+        try { await this.sources.change({type: 'replace', mapId: doc.mapId, text}, signal, () => doc.revision === draftRevision && this.documents.has(doc.mapId) && (!activeOnly||this.activeDocument===doc&&this.editors.hasSession(doc.sessionId))); } finally { doc.busy = false; }
         if (doc.revision !== draftRevision || !this.documents.has(doc.mapId)) { await this.validate(doc); throw new Error('Document changed during editing.'); }
         this.selection.invalidateChildren(doc.mapId);
         doc.error = ''; this.notify(doc.mapId + ':validation', '');
@@ -566,13 +585,16 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     /** Explicit recovery for raw sampled-geometry edits; native JSON retains unrelated fields and IDs. */
-    async convertDraft(doc: DrawingDocument): Promise<void> {
+    async convertDraft(doc: DrawingDocument, reportOnly=true, signal?:AbortSignal): Promise<void> {
         const revision = doc.revision, nativeRevision = this.sources.sources.get(doc.mapId)!.summary.revision;
         try {
+            signal?.throwIfAborted();
+            this.fieldEditor?.guardEdit(doc.mapId);
             const text = await this.sources.toOrdinary(doc.draft);
-            if (revision !== doc.revision) throw new Error('Document changed during conversion.');
-            await this.replaceSource(doc, text, nativeRevision, true);
-        } catch (error) { this.notify(doc.mapId + ':conversion', this.message(error)); }
+            signal?.throwIfAborted();
+            if (revision !== doc.revision||this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId)) throw new Error('Document changed during conversion.');
+            await this.replaceSource(doc, text, nativeRevision, true,signal,true);
+        } catch (error) { this.notify(doc.mapId + ':conversion', this.message(error)); if(!reportOnly)throw error; }
     }
 
     /** Serialize save-before-switch, retiring stale activations without retaining extra histories. */
@@ -689,10 +711,12 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
                 if(this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId))throw new Error('The active drawing changed.');
                 if (revision !== undefined && this.sources.sources.get(mapId)?.summary.revision !== revision) throw new Error('Stale document revision.');
                 doc.structuredUpdating = true;
-                try { this.editors.history(doc.sessionId, direction); }
+                try { const before=doc.revision;if(this.editors.history(doc.sessionId,direction)&&doc.revision===before)++doc.revision; }
                 finally { doc.structuredUpdating = false; }
                 await this.validate(doc);
-                if (doc.error) throw new Error(doc.error);
+                // CodeMirror already moved its history cursor. Invalid raw text is retained;
+                // automation must not retry this undo as if nothing had happened.
+                if (doc.error) throw new ViewerActionFailure({code:'invalid_arguments',reason:'invalid_draft',outcome:'applied',message:doc.error});
             };
             if (doc.historyInput) await doc.historyInput(apply); else await apply();
             this.changed.next();
@@ -705,6 +729,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
     recordInput(doc: DrawingDocument, state: DrawingInputHistory | null, addToHistory = true): void {
         this.editors.updateSessionSource(doc.sessionId, doc.draft, [drawingInputEffect.of(state)],addToHistory);
+        ++doc.revision; // Pending points change history even before there is valid source geometry.
         this.changed.next();
     }
     /** Editor Save commits only this document, without creating a new datasource. */

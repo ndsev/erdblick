@@ -962,6 +962,7 @@ describe("McpActionService", () => {
         await vi.waitFor(() => expect(service.hasPendingAction).toBe(false));
         expect(inspections.inspectFeatureIds).not.toHaveBeenCalled();
         expect(stream.sendActionControl).toHaveBeenCalledTimes(operation === "disconnect" ? 0 : 1);
+        if(operation!=="disconnect")expect(stream.sendActionControl).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({error:expect.objectContaining({outcome:'unknown'})}));
     });
 
     it("navigates explicit bounds but cancels a pending fit on a human gesture", async () => {

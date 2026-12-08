@@ -137,7 +137,7 @@ Longitude (X) and latitude (Y) are WGS84 degrees. Optional height is **centimete
 
 ## Actions and integration
 
-The same domain operations are exposed as `viewer_drawing_list`, `viewer_drawing_objects`, `viewer_drawing_branch`, `viewer_drawing_read`, `viewer_drawing_edit`, `viewer_drawing_workspace`, `viewer_drawing_history`, `viewer_drawing_tool`, `viewer_drawing_presentation` and `viewer_drawing_transfer`. The catalog describes exact schemas. `viewer_drawing_tool` distinguishes `finish` (pause with resume context) from `done` (end editing and release the handles), and supports `continue` after midpoint curve editing. Insert/author edit operations optionally accept `strokeToleranceMeters` for the same native freehand filter; omit it to preserve supplied coordinates. Supplying both `points` and `curves` replaces that complete control sequence and its curve map. Remote MCP targets a registered browser viewer; document WebMCP dispatches the same declarations. New/open drawing choices also appear in the omnibar.
+The same domain operations are exposed as `viewer_drawing_state`, `viewer_drawing_editor`, `viewer_drawing_list`, `viewer_drawing_objects`, `viewer_drawing_branch`, `viewer_drawing_read`, `viewer_drawing_edit`, `viewer_drawing_workspace`, `viewer_drawing_history`, `viewer_drawing_tool`, `viewer_drawing_presentation` and `viewer_drawing_transfer`. The catalog describes exact schemas. `viewer_drawing_tool` distinguishes `finish` (pause with resume context) from `done` (end editing and release the handles), and supports `continue` after midpoint curve editing. Insert/author edit operations optionally accept `strokeToleranceMeters` for the same native freehand filter; omit it to preserve supplied coordinates. Supplying both `points` and `curves` replaces that complete control sequence and its curve map. Remote MCP targets a registered browser viewer; document WebMCP dispatches the same declarations. New/open drawing choices also appear in the omnibar.
 
 Read objects to obtain their native revision before editing. `viewer_drawing_list` returns one `activeTarget` (`mapId`, accepted `revision`, `draftRevision`). Pass it as `target` for New/Open/Select; Save/Discard/Close/Rename/Delete use the explicitly captured document target. There are no membership arrays or save-layout options. History requires an active document and accepted revision. Background edits save directly without allocating editor history. A batch is atomic within a document; stale revisions are rejected. Object rows and source reads are paged; source `nextOffset` counts UTF-16 code units. Continue at the returned offset and revision.
 
@@ -145,9 +145,49 @@ Read objects to obtain their native revision before editing. `viewer_drawing_lis
 
 Object/branch reads accept a stable `viewId` or `measurementBasis: ground | physical` and return the resolved basis. Omitted context deterministically uses physical measurements; conflicting view/basis requests fail. `viewer_drawing_tool` exposes `height`/`map` placement and independent vertex heights, without plane or Rebind fields.
 
-Large imports/replacements use begin/append/commit/cancel/status transfers with ordered UTF-16 offsets and complete Unicode scalar boundaries. Staging permits four slots, at most 32 MiB of UTF-8 per document and 64 MiB in aggregate, expiring after five minutes. Chunk frames are bounded below the relay’s 64 KiB request limit; results retain the 256 KiB limit. No browser file picker is required for these operations. Errors have structured codes/reasons. Native prepare/commit separates validation from publication. Cancellation or a stale raw revision before commit cancels the prepared candidate; after commit, the response reports the applied result when known. Cancellation of a committing transfer waits for that outcome. An unknown transport outcome requires rereading state before retrying.
+Large imports/replacements use begin/append/commit/cancel/status transfers with ordered UTF-16 offsets and complete Unicode scalar boundaries. Staging permits four slots, at most 32 MiB of UTF-8 per document and 64 MiB in aggregate, expiring after five minutes. Chunk frames are bounded below the relay’s 64 KiB request limit; results retain the 256 KiB limit. No browser file picker is required for these operations. Errors have structured codes/reasons. Native prepare/commit separates validation from publication. Cancellation or a stale raw revision before commit cancels the prepared candidate; after commit, the response reports the applied result when known. The viewer admits one mutation at a time. While commit is running, cancel its MCP request first; once the viewer is idle, transfer cancel waits for the remaining commit work and reports its outcome. An interrupted mutation may already have published and is reported as unknown unless the owner has confirmed its outcome. An unknown transport outcome requires rereading state before retrying.
 
 The tool action accepts the single `snap` boolean; per-type snapping and tolerance arguments have been removed. `mode: "select"` is passive selection/inspection. Use the existing edit/helper actions to enter editing explicitly.
+
+### MCP workflow coverage
+
+| Intent | Public operation |
+| --- | --- |
+| Inspect tool readiness without changing it | `viewer_drawing_state`: active target, mode/interaction, pending object/fields, history, errors, tray and remembered measurement settings |
+| Create an independent document | `viewer_drawing_workspace` → `new`; supply the current `activeTarget` (or `null`) |
+| Place points in the current document | `viewer_drawing_tool` → `start`, then `point` with explicit longitude/latitude/optional height and current `target`; `preview` moves only the cursor tail |
+| Pause, resume, undo the last position, clear, start another object | Tool `finish`, `start`, `backspace`, `clear`, `new`; point-changing commands require a fresh `target` |
+| Bend while placing a line | Tool `bend` with zero-based `segment`, then `continue`; geometry changes use the existing native edit operations |
+| Acquire an actual map position | Tool `resolve` projects a WGS84 `position` into the owning view, returning `resolvedPosition` and `snapTarget` using the same picking, snapping and height constraints as the mouse; `null` means no available position |
+| Accept an acquired position | Pass `resolvedPosition` to tool `point`, or use `viewer_drawing_edit` with the selected native coordinate path; explicit coordinates themselves do not perform a screen hit-test |
+| Construct shapes or filtered pen strokes | `viewer_drawing_edit` → `insert`/`author`; compact controls, optional `strokeToleranceMeters`, all native edit types and one undo step per batch |
+| Show or edit selections | Presentation `select`/`edit`/`dismiss`/`clear`/`read`; obtain target paths from native `branch` control rows |
+| Resolve pending helper fields | Presentation `apply`/`reset` with active `mapId` and accepted `revision`; the existing `viewer_fill` tool can edit visible helper inputs |
+| Show or hide presentation | Presentation `highlight`/`unhighlight`/`fit` and `show`/`collapse`/`hide` |
+| Read, open or format the actual editor draft | `viewer_drawing_editor` → `read`/`open`/`format`, with both target revisions; `convert` explicitly converts edited sampled geometry to ordinary GeoJSON |
+| Replace even invalid editor text | Transfer `begin` with `destination: "draft"` and the active target; commit returns `error` for an invalid draft while the map keeps its accepted source |
+| Import a coordinate file | Transfer `begin` with `kind: "coordinates"`; a new saved GeoJSON document is created, with centimeter heights converted to meters, without retaining raw coordinates |
+| Configure local source visibility, default style, map scale | Existing `viewer_get_controls`/`viewer_set_control` and style discovery: `view.layer`, `view.styleOption`, `view.mapScale` |
+
+`point` also accepts `annotation` for a text-label placement, and `shift` preserves the usual angle constraint. Exact XYZ edits and returned positions retain per-vertex heights; 2D placement uses ground height. `resolve` requires an active tool/editing mode and visible rendered geometry for geometry acquisition. It does not fetch hidden or unloaded geometry. In editing mode select one vertex, curve control or label first; resolution uses its drag context to exclude the edited object, preserve its height in 2D and use its current height on a 3D geometry miss. Native geometry and numeric validation remain authoritative.
+
+`viewer_drawing_editor` reads raw drafts separately from `viewer_drawing_read`'s accepted exports. Both use the same Unicode-safe UTF-16 chunk boundary rules. Draft reads require both revisions on every chunk. Formatting changes the draft and history, not the Save baseline. Invalid drafts cannot be saved or switched away from. Undo into invalid source returns a structured `invalid_draft` error with `outcome: "applied"`: reread the draft, then repair or redo; do not blindly repeat undo.
+
+After a transfer succeeds, `status` and repeated `commit` return the same result. `cancel` releases the slot and reports whether it already applied. Close completed transfers rather than holding their staging buffers. Coordinate conversion is only available for new documents; existing documents use GeoJSON replacement. Geometry batches remain revision checked and atomic. No drawing source or browser-save operation is implemented on the server.
+
+`tests/playwright/tests/drawing-mcp.spec.ts` exercises the entire drawing catalog through real Streamable HTTP MCP → mapget → browser WebSocket, and through the document WebMCP adapter, in Chromium and Firefox. The document API is captured by a test shim; this qualifies the adapter, not native WebMCP support in those browsers. Coverage includes editor repair, exact numbers/Unicode, every edit type and tool mode, curves, live XYZ snapping, measurements, helper fields, persistence/reload, quota failure and rejected stale/invalid input. Browser setup and persistence fault injection are test-only; drawing actions are invoked through MCP, not `ebDebug.executeAction`.
+
+Run against freshly built `static/browser` assets, using an unused local port and the built mapget binary:
+
+```bash
+EB_APP_PORT=58966 EB_MAPGET_CONFIG=tests/playwright/fixtures/mapget-drawing.yaml \
+MAPGET_BIN=/absolute/path/to/mapget EB_MAPGET_MCP_LOCAL=1 EB_PLAYWRIGHT_COVERAGE_DIR="$(mktemp -d)" \
+npm run test:integration -- --project='' --project=firefox --workers=2 \
+  --timeout=120000 --output=/tmp/drawing-mcp-results tests/playwright/tests/drawing-mcp.spec.ts
+node tools/check-drawing-mcp-coverage.mjs /tmp/drawing-mcp-results
+```
+
+The coverage command reads successful per-test attachments and compares them with the deployed catalog. Every drawing action, action/direction variant, tool mode and native edit type must be covered independently for each browser/adapter combination. It complements behavioral assertions; it does not claim exhaustive testing of every numeric geometry or network race.
 
 ## Implementation and limits
 

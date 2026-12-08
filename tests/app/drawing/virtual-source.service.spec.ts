@@ -1729,3 +1729,64 @@ it('formats in the existing worker without rounding integers, saving, or replaci
     f.editors.updateSessionSource(doc.sessionId,'{"unfinished":');await f.docs.format(doc);
     expect(doc.draft).toBe('{"unfinished":');
 });
+
+describe('Drawing MCP lifecycle and draft ownership',()=>{
+    it('awaits implicit creation and placed-point history, while read-only status creates no document',async()=>{
+        const f=toolFixture(),{AppActionRegistry}=await import('../../../app/action/action-registry.service');
+        const registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.docs,f.tools]);
+        expect(await registry.execute('viewer_drawing_state',{})).toMatchObject({active:false,activeTarget:null,pointCount:0});
+        expect(f.docs.documents.size).toBe(0);
+        const start=await registry.execute('viewer_drawing_tool',{action:'start',mode:'polyline',viewId:f.view}) as {activeTarget:unknown};
+        expect(start.activeTarget).toBeTruthy();expect(f.docs.activeDocument?.implicit).toBe(true);
+        await registry.execute('viewer_drawing_tool',{action:'point',target:start.activeTarget,position:[1,2,5]});
+        expect(f.tools.points).toEqual([[1,2,0]]);
+        expect(f.docs.activeDocument?.pendingObject).toBeDefined();
+        await expect(registry.execute('viewer_drawing_tool',{action:'clear',target:start.activeTarget})).rejects.toThrow(/revision/i);
+        await registry.execute('viewer_drawing_tool',{action:'point',target:f.docs.captureTarget(),position:[1.001,2,10]});
+        expect(f.service.sources.get(f.docs.activeId)?.summary.rowCount).toBe(1);
+        await expect(registry.execute('viewer_drawing_tool',{action:'clear',target:start.activeTarget})).rejects.toThrow(/revision/i);
+        expect(f.tools.points).toHaveLength(2);
+        for(let i=0;i<2;i++)await registry.execute('viewer_drawing_tool',{action:'backspace',target:f.docs.captureTarget()});
+        expect(f.tools.points).toEqual([]);expect(f.docs.activeDocument?.pendingObject).toBeUndefined();
+        expect(f.service.sources.get(f.docs.activeId)?.summary.rowCount).toBe(0);
+    });
+    it('retains invalid raw drafts, refuses stale replacement and permits repair without discarding accepted geometry',async()=>{
+        const f=documentFixture(),doc=await f.docs.newDocument();
+        const before=f.service.sources.get(doc.mapId)!.text,target=f.docs.captureTarget()!;
+        await f.docs.replaceDraft(target,'{"broken":');
+        expect(doc.error).toBeTruthy();expect(doc.draft).toBe('{"broken":');expect(f.service.sources.get(doc.mapId)!.text).toBe(before);
+        await expect(f.docs.replaceDraft(target,EMPTY_DRAWING)).rejects.toThrow(/revision/i);
+        await expect(f.docs.format(doc,false)).rejects.toThrow();
+        await f.docs.replaceDraft(f.docs.captureTarget()!,geo('1 2 repaired'));
+        expect(doc.error).toBe('');expect((await f.service.rows(doc.mapId,0,1))[0].description).toBe('repaired');
+        await expect(f.docs.history('undo',doc.mapId,f.service.sources.get(doc.mapId)!.summary.revision)).rejects.toMatchObject({detail:{outcome:'applied',reason:'invalid_draft'}});
+        expect(doc.draft).toBe('{"broken":');expect(doc.error).toBeTruthy();
+    });
+    it('does not report successful formatting when a newer draft wins the worker race',async()=>{
+        const f=documentFixture(),doc=await f.docs.newDocument();
+        let complete!:(value:DrawingReply)=>void;
+        vi.spyOn(f.service,'format').mockImplementationOnce(()=>new Promise(resolve=>complete=resolve));
+        const formatting=f.docs.format(doc,false);
+        await Promise.resolve();
+        f.editors.updateSessionSource(doc.sessionId,'{"newer":');
+        complete({text:EMPTY_DRAWING});
+        await expect(formatting).rejects.toThrow(/changed during formatting/);
+        expect(doc.draft).toBe('{"newer":');
+    });
+    it('does not publish formatting after cancellation and rechecks the active writer after waiting',async()=>{
+        const f=documentFixture(),first=await f.docs.newDocument();
+        let complete!:(value:DrawingReply)=>void;
+        vi.spyOn(f.service,'format').mockImplementationOnce(()=>new Promise(resolve=>complete=resolve));
+        const abort=new AbortController(),before=first.draft,formatting=f.docs.format(first,false,abort.signal);
+        await Promise.resolve();abort.abort();complete({text:'different'});
+        await expect(formatting).rejects.toMatchObject({name:'AbortError'});expect(first.draft).toBe(before);
+        await f.docs.save(first);
+        const second=await f.docs.create('geojson','Second',EMPTY_DRAWING,true,{openEditor:false});
+        let release!:()=>void;first.stopInput=()=>new Promise<void>(resolve=>release=resolve);
+        const replace=f.docs.replaceDraft(f.docs.captureTarget(first.mapId)!,geo('1 2 must-not-publish'));
+        first.stopInput=undefined;await f.docs.selectDocument(second.mapId);release();
+        await expect(replace).rejects.toThrow(/active drawing changed/);
+        expect(f.service.sources.get(first.mapId)!.text).toBe(before);
+    });
+
+});

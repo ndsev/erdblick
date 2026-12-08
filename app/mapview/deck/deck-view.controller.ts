@@ -445,6 +445,12 @@ export abstract class DeckMapView implements IRenderView {
         this.mapViewState.drawingViewBounds.set(this.viewId, () => container.getBoundingClientRect());
         const canvas = this.canvasLayout.createDeckCanvas(container);
         this.mapViewState.drawingViewGeometry.set(this.viewId, {
+            resolve: position => {
+                const viewport=this.deck?.getViewports()[0];if(!viewport)return undefined;
+                const p=viewport.project(this.drawingDisplayPosition(position) as number[]);
+                if(!p.every(Number.isFinite)||p[0]<0||p[0]>viewport.width||p[1]<0||p[1]>viewport.height)return undefined;
+                return this.drawingPosition(p[0],p[1]);
+            },
             project: position => {
                 const viewport = this.deck?.getViewports()[0], bounds = canvas.getBoundingClientRect();
                 if (!viewport) return undefined;

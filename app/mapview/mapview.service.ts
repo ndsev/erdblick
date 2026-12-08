@@ -126,6 +126,8 @@ export class MapViewService implements AppActionContributor {
     /** Renderer-owned projection and focus, valid only for the captured canvas lifetime. */
     readonly drawingViewGeometry = new Map<string, {
         project(position: DrawingPosition): [number, number] | undefined;
+        /** Resolve an automation anchor through the same screen-space placement/snap path as pointer input. */
+        resolve(position: DrawingPosition): DrawingPosition | undefined;
         metersPerPixel(position: DrawingPosition): number | undefined;
         focus(): void;
         improveView?():()=>void;

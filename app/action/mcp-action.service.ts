@@ -43,6 +43,7 @@ interface PendingViewerAction {
     action: string;
     arguments: unknown;
     mutation: boolean;
+    started?: boolean;
     deadline: number;
     controller: AbortController;
     timer: ReturnType<typeof setTimeout>;
@@ -304,6 +305,7 @@ export class McpActionService implements OnDestroy {
                 return;
             }
             try {
+                call.started = true;
                 const result = this.execute(call.action, call.arguments, call.controller.signal);
                 if (result instanceof Promise) {
                     void result.then(value => this.completeResult(call, value), error => this.failCall(call, error));
@@ -340,7 +342,7 @@ export class McpActionService implements OnDestroy {
      */
     private failCall(call: PendingViewerAction, error: unknown): void {
         this.finish(call, undefined, error instanceof ViewerActionFailure ? error.detail
-            : { code: "internal_error", message: "Viewer action failed", outcome: call.mutation ? "unknown" : "not_applied" });
+            : { code: "internal_error", message: "Viewer action failed", outcome: call.mutation ? "unknown" : "not_applied" }, true, true);
     }
 
     /**
@@ -350,8 +352,13 @@ export class McpActionService implements OnDestroy {
      * send=false is used while disconnecting or destroying this service.
      * Aborting requests cooperative cancellation; it cannot undo owner side effects.
      */
-    private finish(call: PendingViewerAction, result?: unknown, error?: ViewerActionError, send = true): void {
+    private finish(call: PendingViewerAction, result?: unknown, error?: ViewerActionError, send = true, ownerOutcome = false): void {
         if (this.pending.get(call.callId) !== call) return;
+
+        // Cancellation is cooperative. An executing owner may already have published,
+        // so interrupted mutations cannot truthfully promise that nothing changed.
+        if(!ownerOutcome && call.started && call.mutation && error?.outcome==='not_applied' && ['cancelled','timeout','disconnected'].includes(error.code))
+            error={...error,outcome:'unknown'};
 
         this.pending.delete(call.callId);
         clearTimeout(call.timer);
