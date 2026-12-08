@@ -667,7 +667,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .field("defaultValue", &FeatureStyleOption::defaultValue_) // Ensure correct binding/conversion for YAML::Node
         .field("description", &FeatureStyleOption::description_)
         .field("internal", &FeatureStyleOption::internal_)
-        .field("selectsFeatures", &FeatureStyleOption::selectsFeatures_);
+        .field("restrictsPointRulesToSelection", &FeatureStyleOption::restrictsPointRulesToSelection_);
 
     ////////// FeatureStylePreset
     em::value_object<FeatureStylePresetValue>("FeatureStylePresetValue")

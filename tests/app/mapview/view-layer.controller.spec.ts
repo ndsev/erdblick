@@ -223,7 +223,7 @@ describe("ViewLayerController", () => {
         const controller = Object.create(ViewLayerController.prototype) as any;
         const layer = {key: "Munich/Lane"};
         const style = {id: "Lanes", options: [
-            {id: "selected", selectsFeatures: true, defaultValue: true}, {id: "color"}
+            {id: "selected", restrictsPointRulesToSelection: true, defaultValue: true}, {id: "color"}
         ]};
         controller.mapInfo = {maps: {getLayerStyleOptions: vi.fn(() => undefined)}};
         const initial = controller.styleBindings(layer, style);

@@ -77,8 +77,8 @@ export type FeatureStyleOptionWithStringType = {
     defaultValue: any,
     description: string,
     internal: boolean,
-    /** True when a point rule names this option as its coverage switch. */
-    selectsFeatures?: boolean
+    /** When enabled, limits the point rules that reference this option to inspected features. */
+    restrictsPointRulesToSelection?: boolean
 };
 
 /** A loaded style value and its metadata; its lifecycle owner releases the native handle. */

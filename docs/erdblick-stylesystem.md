@@ -391,6 +391,11 @@ detail. Selecting a vertex or one of its readings draws the eligible points
 along the same feature. Closing its inspection releases that coverage.
 When the switch is off, the rule follows the usual viewport and LOD.
 
+Use `mode: selection` to paint a selection highlight, such as the outline around
+a clicked lane. Use `selected-feature-option` on an ordinary point rule to draw
+all the curvature arrows for that inspected lane. The same arrows can return to
+every visible lane when the option is switched off.
+
 For example, a rule with `selected-feature-option: selectedOnly` and
 `filter: showCurvature or selectedOnly` can be used in both places. A preset
 that enables curvature everywhere sets `showCurvature` to true and

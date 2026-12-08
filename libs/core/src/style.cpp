@@ -564,7 +564,7 @@ FeatureLayerStyle::FeatureLayerStyle(SharedUint8Array const& yamlArray)
                     rules_.pop_back();
                     continue;
                 }
-                declared->selectsFeatures_ = true;
+                declared->restrictsPointRulesToSelection_ = true;
             }
             parsed.assignRenderRuleIndices(renderRuleIndex);
         } catch (std::exception const& e) {

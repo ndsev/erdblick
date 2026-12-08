@@ -989,7 +989,7 @@ export class ViewLayerController {
             this.viewIndex, mapgetLayer.mapId, mapgetLayer.layerId, style.id
         ) ?? {};
         for (const option of style.options) {
-            if (option.selectsFeatures && bindings[option.id] === undefined)
+            if (option.restrictsPointRulesToSelection && bindings[option.id] === undefined)
                 bindings[option.id] = option.defaultValue;
         }
         return bindings;
@@ -1008,7 +1008,7 @@ export class ViewLayerController {
         let slot = `${mapgetLayer.key}/regular/${style.id}`;
         if (bindings) {
             for (const option of style.options) {
-                if (option.selectsFeatures && bindings[option.id] === true)
+                if (option.restrictsPointRulesToSelection && bindings[option.id] === true)
                     slot += `/selected/${encodeURIComponent(option.id)}`;
             }
         }
@@ -1168,7 +1168,7 @@ export class ViewLayerController {
                     const selectedHost = group.kind === "selected-feature";
                     // Most styles have no selected-host rules. Skip their WASM plans,
                     // option hashes and presence scans on ordinary selection changes.
-                    if (selectedHost && !style.options.some(option => option.selectsFeatures)) continue;
+                    if (selectedHost && !style.options.some(option => option.restrictsPointRulesToSelection)) continue;
                     if (!this.hasInteractionLayerAffinity(
                         style,
                         mapgetLayer.layerId
@@ -1177,7 +1177,7 @@ export class ViewLayerController {
                     }
                     const bindings = this.styleBindings(mapgetLayer, style);
                     if (selectedHost && !style.options.some(option =>
-                        option.selectsFeatures && bindings[option.id] === true)) continue;
+                        option.restrictsPointRulesToSelection && bindings[option.id] === true)) continue;
                     const options = group.color ? {...bindings, selectableFeatureHighlightColor: group.color} : bindings;
                     const remoteAllowed = group.kind !== "hover" ||
                         this.inspection.remoteHoverHighlightAllowed;
