@@ -1950,7 +1950,7 @@ export class MapTileStreamService implements OnDestroy {
             signal?.throwIfAborted();
             let featureId = feature.featureId;
             const numericEntry = feature.attributeIndex !== undefined || feature.relationIndex !== undefined || feature.validityIndex !== undefined;
-            const point = "mapTileKey" in feature ? feature.shapePoint : undefined;
+            const point = "shapePoint" in feature ? feature.shapePoint : undefined;
             if (point) {
                 if (numericEntry || parseFeatureInspectionTarget(featureId).scope !== "feature")
                     rejectAction("Supply shapePoint with the base feature ID and its partition.", "invalid_arguments");

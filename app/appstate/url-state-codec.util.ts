@@ -66,7 +66,9 @@ export function firstParamValue(params: Params, key: string): string | undefined
 
 /**
  * Encode one compact URL component. JavaScript leaves '~' untouched in a URI,
- * but the selection and style formats use it to separate neighbouring values.
+ * but the compact grammar uses it to separate neighbouring values. Datasources
+ * supply free-form map names and string feature-ID parts (e.g. branch~24); styles
+ * can also supply option IDs containing it. Encode the token before joining the list.
  */
 export function encodeUrlToken(value: string): string {
     return encodeURIComponent(value).replaceAll("~", "%7E");

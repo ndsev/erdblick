@@ -1434,31 +1434,12 @@ See [Style System](erdblick-stylesystem.md).
 - Successful negative values with a positive TTL are refreshable; values with
   no positive TTL remain durable for the lifetime of their owner.
 
-## Protocol migration
+## Native and browser compatibility
 
-The current tile-stream format is 6.3.0. Canonical schema field multiplicity
-extends simfil's static dictionary and shifts mapget's static field IDs. Readers
-reject older major/minor stream versions before interpreting payload fields;
-an older dictionary must not decode new payloads, or vice versa. MapSchema codec
-7 and SchemaPool codec 4 use canonical columns and arenas and reject older schema
-artifacts. Rebuild native
-producers and browser WASM together as described under [Build and test](#build-and-test).
-
-Protocol 6.2.0 introduced schema `rawValue` metadata and its corresponding static
-dictionary shift. It is a historical format, not a compatible reader for 6.3
-payloads.
-
-Protocol 6.0.0 requires the exact installed MapSchema for model decoding and
-preserves scalar types through native subset copying. Fetch schema artifacts
-before decoding dependent tiles; older binary frames are incompatible. This does
-not rename persisted AppState, configuration or URL keys.
-
-Protocol 4 and stylesheet schema 2 are clean breaks. Protocol 4 removes subset
-delivery epochs in favor of complete pending snapshots; no epoch-bearing
-compatibility parser exists. Old staged cache blobs, stage-suffixed keys, LOD
-fields, `TileSearchResultLayer`, and full-feature visualizer APIs must not be
-reintroduced as compatibility paths. The URL decoder may discard an old stage
-suffix solely to restore older links.
+Build mapget and the browser WASM reader from the same dependency revision. The
+reader checks the stream version and obtains the producer's schema before
+decoding its tiles. The wire version is defined by `TileLayerStream::CurrentProtocolVersion`
+in mapget. The [build instructions](#build-and-test) cover both halves.
 
 ## Tile warnings and transient datasource recovery
 
