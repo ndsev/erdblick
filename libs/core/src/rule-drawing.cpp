@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <limits>
 #include <type_traits>
 
@@ -110,6 +111,46 @@ auto choices(std::initializer_list<std::pair<std::string_view, Enum>> list)
     };
 }
 
+/**
+ * YAML already carries typed numbers, booleans and sequences. Fixed-size
+ * geometry vectors and label boxes use the same component order as the
+ * projected arrays. Named choices and colours share the expression decoder.
+ */
+template<class T, class Decode>
+void readDrawingLiteral(YAML::Node const& node, T& dest, Decode const& decode)
+{
+    if constexpr (std::is_same_v<T, glm::dvec3>) {
+        auto parts = node.as<std::array<double, 3>>();
+        dest = {parts[0], parts[1], parts[2]};
+    } else if constexpr (std::is_same_v<T, std::array<float, 4>>) {
+        if (node.IsScalar()) {
+            dest.fill(node.as<float>());
+        } else if (node.size() == 2) {
+            auto pair = node.as<std::array<float, 2>>();
+            dest = {pair[0], pair[1], pair[0], pair[1]};
+        } else {
+            dest = node.as<T>();
+        }
+    } else if constexpr (std::is_same_v<T, std::optional<std::pair<float, float>>>) {
+        dest = node.as<std::pair<float, float>>();
+    } else if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, std::optional<bool>>) {
+        bool flag;
+        if (YAML::convert<bool>::decode(node, flag))
+            decode(Value::make(flag), dest);
+        else
+            decode(Value::make(node.as<std::string>()), dest); // point-shape selects the outline.
+    } else if constexpr (std::is_arithmetic_v<T>) {
+        dest = node.as<T>();
+    } else {
+        auto text = node.as<std::string>();
+        if constexpr (std::is_same_v<T, FeatureStyleRule::LengthUnit>)
+            std::ranges::transform(text, text.begin(), [](unsigned char ch) {
+                return static_cast<char>(std::tolower(ch));
+            });
+        decode(Value::make(std::move(text)), dest);
+    }
+}
+
 auto tangentMode()
 {
     using M = FeatureStyleRule::TangentMode;
@@ -143,14 +184,17 @@ std::vector<FeatureStyleRule::DrawingProperty> const& FeatureStyleRule::drawingP
         std::vector<DrawingProperty> result;
         auto field = [&](std::string name, auto access, auto decode)
         {
-            result.push_back(
-                {std::move(name),
-                 [=](FeatureStyleRule& out, FeatureStyleRule const& base, Value const& v)
-                 {
-                     auto& dest = access(out);
-                     dest = access(base);
-                     return v.isa(Type::Null) || v.isa(Type::Undef) || decode(v, dest);
-                 }});
+            result.push_back({
+                .key = std::move(name),
+                .readLiteral = [access, decode](FeatureStyleRule& rule, YAML::Node const& node) {
+                    readDrawingLiteral(node, access(rule), decode);
+                },
+                .assign = [access, decode](FeatureStyleRule& out, FeatureStyleRule const& base, Value const& v) {
+                    auto& dest = access(out);
+                    dest = access(base);
+                    return v.isa(Type::Null) || v.isa(Type::Undef) || decode(v, dest);
+                }
+            });
         };
         auto member = [&](std::string name, auto ptr, auto decode)
         {
@@ -166,6 +210,18 @@ std::vector<FeatureStyleRule::DrawingProperty> const& FeatureStyleRule::drawingP
                 [ptr](auto& rule) -> auto& { return rule.tangent_.*ptr; },
                 decode);
         };
+        // These properties read their projected values in a renderer accessor.
+        // Labels can consume several values and z-index groups keep their type.
+        auto projected = [&](std::string key, std::string FeatureStyleRule::* expression,
+                             DrawingProperty::ReadLiteral readLiteral = {}) {
+            result.push_back({.key = std::move(key), .readLiteral = std::move(readLiteral),
+                              .assign = {}, .expressionMember = expression});
+        };
+        // A colour includes an alpha channel. Read it before an explicit opacity.
+        projected("color", &FeatureStyleRule::colorExpression_,
+            [](FeatureStyleRule& rule, YAML::Node const& literal) {
+                rule.color_ = Color(literal.as<std::string>()).toFVec4();
+            });
         field(
             "opacity",
             [](auto& r) -> auto& { return r.color_.a; },
@@ -296,6 +352,21 @@ std::vector<FeatureStyleRule::DrawingProperty> const& FeatureStyleRule::drawingP
         tangent("thickness", &PointTangent::thickness, numeric(0));
         tangent("length-unit", &PointTangent::lengthUnit, units());
         tangent("thickness-unit", &PointTangent::thicknessUnit, units());
+        projected("arrow", &FeatureStyleRule::arrowExpression_,
+            [](FeatureStyleRule& rule, YAML::Node const& literal) {
+                if (auto arrow = parseArrowMode(literal.as<std::string>()))
+                    rule.arrow_ = *arrow;
+            });
+        projected("min-lod", &FeatureStyleRule::minimumLodExpression_);
+        projected("polygon-height", &FeatureStyleRule::polygonHeightExpression_,
+            [](FeatureStyleRule& rule, YAML::Node const& literal) { rule.polygonHeight_ = literal.as<double>(); });
+        projected("z-index", &FeatureStyleRule::zIndexExpression_,
+            [](FeatureStyleRule& rule, YAML::Node const& literal) { rule.zIndex_ = literal.as<double>(); });
+        projected("z-index-group", &FeatureStyleRule::zIndexGroupExpression_);
+        projected("icon-url", &FeatureStyleRule::iconUrlExpression_,
+            [](FeatureStyleRule& rule, YAML::Node const& literal) { rule.iconUrl_ = literal.as<std::string>(); });
+        projected("label-text", &FeatureStyleRule::labelTextExpression_,
+            [](FeatureStyleRule& rule, YAML::Node const& literal) { rule.labelText_ = literal.as<std::string>(); });
         return result;
     }();
     return properties;
@@ -315,39 +386,35 @@ std::vector<std::string> const& FeatureStyleRule::drawingExpressionProperties()
 
 void FeatureStyleRule::parseDrawingProperties(YAML::Node const& yaml)
 {
-    if (auto shape = yaml["point-shape"])
-        squareOutline_ = shape.as<std::string>() == "square-outline";
-    if (auto mode = yaml["point-tangent-mode"]) {
-        tangentMode()(Value::make(mode.as<std::string>()), tangent_.mode);
-        usesPointTangent_ = true;
-    }
-    if (yaml["point-tangent-mode-expression"])
-        usesPointTangent_ = true;
-    if (auto n = yaml["point-tangent-angle"])
-        tangent_.angle = n.as<double>();
-    if (auto n = yaml["point-tangent-length"])
-        tangent_.length = n.as<float>();
-    if (auto n = yaml["point-tangent-thickness"])
-        tangent_.thickness = n.as<float>();
-    if (auto u = yaml["point-tangent-length-unit"])
-        units()(Value::make(u.as<std::string>()), tangent_.lengthUnit);
-    if (auto u = yaml["point-tangent-thickness-unit"])
-        units()(Value::make(u.as<std::string>()), tangent_.thicknessUnit);
     auto const& properties = drawingProperties();
     for (size_t index = 0; index < properties.size(); ++index) {
         auto const& key = properties[index].key;
         auto expression = yaml[key + "-expression"];
         if (!expression && !yaml[key])
             continue;
+        auto const& property = properties[index];
+        if (auto literal = yaml[key]; literal && property.readLiteral)
+            property.readLiteral(*this, literal);
+        if (key == "point-tangent-mode")
+            usesPointTangent_ = true;
+        if (key == "opacity")
+            hasExplicitOpacity_ = true;
+        if (auto slot = property.expressionMember) {
+            (this->*slot) = expression ? expression.as<std::string>() : std::string{};
+            if (key == "color")
+                hasExplicitColor_ = true;
+            continue;
+        }
         std::erase_if(
             drawingExpressions_,
             [&](auto const& binding) { return binding.first == index; });
         if (expression) {
-            if (key == "opacity")
-                hasExplicitOpacity_ = true;
             drawingExpressions_.emplace_back(index, expression.as<std::string>());
         }
     }
+    // A single dash length specifies an equal gap unless the author supplies one.
+    if (yaml["dash-length"] && !yaml["dash-gap"])
+        dashGap_ = dashLength_;
 }
 
 void FeatureStyleRule::resolveDrawingProperties(BoundEvalFun const& eval, FeatureStyleRule& target)

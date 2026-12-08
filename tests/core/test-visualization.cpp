@@ -2513,6 +2513,7 @@ rules:
     label-background-padding: [1, 2, 3, 4]
     label-background-border-radius: [4, 3, 2, 1]
     label-text-anchor: start
+    label-pixel-offset: [0, -24]
     label-alignment-baseline: bottom
     label-line-height: 1.25
     label-word-break: break-all
@@ -2538,6 +2539,8 @@ rules:
     CHECK(rule.labelBackgroundPadding() == expectedPadding);
     CHECK(rule.labelBackgroundBorderRadius() == expectedRadii);
     CHECK(rule.labelTextAnchor() == FeatureStyleRule::LabelTextAnchor::Start);
+    auto const expectedOffset = std::pair{0.0F, -24.0F};
+    CHECK(rule.labelPixelOffset() == expectedOffset);
     CHECK(rule.labelAlignmentBaseline() ==
         FeatureStyleRule::LabelAlignmentBaseline::Bottom);
     CHECK(rule.labelLineHeight() == 1.25F);
@@ -2878,6 +2881,42 @@ vertical-offset: 3.0
 )");
     FeatureStyleRule rule(yaml, 0);
     REQUIRE(rule.offset() == glm::dvec3(2.0, 0.0, 3.0));
+}
+
+TEST_CASE("A leaf can replace either kind of inherited drawing expression with a literal", "[erdblick.style]")
+{
+    FeatureStyleRule rule(YAML::Load(R"(
+geometry: line
+width-expression: lineWidth
+arrow-expression: travelDirection
+label-text-expression: roadName
+all-of:
+  - width: 3
+    arrow: none
+    label-text: local road
+  - width: 2
+    width-expression: alternateWidth
+)"), 0);
+    auto const& literal = rule.subRules().at(0);
+    CHECK(literal.expressionUses().empty());
+    CHECK(literal.width() == 3.F);
+    CHECK(literal.arrow({}, FeatureStyleRule::ForwardArrow) == FeatureStyleRule::NoArrow);
+    CHECK(literal.labelText({}) == "local road");
+
+    auto const& inherited = rule.subRules().at(1);
+    auto projected = inherited;
+    BoundEvalFun resolve;
+    resolve.eval_ = [](std::string const& expression) {
+        if (expression == "alternateWidth") return simfil::Value::make(7);
+        if (expression == "travelDirection") return simfil::Value::make(std::string("backward"));
+        return simfil::Value::make(std::string("Main Street"));
+    };
+    inherited.resolveDrawingProperties(resolve, projected);
+    CHECK(projected.width() == 7.F);
+    CHECK(projected.arrow(resolve) == FeatureStyleRule::BackwardArrow);
+    CHECK(projected.labelText(resolve) == "Main Street");
+    inherited.resolveDrawingProperties({}, projected);
+    CHECK(projected.width() == 2.F);
 }
 
 TEST_CASE("FeatureStyleRuleOffsetOverridesLateralOffset", "[erdblick.style]")

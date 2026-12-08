@@ -168,7 +168,9 @@ nlohmann::ordered_json const& styleAuthoringSchema()
     })catalog");
     auto& fields = catalog["records"]["rule"];
     for (auto const& key : FeatureStyleRule::drawingExpressionProperties()) {
-        fields[key + "-expression"] = {{"kind", "expression"}, {"group", fields.at(key).at("group")}};
+        auto expressionKey = key + "-expression";
+        if (!fields.contains(expressionKey))
+            fields[expressionKey] = {{"kind", "expression"}, {"group", fields.at(key).at("group")}};
     }
     return catalog;
     }();

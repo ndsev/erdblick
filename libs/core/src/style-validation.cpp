@@ -1987,14 +1987,6 @@ bool validateStyleRuleYamlImpl(
     markInvalid(validateExpression(ruleYaml, "filter", true, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateExpression(ruleYaml, "attribute-filter", false, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateExpression(ruleYaml, "point-filter", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "color-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "arrow-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "min-lod-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "polygon-height-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "z-index-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "z-index-group-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "icon-url-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "label-text-expression", false, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateColorScale(ruleYaml, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateWidthScale(ruleYaml, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateGlow(ruleYaml, rulePath, report, sourceRuleIndex));

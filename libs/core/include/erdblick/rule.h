@@ -607,8 +607,14 @@ public:
 private:
     struct DrawingProperty {
         std::string key;
+        using ReadLiteral = std::function<void(FeatureStyleRule&, YAML::Node const&)>;
+        ReadLiteral readLiteral;
         std::function<bool(FeatureStyleRule&, FeatureStyleRule const&, simfil::Value const&)> assign;
+        // A renderer accessor can consume a projection lazily (e.g. label text or
+        // a typed z-index group). The planner and YAML parser still use this table.
+        std::string FeatureStyleRule::* expressionMember = nullptr;
     };
+    static std::optional<Arrow> parseArrowMode(std::string_view spelling);
     static std::vector<DrawingProperty> const& drawingProperties();
     void parseDrawingProperties(YAML::Node const& yaml);
     std::vector<std::pair<size_t, std::string>> drawingExpressions_;
