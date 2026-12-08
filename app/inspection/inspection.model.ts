@@ -23,6 +23,16 @@ export const DEFAULT_HIGHLIGHT_COLORS = [
     "#58cf08"
 ]
 
+/** Click target metadata emitted by C++ for propagated scalar value pills. */
+export interface InspectionValueBubble {
+    label: string;
+    targetNodeId?: string;
+    hoverTargetNodeId?: string;
+    kind?: string;
+    colorKey?: string;
+    children?: InspectionValueBubble[];
+}
+
 /** Canonical frontend selection identity for one feature inside one map tile. */
 export interface TileFeatureId {
     featureId: string;

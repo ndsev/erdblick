@@ -50,6 +50,7 @@ import {
     visibleIndexForNodeId
 } from "./inspection-tree-expansion.model";
 import { expandPathToFirstHighlightedRow } from "./inspection-tree-highlight.util";
+import { InspectionValuePopover } from "./inspection-value-popover.controller";
 import { inspectionValueBubbleClasses } from "./inspection-value-bubble.presentation";
 
 /** Column definition used by the inspection tree's generic table renderer. */
@@ -160,14 +161,11 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     private destroyed = false;
     private resizeObserver?: ResizeObserver;
     private scrollerRecalcFrame?: number;
-    private valueBubblePopoverHost?: HTMLElement;
-    private valueBubblePopoverElement?: HTMLDivElement;
-    private valueBubblePopoverFrame?: number;
     private readonly inspectionHtmlCache = new Map<string, InspectionHtmlPresentation | null>();
-    private readonly valueBubblePopoverGapPx = 8;
-    private readonly valueBubblePopoverMarginPx = 4;
-    private readonly valueBubblePopoverMaxWidthPx = 1024;
-    private readonly valueBubblePopoverPreferredWidthPx = 720;
+    private readonly valuePopover = new InspectionValuePopover(
+        value => this.formattedInspectionHtml(value),
+        bubble => this.valueBubbleClasses(bubble)
+    );
     private readonly onWindowResize = () => this.scheduleScrollerRecalc();
     private readonly onDockResizePauseStart = () => {
         this.dockFreezeRequested = true;
@@ -306,13 +304,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
             window.cancelAnimationFrame(this.scrollerRecalcFrame);
             this.scrollerRecalcFrame = undefined;
         }
-        if (this.valueBubblePopoverFrame !== undefined) {
-            window.cancelAnimationFrame(this.valueBubblePopoverFrame);
-            this.valueBubblePopoverFrame = undefined;
-        }
-        this.valueBubblePopoverHost?.remove();
-        this.valueBubblePopoverHost = undefined;
-        this.valueBubblePopoverElement = undefined;
+        this.valuePopover.destroy();
         this.subscriptions.forEach(s => s.unsubscribe());
     }
 
@@ -627,12 +619,12 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
             return;
         }
         if (this.shouldShowValueBubbles(rowNode, rowData)) {
-            this.showValueBubblePopover(cell, rowData["valueBubbles"]);
+            this.valuePopover.showBubbles(cell, rowData["valueBubbles"]);
             return;
         }
         const formatted = this.formattedInspectionHtml(rowData["value"]);
         if (formatted) {
-            this.showHtmlValuePopover(cell, formatted);
+            this.valuePopover.showHtml(cell, formatted);
         }
     }
 
@@ -641,7 +633,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         if (colKey !== "value") {
             return;
         }
-        this.hideValueBubblePopover();
+        this.valuePopover.hide();
     }
 
     /** Caches sanitized HTML parsing because template predicates run repeatedly during change detection. */
@@ -658,153 +650,6 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         );
         this.inspectionHtmlCache.set(value, presentation ?? null);
         return presentation;
-    }
-
-    /** Builds a non-interactive formatted HTML preview in the shared body-level popover. */
-    private showHtmlValuePopover(cell: HTMLElement, presentation: InspectionHtmlPresentation): void {
-        const content = document.createElement("div");
-        content.className = "inspection-value-html-popover-content";
-        content.innerHTML = presentation.html;
-        this.showValuePopoverContent(cell, content);
-    }
-
-    /** Builds the value-bubble popover in document.body so undocked dialogs cannot clip it. */
-    private showValueBubblePopover(cell: HTMLElement, bubbles: any[]): void {
-        const content = document.createElement("div");
-        content.className = "inspection-value-bubble-popover-content";
-        for (const bubble of bubbles) {
-            content.appendChild(this.createValueBubblePopoverNode(bubble));
-        }
-        this.showValuePopoverContent(cell, content);
-    }
-
-    /** Installs and positions content in the singleton body-level value popover. */
-    private showValuePopoverContent(cell: HTMLElement, content: HTMLElement): void {
-        const container = this.ensureValueBubblePopoverElement();
-        container.replaceChildren(content);
-        container.style.visibility = "hidden";
-        container.style.display = "block";
-        container.style.width = "";
-        container.style.maxWidth = `${this.valueBubblePopoverPreferredWidthPx}px`;
-        this.alignValueBubblePopover(cell);
-        if (this.valueBubblePopoverFrame !== undefined) {
-            window.cancelAnimationFrame(this.valueBubblePopoverFrame);
-        }
-        this.valueBubblePopoverFrame = window.requestAnimationFrame(() => {
-            this.valueBubblePopoverFrame = undefined;
-            this.alignValueBubblePopover(cell);
-        });
-    }
-
-    /** Returns the singleton body-level popover element used for structured value previews. */
-    private ensureValueBubblePopoverElement(): HTMLDivElement {
-        if (this.valueBubblePopoverElement) {
-            return this.valueBubblePopoverElement;
-        }
-        const element = document.createElement("div");
-        element.className = "inspection-value-bubble-popover";
-        element.style.display = "none";
-        const host = document.createElement("inspection-tree");
-        host.className = "inspection-value-bubble-popover-host";
-        host.appendChild(element);
-        document.body.appendChild(host);
-        this.valueBubblePopoverHost = host;
-        this.valueBubblePopoverElement = element;
-        return element;
-    }
-
-    /** Converts one bubble tree to non-interactive popover DOM while reusing normal bubble styling. */
-    private createValueBubblePopoverNode(bubble: any): HTMLElement {
-        if (this.hasBubbleChildren(bubble)) {
-            const group = document.createElement("span");
-            group.className = "inspection-value-bubble-group inspection-value-bubble-popover-group";
-            for (const child of bubble.children) {
-                group.appendChild(this.createValueBubblePopoverLeaf(child));
-            }
-            return group;
-        }
-        return this.createValueBubblePopoverLeaf(bubble);
-    }
-
-    /** Converts one leaf bubble to a styled non-interactive popover item. */
-    private createValueBubblePopoverLeaf(bubble: any): HTMLElement {
-        const item = document.createElement("span");
-        const formatted = this.formattedInspectionHtml(bubble?.label);
-        if (formatted) {
-            item.classList.add("inspection-value-html-popover-content");
-            item.innerHTML = formatted.html;
-            return item;
-        }
-        item.classList.add("inspection-value-bubble", "inspection-value-bubble-popover-item");
-        for (const [className, enabled] of Object.entries(this.valueBubbleClasses(bubble))) {
-            if (enabled) {
-                item.classList.add(className);
-            }
-        }
-        item.textContent = this.valueBubbleDisplayText(bubble);
-        return item;
-    }
-
-    /** Hides and detaches transient state for the body-level value-bubble popover. */
-    private hideValueBubblePopover(): void {
-        if (this.valueBubblePopoverFrame !== undefined) {
-            window.cancelAnimationFrame(this.valueBubblePopoverFrame);
-            this.valueBubblePopoverFrame = undefined;
-        }
-        if (this.valueBubblePopoverElement) {
-            this.valueBubblePopoverElement.style.display = "none";
-        }
-    }
-
-    /** Repositions the value popover to the left of the inspected value cell without covering it. */
-    private alignValueBubblePopover(cell: HTMLElement): void {
-        const container = this.valueBubblePopoverElement;
-        if (!container || container.style.display === "none") {
-            return;
-        }
-        const cellRect = cell.getBoundingClientRect();
-        const desiredWidth = Math.min(
-            container.scrollWidth || this.valueBubblePopoverPreferredWidthPx,
-            this.valueBubblePopoverMaxWidthPx
-        );
-        const placement = this.calculateValueBubblePopoverPlacement(cellRect, desiredWidth);
-        container.style.maxWidth = `${placement.maxWidth}px`;
-        if (placement.width === undefined) {
-            container.style.width = "";
-        } else {
-            container.style.width = `${placement.width}px`;
-        }
-        const top = Math.min(
-            Math.max(this.valueBubblePopoverMarginPx, cellRect.top + cellRect.height / 2 - container.offsetHeight / 2),
-            Math.max(this.valueBubblePopoverMarginPx, window.innerHeight - container.offsetHeight - this.valueBubblePopoverMarginPx)
-        );
-        container.style.left = `${placement.left}px`;
-        container.style.top = `${top}px`;
-        container.style.visibility = "visible";
-    }
-
-    /** Computes left-side placement and width for a value bubble popover without overlapping the source cell. */
-    private calculateValueBubblePopoverPlacement(cellRect: DOMRect, desiredWidth: number): {
-        left: number;
-        maxWidth: number;
-        width: number | undefined;
-    } {
-        const leftSpace = Math.max(1, cellRect.left - this.valueBubblePopoverGapPx - this.valueBubblePopoverMarginPx);
-        const maxWidth = Math.max(1, Math.min(this.valueBubblePopoverMaxWidthPx, leftSpace));
-        const width = desiredWidth > maxWidth ? maxWidth : undefined;
-        const renderedWidth = width ?? Math.min(desiredWidth, maxWidth);
-        const left = Math.max(
-            this.valueBubblePopoverMarginPx,
-            Math.min(
-                cellRect.left - renderedWidth - this.valueBubblePopoverGapPx,
-                window.innerWidth - renderedWidth - this.valueBubblePopoverMarginPx
-            )
-        );
-        return {
-            left,
-            maxWidth,
-            width
-        };
     }
 
     /** Shows summary bubbles only while their source children are collapsed. */

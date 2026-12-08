@@ -26,18 +26,8 @@ import {
     type ShapePointSampleLocator,
     type NamedFeatureReference
 } from "./feature-identity.model";
-import { InspectionPanelModel } from "./inspection.model";
+import { InspectionPanelModel, type InspectionValueBubble } from "./inspection.model";
 import { Column, FeatureFilterOptions, InspectionTreeComponent } from "./inspection-tree.component";
-
-/** Click target metadata emitted by C++ for propagated scalar value pills. */
-interface InspectionValueBubble {
-    label: string;
-    targetNodeId?: string;
-    hoverTargetNodeId?: string;
-    kind?: string;
-    colorKey?: string;
-    children?: InspectionValueBubble[];
-}
 
 /** Non-interactive key-column badge emitted by C++ for node metadata. */
 interface InspectionKeyBubble {
