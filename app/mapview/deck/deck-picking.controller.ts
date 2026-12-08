@@ -15,7 +15,7 @@ import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.
 import type { FeaturePickTarget } from "../../inspection/feature-identity.model";
 import { hoverTargetsEqual } from "../../mapdata/feature-inspection.adapter";
 import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-view.model";
-import { DeckGltfNodeLayer } from "./deck-gltf-node.layer";
+import { DeckGltfNodeLayer, DeckGltfPickProxyLayer } from "./deck-gltf-node.layer";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
 import {VIEW_VERTEX_STYLE_ORDER} from "./tile-subset-interaction.model";
 import { GpuScene } from "./gpu-scene.visualization";
@@ -60,6 +60,12 @@ export interface DeckHoverResult {
 export interface DeckClickResult {
     featureIds: TileFeatureId[];
     markerPosition: NavigationAnchor | null;
+}
+
+/** Hover and the drill menu identify models by their bounds. A primary click
+ * inside overlapping model bounds must identify the visible mesh. */
+interface DeckDrillPickResult extends RenderedFeaturePickResult {
+    topIsGltfProxy?: boolean;
 }
 
 /** Owns one canvas's pick decoding, bounded hover queue, and stale-readback cancellation. */
@@ -149,17 +155,40 @@ export class DeckPicking {
         const options = this.options();
         const useDesktopDrillPick = this.desktopDrillPickingEnabled
             && (!pointerType || pointerType === "mouse");
-        let featureIds = useDesktopDrillPick
-            ? (await this.drillPickFeatures(screenPosition, options.radius, options.maxObjects)).topFeatureIds
-            : (await this.featurePickResultFromPickingInfos([info])).topFeatureIds;
-        if (!featureIds.length && !useDesktopDrillPick) {
-            featureIds = (await this.drillPickFeatures(screenPosition, options.radius, 1)).topFeatureIds;
+        let picked = useDesktopDrillPick
+            ? await this.drillPickFeatures(screenPosition, options.radius, options.maxObjects)
+            : await this.featurePickResultFromPickingInfos([info]);
+        if (!picked.topFeatureIds.length && !useDesktopDrillPick) {
+            picked = await this.drillPickFeatures(screenPosition, options.radius, 1);
+        }
+        if (picked.topIsGltfProxy) {
+            const mesh = await this.pickVisibleGltfMesh(screenPosition, options.radius);
+            if (mesh) return mesh;
         }
         // Grouped points retain every semantic member; lower objects are context-menu results.
+        const featureIds = picked.topFeatureIds;
         const markerPosition = featureIds.length
             ? this.markerPositionForFeature(info, screenPosition, featureIds[0], options.radius, options.maxObjects)
             : null;
         return {featureIds, markerPosition};
+    }
+
+    /**
+     * A model can have a courtyard, or its box can rise above a neighbouring
+     * roof. Read the front surface once and take both identity and elevation
+     * from that fragment before opening the inspection panel.
+     */
+    private async pickVisibleGltfMesh(
+        screenPosition: {x: number; y: number}, radius: number
+    ): Promise<DeckClickResult | null> {
+        const layerIds = this.eligiblePickLayerIds("markerAnchorEligible");
+        if (!this.deck || !layerIds.length) return null;
+        const hit = await this.deck.pickObjectAsync({...screenPosition, radius, layerIds, unproject3D: true});
+        if (!(hit?.layer instanceof DeckGltfNodeLayer)) return null;
+        const markerPosition = markerAnchorFromPickingInfo(hit);
+        if (!markerPosition) return null;
+        const featureIds = await this.resolvePickedFeatures(this.featureIdsFromPickingInfo(hit));
+        return featureIds.length ? {featureIds, markerPosition} : null;
     }
 
     private static readonly UNSELECTABLE_FEATURE_INDEX = 0xffffffff;
@@ -305,7 +334,7 @@ export class DeckPicking {
         screenPos: { x: number; y: number },
         radius: number,
         maxObjects: number
-    ): Promise<RenderedFeaturePickResult> {
+    ): Promise<DeckDrillPickResult> {
         const deck = this.deck;
         if (!deck) {
             return { topFeatureIds: [], featureIds: [] };
@@ -400,9 +429,8 @@ export class DeckPicking {
         pickedObjects: PickingInfo[],
         maxFeatures = Number.POSITIVE_INFINITY,
         keepFrontSurface = false
-    ): Promise<RenderedFeaturePickResult> {
-        let topFeatureIds: TileFeatureId[] = [];
-        const featureIds: TileFeatureId[] = [];
+    ): Promise<DeckDrillPickResult> {
+        const result: DeckDrillPickResult = {topFeatureIds: [], featureIds: []};
         const seen = new Set<string>();
         const candidates = pickedObjects.map((picked, index) => ({
             picked,
@@ -432,11 +460,12 @@ export class DeckPicking {
             if (!groupFeatureIds.length) {
                 continue;
             }
-            if (!topFeatureIds.length) {
+            if (!result.topFeatureIds.length) {
                 // One rendered point can represent several server-grouped
                 // features. Preserve that atomic membership independently of
                 // the flat, bounded context-menu result.
-                topFeatureIds = groupFeatureIds;
+                result.topFeatureIds = groupFeatureIds;
+                if (picked.layer instanceof DeckGltfPickProxyLayer) result.topIsGltfProxy = true;
             }
             for (const featureId of groupFeatureIds) {
                 const identity = `${featureId.mapTileKey}\u0000${featureId.featureId}`;
@@ -444,13 +473,13 @@ export class DeckPicking {
                     continue;
                 }
                 seen.add(identity);
-                featureIds.push(featureId);
-                if (featureIds.length >= maxFeatures) {
-                    return { topFeatureIds, featureIds };
+                result.featureIds.push(featureId);
+                if (result.featureIds.length >= maxFeatures) {
+                    return result;
                 }
             }
         }
-        return { topFeatureIds, featureIds };
+        return result;
     }
 
     /** Resolve ordering metadata for one GPU vector picking result. */

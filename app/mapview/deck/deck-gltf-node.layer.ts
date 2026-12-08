@@ -31,7 +31,7 @@ uniform gltfNodeUniforms {
   vec4 tangentFrame;
   vec4 tintColor;
   float tintMix;
-  vec3 pickingColor;
+  float pickingIndex;
   float flatTint;
 } gltfNode;
 `;
@@ -77,7 +77,7 @@ void main(void) {
   #endif
 
   geometry.worldPosition = gltfNode.tilePosition;
-  geometry.pickingColor = gltfNode.pickingColor;
+  geometry.pickingColor = picking_getPickingColorFromIndex(gltfNode.pickingIndex);
 
   vec3 normal = vec3(0.0, 0.0, 1.0);
   #ifdef LIGHTING_PBR
@@ -204,12 +204,12 @@ const GLTF_PICK_PROXY_VERTEX_SHADER = `\
 #define SHADER_NAME deck-gltf-pick-proxy-layer-vertex-shader
 
 in vec3 positions;
-in vec3 pickingColors;
+in float pickingIndex;
 
 void main(void) {
   vec3 offset = project_size(positions);
   geometry.worldPosition = gltfPickProxy.coordinateOrigin;
-  geometry.pickingColor = pickingColors;
+  geometry.pickingColor = picking_getPickingColorFromIndex(pickingIndex);
   gl_Position = project_position_to_clipspace(
     gltfPickProxy.coordinateOrigin,
     gltfPickProxy.coordinateOrigin64Low,
@@ -243,7 +243,7 @@ type GltfNodeUniformProps = {
     tangentFrame: [number, number, number, number];
     tintColor: [number, number, number, number];
     tintMix: number;
-    pickingColor: [number, number, number];
+    pickingIndex: number;
     flatTint: number;
 };
 
@@ -257,7 +257,7 @@ const gltfNodeUniforms = {
         tangentFrame: "vec4<f32>",
         tintColor: "vec4<f32>",
         tintMix: "f32",
-        pickingColor: "vec3<f32>",
+        pickingIndex: "f32",
         flatTint: "f32"
     }
 } as const satisfies ShaderModule<GltfNodeUniformProps>;
@@ -347,7 +347,7 @@ export type DeckGltfNodeLayerProps = LayerProps & {
 
 interface DeckGltfNodeBucketDatum {
     nodeIndex: number;
-    pickingColor: [number, number, number];
+    pickingIndex: number;
     color: [number, number, number, number];
     tintMix?: number;
 }
@@ -371,7 +371,6 @@ export type DeckGltfPickProxyLayerProps = LayerProps & {
     drillPickEligible?: boolean;
 };
 
-const ZERO_PICKING_COLOR: [number, number, number] = [0, 0, 0];
 
 function normalizeColor(color: [number, number, number, number]): [number, number, number, number] {
     return [
@@ -549,7 +548,6 @@ function gltfCullMode(flatTint: boolean): "back" | "none" {
  */
 function resolveBuckets(
     resolvedData: ResolvedGltfNode[],
-    encodePickingColor: (index: number) => [number, number, number],
     nodeDrawRecords: Map<number, GltfDrawRecord[]>
 ): {buckets: DeckGltfNodeBucket[]; models: Model[]} {
     const buckets = new Map<string, DeckGltfNodeBucket & {modelSet: Set<Model>}>();
@@ -572,7 +570,7 @@ function resolveBuckets(
         }
         bucket.data.push({
             nodeIndex: datum.nodeIndex,
-            pickingColor: datum.pickResolver ? encodePickingColor(index) : ZERO_PICKING_COLOR,
+            pickingIndex: datum.pickResolver ? index : -1,
             color: datum.color,
             tintMix: datum.tintMix
         });
@@ -700,7 +698,7 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
             nextState = buildLayerScenegraphState(device, props.asset, String(this.props.id), props.placement.nodeSelection);
         }
         const resolvedData = resolveContributionData(props.contributions);
-        const {buckets, models} = resolveBuckets(resolvedData, index => this.encodePickingColor(index), nextState.nodeDrawRecords);
+        const {buckets, models} = resolveBuckets(resolvedData, nextState.nodeDrawRecords);
         this.setState({
             ...nextState,
             resolvedData,
@@ -752,7 +750,7 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
             };
             device.withParametersWebGL(parameters, () => {
                 for (const item of bucket.data) {
-                    if (pickingSurface && item.pickingColor === ZERO_PICKING_COLOR) continue;
+                    if (pickingSurface && item.pickingIndex < 0) continue;
                     const drawRecords = state.nodeDrawRecords.get(item.nodeIndex);
                     if (!drawRecords || drawRecords.length === 0) {
                         continue;
@@ -781,7 +779,7 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
                                 tangentFrame,
                                 tintColor: [tintColor[0], tintColor[1], tintColor[2], tintColor[3] * layerOpacity],
                                 tintMix: item.tintMix ?? 1,
-                                pickingColor: item.pickingColor,
+                                pickingIndex: item.pickingIndex,
                                 flatTint: bucket.flatTint ? 1 : 0
                             }
                         });
@@ -843,20 +841,16 @@ function buildGltfPickProxyModel(
     }
 
     const positions = new Float32Array(vertexCount * 3);
-    const pickingColors = new Float32Array(vertexCount * 3);
+    // Both mesh and proxy shaders derive colours from the object index. Deck can
+    // remove the last hit when it looks for another object behind the first one.
+    const pickingIndices = new Float32Array(vertexCount);
     let vertexOffset = 0;
     for (let itemIndex = 0; itemIndex < resolvedData.length; itemIndex++) {
         const datum = resolvedData[itemIndex];
-        const pickingColorBytes = layer.encodePickingColor(itemIndex);
         const vertexBase = vertexOffset * 3;
         positions.set(datum.positions, vertexBase);
         const datumVertexCount = Math.floor(datum.positions.length / 3);
-        for (let vertexIndex = 0; vertexIndex < datumVertexCount; vertexIndex++) {
-            const colorOffset = vertexBase + vertexIndex * 3;
-            pickingColors[colorOffset] = pickingColorBytes[0];
-            pickingColors[colorOffset + 1] = pickingColorBytes[1];
-            pickingColors[colorOffset + 2] = pickingColorBytes[2];
-        }
+        pickingIndices.fill(itemIndex, vertexOffset, vertexOffset + datumVertexCount);
         vertexOffset += datumVertexCount;
     }
 
@@ -869,7 +863,7 @@ function buildGltfPickProxyModel(
             topology: "triangle-list",
             attributes: {
                 positions: {value: positions, size: 3},
-                pickingColors: {value: pickingColors, size: 3}
+                pickingIndex: {value: pickingIndices, size: 1}
             }
         })
     });

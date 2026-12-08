@@ -7,6 +7,7 @@ import type { TileFeatureId } from "../../../../app/inspection/inspection.model"
 import { DeckMapView2D } from "../../../../app/mapview/deck/deck-view2d.controller";
 import { DeckMapView3D } from "../../../../app/mapview/deck/deck-view3d.controller";
 import { ErdblickVectorLayer } from "../../../../app/mapview/deck/erdblick-vector.layer";
+import { DeckGltfNodeLayer, DeckGltfPickProxyLayer } from "../../../../app/mapview/deck/deck-gltf-node.layer";
 import { VIEW_VERTEX_STYLE_ORDER } from "../../../../app/mapview/deck/tile-subset-interaction.model";
 import {
     DECK_MAP_FAR_Z_MULTIPLIER,
@@ -60,6 +61,30 @@ function subsetPickResolver(
 }
 
 describe("Deck rendered-feature picking", () => {
+    it("opens the painted GLTF mesh and places the marker on its roof when another box overlaps", async () => {
+        const view = createView() as any;
+        const tileKey = "Island-3D/Display3D/545666604";
+        const proxy = new DeckGltfPickProxyLayer({
+            id: "building bounds", tileKey, drillPickEligible: true,
+            coordinateOrigin: [0, 0, 0], contributions: [],
+            subsetPickResolver: subsetPickResolver(tileKey)
+        } as never);
+        const painted = new DeckGltfNodeLayer({id: "buildings", markerAnchorEligible: true} as never);
+        const roof = {mapTileKey: tileKey, featureId: "DisplayMesh.545666604.6"};
+        vi.spyOn(painted, "resolveSurfaceFeatures").mockReturnValue([roof]);
+        const coordinate = [13.404332, 52.519602, 36.22];
+        const boxHit = {x: 400, y: 240, index: 0, object: {featureAddress: 52}, layer: proxy};
+        const surfaceRead = vi.fn().mockResolvedValue({index: 5, coordinate, layer: painted});
+        view.inspectionState = {state: {drillPickRadius: 2, inspectionsLimit: 10}};
+        view.deck = {props: {layers: [proxy, painted]}, pickObjectAsync: surfaceRead};
+
+        const click = await view.picking.click(boxHit, "touch");
+        expect(click).toEqual({featureIds: [roof], markerPosition: coordinate});
+        expect(surfaceRead).toHaveBeenCalledWith({
+            x: 400, y: 240, radius: 2, layerIds: ["buildings"], unproject3D: true
+        });
+    });
+
     it("acquires navigation targets through the real view wiring before and after reordering", () => {
         const viewIds = ["4", "7"];
         const view = create3DView(viewIds) as any;
