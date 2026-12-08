@@ -66,6 +66,24 @@ function fixture(messages: InfoMessageService = {showError: vi.fn()} as unknown 
 }
 
 describe("MapDataService incremental catalog startup", () => {
+    it("logs failed-source transitions once, retaining changed errors and later recurrences", async () => {
+        const {reload, dispose} = fixture();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const failed = {...source('Broken', 1, 'failed'), statusMessage: 'Protocol incompatible'};
+            await reload([source('Ready', 0), failed]);
+            await reload([source('Ready', 0), failed]);
+            expect(warn).toHaveBeenCalledTimes(1);
+            await reload([source('Ready', 0), {...failed, statusMessage: 'Connection refused'}]);
+            expect(warn).toHaveBeenCalledTimes(2);
+            await reload([source('Ready', 0), source('Broken', 1)]);
+            await reload([source('Ready', 0), failed]);
+            expect(warn).toHaveBeenCalledTimes(3);
+            await reload([source('Ready', 0)]);
+            await reload([source('Ready', 0), failed]);
+            expect(warn).toHaveBeenCalledTimes(4);
+        } finally {warn.mockRestore(); dispose();}
+    });
     it("retains configuration health separately from source readiness and clears it on recovery", async () => {
         const {service, get, reload, dispose} = fixture();
         const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -177,6 +195,7 @@ describe("MapDataService incremental catalog startup", () => {
         get.mockImplementation((_url, options) => options.params.sourceId === "Slow" ? slow : fast);
         vi.spyOn(service.tileLayerParser, "installMapSchema").mockImplementation(() => {});
         vi.spyOn(service.tileLayerParser, "applyDataSourceChanges").mockImplementation(() => {});
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
             await reload([{...source("Slow", 0), schemaId: "slow"}, {...source("Fast", 1), schemaId: "fast"}]);
             expect(service.isMapReady("Fast")).toBe(false);
@@ -199,6 +218,8 @@ describe("MapDataService incremental catalog startup", () => {
                 failed: true, sourceCount: 2, failedSourceCount: 1, retrying: false
             });
             expect(service.getSourceRecoveryState().message).toContain("Schema download failed");
+            expect(errors).toHaveBeenCalledOnce();
+            expect(errors.mock.calls[0][0]).toContain('Schema download failed');
         } finally {vi.restoreAllMocks(); dispose();}
     });
 
@@ -217,10 +238,10 @@ describe("MapDataService incremental catalog startup", () => {
                 {mapId: "Loading", layerId: "Road"}, {mapId: "Broken", layerId: "Road"}
             ])).rejects.toThrow("failed");
             await expect(service.waitForMapLayersReady([{mapId: "Missing", layerId: "Road"}]))
-                .rejects.toThrow("unavailable");
+                .rejects.toThrow("currently not available");
             await reload([source("Ready", 0)]);
             await expect(service.waitForMapLayersReady([{mapId: "Ready", layerId: "Missing"}]))
-                .rejects.toThrow("unavailable");
+                .rejects.toThrow("currently not available");
         } finally {dispose();}
     });
 

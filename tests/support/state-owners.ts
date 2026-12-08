@@ -1,3 +1,4 @@
+import {DiagnosticsLogService} from "../../app/diagnostics/diagnostics-log.service";
 import { MapPresetService } from "../../app/mapstyle/map-preset.service";
 import { MapDataService } from "../../app/mapdata/mapdata.service";
 import { MapDataState } from '../../app/mapdata/mapdata.state';
@@ -55,7 +56,7 @@ export class StateOwners {
         isTileStreamConnected: () => false
     } as never, { visualizationQueueLength: () => 0, currentFrameTimeMs: () => 0 } as never,
         { currentSummary: () => ({}) } as never, this.persistence,
-        new StyleValidationReportService(), {} as never, this.layout, {} as never, this.searchService, this.viewSettings, new DiagnosticsState(this.persistence));
+        new StyleValidationReportService(), {} as never, this.layout, {} as never, this.searchService, this.viewSettings, new DiagnosticsState(this.persistence), new DiagnosticsLogService());
     readonly url = new AppUrlStateService(this.persistence, this.layerState, this.inspectionState.state, this.viewSettings, this.styleService, this.searchService.state);
 
     constructor(readonly persistence: AppStateService,

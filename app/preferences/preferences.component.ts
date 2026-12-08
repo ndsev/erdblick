@@ -3,6 +3,7 @@ import {ToggleSwitchChangeEvent} from "primeng/toggleswitch";
 import {LocationPolicyService} from "../geolocation/location-policy.service";
 import {
     Component,
+    ChangeDetectorRef,
     OnDestroy,
     OnInit,
     ViewChild
@@ -366,9 +367,6 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                                                           appendTo="body"
                                                           placeholder="Select field">
                                                 </p-select>
-                                                @if (hoverLabelSchemaError) {
-                                                    <small role="status">{{ hoverLabelSchemaError }}</small>
-                                                }
                                             }
                                             <input class="hover-label-display-key"
                                                    type="text"
@@ -696,7 +694,8 @@ export class PreferencesComponent implements OnInit, OnDestroy {
     inspectionValuePresentationSelection: string[] = [];
     sourceDataColumnSelection: string[] = [];
     hoverLabelFields: HoverLabelFieldConfig[] = [];
-    hoverLabelSchemaError = "";
+    private hoverFieldRequestSerial = 0;
+    private hoverFieldScopeSignature = "";
     hoverLabelFieldOptions: Array<{ label: string; value: string }> = [{
         label: "Feature ID",
         value: "id"
@@ -725,7 +724,11 @@ export class PreferencesComponent implements OnInit, OnDestroy {
         public readonly inspectionState: InspectionState,
         public readonly mapData: MapDataService,
         public readonly locationSearch: GeolocationState,
-        public readonly viewSettings: MapViewState) {
+        public readonly viewSettings: MapViewState,
+        private readonly cdr: ChangeDetectorRef) {
+        this.subscriptions.push(this.mapData.maps$.subscribe(() => {
+            if (this.dialogVisible) this.refreshHoverLabelFieldOptions();
+        }));
         this.subscriptions.push(this.mapData.state.connectionRetryEnabledState.subscribe(value => this.connectionRetryEnabled = value));
         this.subscriptions.push(this.mapService.state.pointCloudPolicyChanges.subscribe(() => {
             this.pointCloudPolicyDraft = { ...this.mapService.state.pointCloudPolicy };
@@ -883,6 +886,7 @@ export class PreferencesComponent implements OnInit, OnDestroy {
 
     /** Releases dialog-owned subscriptions and media-query listeners. */
     ngOnDestroy() {
+        this.hoverFieldRequestSerial++;
         this.subscriptions.forEach(sub => sub.unsubscribe());
         this.cleanupMediaQueryListener();
     }
@@ -907,6 +911,8 @@ export class PreferencesComponent implements OnInit, OnDestroy {
         this.renderWorkerCountChanged = false;
         this.mapZoomStepChanged = false;
         this.featureZoomClearanceMetersChanged = false;
+        // A reopened dialog may retry a transient worker failure in the same catalogue.
+        this.hoverFieldScopeSignature = "";
         this.refreshHoverLabelFieldOptions();
         this.dialogStack.bringToFront(this.preferencesDialog);
     }
@@ -956,12 +962,25 @@ export class PreferencesComponent implements OnInit, OnDestroy {
 
     /** Loads unique scalar feature fields from the shared schema worker. */
     private refreshHoverLabelFieldOptions(): void {
-        this.searchSchema.requestSearchStyleFields("true", "feature")
+        const scope = this.searchSchema.readyFeatureLayers();
+        const signature = this.searchSchema.searchScopeAnalysisSignature("", "feature", scope);
+        if (signature === this.hoverFieldScopeSignature) return;
+        this.hoverFieldScopeSignature = signature;
+        const serial = ++this.hoverFieldRequestSerial;
+        this.applyHoverLabelFieldOptions([]);
+        if (!scope.length) {
+            this.cdr.markForCheck();
+            return;
+        }
+        this.searchSchema.requestSearchStyleFields("true", "feature", scope)
             .then(options => {
-                this.hoverLabelSchemaError = "";
+                if (serial !== this.hoverFieldRequestSerial) return;
                 this.applyHoverLabelFieldOptions(searchStyleFieldCandidates(options));
+                this.cdr.markForCheck();
             }).catch(error => {
-                this.hoverLabelSchemaError = `Schema fields are unavailable. ${String(error)}`;
+                if (serial !== this.hoverFieldRequestSerial) return;
+                console.warn("Could not load hover label fields.", error);
+                this.cdr.markForCheck();
             });
     }
 

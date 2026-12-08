@@ -1,3 +1,4 @@
+import {MapAvailabilityError} from "./map-availability.model";
 import type {InfoMessageRef} from "../diagnostics/info-message.model";
 import { type ConnectionRetryPolicy, connectionRetryPolicySchema } from "./connection-retry-policy.model";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
@@ -150,6 +151,8 @@ export class MapDataService implements AppActionContributor {
     /** True while at least one catalog entry is not ready; used to avoid pruning recoverable state. */
     private catalogHasNonReadyEntries = false;
 
+    /** Current source failure conditions, cleared on recovery or removal. */
+    private readonly loggedSourceFailures = new Map<string, string>();
     /** Last catalog snapshot, including initializing/failed entries that are not passed to the parser. */
     private sourceCatalogEntries: MapInfoItem[] = [];
 
@@ -366,13 +369,17 @@ export class MapDataService implements AppActionContributor {
                     let ready = true;
                     for (const {mapId, layerId} of layers) {
                         const map = tree.maps.get(mapId);
-                        if (!map) throw new Error(`Datasource '${mapId}' is unavailable.`);
+                        if (!map) throw new MapAvailabilityError(mapId,
+                            this.catalogRefreshFailure ? "catalogue" : "map",
+                            this.catalogRefreshFailure
+                                ? "Could not open selection: datasource catalogue is currently unavailable."
+                                : `Could not open selection: map ${mapId} is currently not available.`);
                         const status = dataSourceReadinessStatus(map.info);
-                        if (status === "failed") throw new Error(this.dataSourceStatusText(map.info));
+                        if (status === "failed") throw new MapAvailabilityError(mapId, "datasource", `Could not open selection: map ${mapId}. ${this.dataSourceStatusText(map.info)}`);
                         if (status !== "ready") {
                             ready = false;
                         } else if (!map.layers.has(layerId)) {
-                            throw new Error(`Layer '${mapId}/${layerId}' is unavailable.`);
+                            throw new MapAvailabilityError(mapId, "layer", `Could not open selection: layer ${layerId} of map ${mapId} is currently not available.`);
                         }
                     }
                     return ready;
@@ -513,10 +520,9 @@ export class MapDataService implements AppActionContributor {
                 message: "Could not load datasource metadata from the map backend.",
                 retryable: err instanceof HttpErrorResponse && [0, 408, 429, 500, 502, 503, 504].includes(err.status)
             };
-            console.error("Failed to load data source info.", err);
             this.metadataConnectionNotice = this.messageService.showError(
                 "Could not connect to the map backend to load datasource metadata.",
-                {scope: 'backend-metadata', summary: 'Backend Error', life: 'sticky'}
+                {scope: 'backend-metadata', summary: 'Backend Error', life: 'sticky', cause: err}
             );
             return {status: "failed", ...this.catalogRefreshFailure};
         }
@@ -762,6 +768,18 @@ export class MapDataService implements AppActionContributor {
 
     /** Stores and publishes the catalog entries that should appear in the map tree. */
     private publishSourceCatalogTree(catalog: MapInfoItem[]): void {
+        for (const entry of catalog) {
+            if (dataSourceReadinessStatus(entry) !== "failed") continue;
+            const key = JSON.stringify([entry.mapId, entry.configIndex, entry.sourceId]);
+            const message = this.dataSourceStatusText(entry);
+            if (this.loggedSourceFailures.get(key) === message) continue;
+            this.loggedSourceFailures.set(key, message);
+            const report = entry.schemaStatus === "failed" ? console.error : console.warn;
+            report(`Datasource '${entry.mapId}': ${message}`);
+        }
+        const failures = new Set(catalog.filter(entry => dataSourceReadinessStatus(entry) === "failed")
+            .map(entry => JSON.stringify([entry.mapId, entry.configIndex, entry.sourceId])));
+        for (const key of this.loggedSourceFailures.keys()) if (!failures.has(key)) this.loggedSourceFailures.delete(key);
         this.sourceCatalogEntries = sortDataSourceCatalogEntries(catalog);
         this.catalogHasNonReadyEntries = this.sourceCatalogEntries.some(entry => !isDataSourceCatalogEntryReady(entry));
         this.mapgetLayersByKey = this.materializeMapgetLayers(this.sourceCatalogEntries);

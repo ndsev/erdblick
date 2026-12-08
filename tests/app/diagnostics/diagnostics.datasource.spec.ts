@@ -1,11 +1,10 @@
+import {DiagnosticsLogService, stringifyLogPart} from "../../../app/diagnostics/diagnostics-log.service";
 import "@angular/compiler";
-import {BehaviorSubject} from "rxjs";
 import {describe, expect, it} from "vitest";
 import type { SubsetDiagnosticsTile } from "../../../app/mapview/view-layer-diagnostics.model";
 import {CONVERSION_AGE_UNIT} from "../../../app/diagnostics/diagnostics.constants";
 import {buildAggregatedPerfStats} from "../../../app/diagnostics/diagnostics-perf-aggregation.util";
 import {DiagnosticsDatasource} from "../../../app/diagnostics/diagnostics.datasource";
-import type {LogEntry} from "../../../app/diagnostics/diagnostics.model";
 
 describe("console error diagnostics", () => {
     it.each([
@@ -16,7 +15,7 @@ describe("console error diagnostics", () => {
     ])("retains the error message with a %s stack", (_browser, stack) => {
         const error = new Error("No GPU allowance remains.");
         error.stack = stack;
-        const message = DiagnosticsDatasource.prototype["stringifyLogPart"](error);
+        const message = stringifyLogPart(error);
 
         expect(message.split("Error: No GPU allowance remains.")).toHaveLength(2);
         expect(message.startsWith("Error: No GPU allowance remains.")).toBe(true);
@@ -29,12 +28,13 @@ describe("console error diagnostics", () => {
 describe("backend connectivity diagnostics", () => {
     it("does not turn an intentional socket reset into a backend error", () => {
         let connected = true;
-        const logs$ = new BehaviorSubject<LogEntry[]>([]);
+        const log = new DiagnosticsLogService();
+        const logs$ = log.logs$;
         const diagnostics: DiagnosticsDatasource = Object.assign(Object.create(DiagnosticsDatasource.prototype), {
             mapService: {isTileStreamConnected: () => connected},
             viewDiagnostics: {cameraInteracting: false},
             lastBackendConnected: true,
-            logs$
+            log, logs$
         });
         connected = false;
         diagnostics.refreshLogs();

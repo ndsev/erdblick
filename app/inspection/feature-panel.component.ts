@@ -81,6 +81,9 @@ interface IncomingSectionState {
                     <p-progressSpinner ariaLabel="loading"/>
                 </div>
             }
+            @if (panel().resolutionFailure; as failure) {
+                <div role="status" data-testid="inspection-resolution-error" style="padding: .5rem;">{{ failure.message }}</div>
+            }
             @for (warning of selectionWarnings; track warning) {
                 <div role="status" data-testid="feature-representation-warning" style="padding: .5rem;">{{ warning }}</div>
             }
@@ -312,6 +315,7 @@ export class FeaturePanelComponent implements OnDestroy {
             const result = await feature.featureTile.loadIncoming(feature.featureId, state.controller.signal);
             if (this.destroyed || this.incoming.get(feature) !== state) return;
             state.result = result;
+            for (const issue of result.issues) console.warn(`Incoming relations for ${feature.featureId}: ${issue}`);
             if (result.expiresAtMs !== undefined) {
                 state.timer = setTimeout(() => this.retryIncoming(feature),
                     Math.min(2147483647, Math.max(1000, result.expiresAtMs - Date.now())));
@@ -319,6 +323,7 @@ export class FeaturePanelComponent implements OnDestroy {
         } catch (error) {
             if (state.controller.signal.aborted) return;
             state.error = error instanceof Error ? error.message : String(error);
+            console.warn(`Could not load incoming relations for ${feature.featureId}.`, error);
         } finally {
             if (!state.controller.signal.aborted && this.incoming.get(feature) === state) {
                 state.loading = false;

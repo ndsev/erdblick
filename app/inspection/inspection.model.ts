@@ -70,6 +70,9 @@ export interface InspectionPanelModel<FeatureRepresentation> {
 
     /** Runtime-only marker used while feature identities are resolving into inspectable wrappers. */
     loading?: boolean;
+
+    /** Runtime-only failed resolution; saved identities remain in InspectionState. */
+    resolutionFailure?: {message: string; targets: TileFeatureId[]; catalogSignature: string};
 }
 
 /** Transient expansion state for one mounted inspection tree. */

@@ -160,7 +160,13 @@ Background-layer URLs follow normal browser semantics. Relative and root-relativ
 
 If an XYZ or WMS background needs HTTP authentication, add a `headers` object to that background entry. Erdblick attaches those headers to tile, metadata, and WMS image requests. The remote service must still allow those custom headers via CORS if it is served from another origin.
 
-WMS backgrounds are currently marked experimental in the UI because they rely on deck.gl’s experimental `WMSLayer`. They are intended for 2D use first and may not behave correctly in pitched 3D views.
+WMS backgrounds are marked experimental in the UI because they rely on deck.gl's experimental `WMSLayer`. They are available only in 2D; changing that view to 3D hides the WMS background until it returns to 2D. Selecting a WMS background sends `GetCapabilities` and `GetMap` requests using the configured version, CRS and headers.
+
+The Deck integration wraps loaders.gl's configured WMS source in the runtime
+`ImageSource` base required by the installed Deck version. When changing these
+dependencies, verify actual initialization and image rendering with
+`wms-background.spec.ts`; a structurally compatible object or deduplicated
+dependency tree alone does not establish runtime compatibility.
 
 ## Browser and platform notes
 
