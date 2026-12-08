@@ -58,6 +58,7 @@ export interface TileSubsetGltfSource {
 interface SharedGltfContribution {
     asset: DeckTileGltfAsset;
     placement: DeckGltfPlacement;
+    pickResolver?: SubsetPickResolver;
     order: number;
     priority: number;
     styleOrder: number;
@@ -228,6 +229,7 @@ export class TileSubsetGltfPresentation {
                 {
                     asset,
                     placement,
+                    pickResolver: interaction.drillPickEligible ? pickResolver : undefined,
                     order: 375 + this.owner.styleOrder,
                     priority,
                     styleOrder: this.owner.styleOrder,
@@ -286,10 +288,7 @@ export class TileSubsetGltfPresentation {
                             contributions: remapped.contributions,
                             coordinateOrigin: first.coordinateOrigin,
                             pickable: interaction.pickable,
-                            navigationAnchorEligible:
-                                interaction.drillPickEligible,
-                            markerAnchorEligible:
-                                interaction.drillPickEligible,
+                            hoverIdentityEligible: interaction.drillPickEligible,
                             drillPickEligible:
                                 interaction.drillPickEligible,
                             tileKey: this.state.mapTileKey,
@@ -469,6 +468,7 @@ export class TileSubsetGltfPresentation {
                 const order = Math.max(...contributions.map(
                     item => item.contribution.order
                 )) + (maxPriority >= 2 ? 1000 : 0);
+                const hasPickableSurface = contributions.some(item => !!item.contribution.pickResolver);
                 return {
                     order,
                     layer: new DeckGltfNodeLayer({
@@ -476,12 +476,16 @@ export class TileSubsetGltfPresentation {
                         contributions: contributions.map(item => ({
                             sourceId: item.sourceId,
                             priority: item.contribution.priority,
+                            pickResolver: item.contribution.pickResolver,
                             styleOrder: item.contribution.styleOrder,
                             data: item.contribution.data
                         })),
                         asset: first.asset,
                         placement: first.placement,
-                        pickable: false,
+                        pickable: hasPickableSurface,
+                        navigationAnchorEligible: hasPickableSurface,
+                        markerAnchorEligible: hasPickableSurface,
+                        hoverIdentityEligible: false,
                         modelMatrix
                     })
                 };

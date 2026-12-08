@@ -29,6 +29,8 @@ export interface DeckFeaturePickLayerProps {
     featureAddressesByPath?: ArrayLike<number | null>;
     subsetPickResolver?: (pickIndex: number) => FeaturePickTarget[];
     navigationAnchorEligible?: boolean;
+    /** A lightweight identity representation may stand in for the mesh while the pointer moves. */
+    hoverIdentityEligible?: boolean;
     markerAnchorEligible?: boolean;
     markerAnchorPositionIsWgs84?: boolean;
     drillPickEligible?: boolean;

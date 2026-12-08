@@ -20,6 +20,7 @@ import {
 import {type ShaderModule, pbrMaterial} from "@luma.gl/shadertools";
 import {Matrix4} from "@math.gl/core";
 import type {DeckTileGltfAsset} from "./deck-tile-gltf-asset.adapter";
+import type {SubsetPickResolver} from "./deck-subset-picking.util";
 import type {DeckGltfPlacement} from "./gltf-asset-frame.model";
 import {gltfFrameGLSL, gltfFrameUniform} from "./gltf-asset-frame.shaders";
 
@@ -309,6 +310,7 @@ export interface DeckGltfNodeDatum {
 /** One style contribution pushed into the shared visible GLTF layer. */
 export interface DeckGltfNodeStyleContribution {
     sourceId: string;
+    pickResolver?: SubsetPickResolver;
     priority: number;
     styleOrder: number;
     data: DeckGltfNodeDatum[];
@@ -332,11 +334,14 @@ export type DeckGltfNodeLayerProps = LayerProps & {
     contributions: DeckGltfNodeStyleContribution[];
     asset: DeckTileGltfAsset;
     placement: DeckGltfPlacement;
+    navigationAnchorEligible?: boolean;
+    markerAnchorEligible?: boolean;
+    hoverIdentityEligible?: boolean;
 };
 
 interface DeckGltfNodeBucketDatum {
     nodeIndex: number;
-    featureAddress: number;
+    pickingColor: [number, number, number];
     color: [number, number, number, number];
     tintMix?: number;
 }
@@ -354,6 +359,7 @@ export type DeckGltfPickProxyLayerProps = LayerProps & {
     coordinateOrigin: [number, number, number];
     tileKey: string;
     subsetPickResolver?: (pickIndex: number) => unknown;
+    hoverIdentityEligible?: boolean;
     navigationAnchorEligible?: boolean;
     markerAnchorEligible?: boolean;
     drillPickEligible?: boolean;
@@ -445,7 +451,11 @@ export function collectGltfNodeDraws(
     return records;
 }
 
+/** An ordinary mesh keeps the resolver of the subset which supplied its feature address. */
+type ResolvedGltfNode = DeckGltfNodeDatum & {pickResolver?: SubsetPickResolver};
+
 type LayerScenegraphState = {
+    resolvedData: ResolvedGltfNode[];
     assetCacheKey: string | null;
     nodeSelection: DeckGltfPlacement["nodeSelection"];
     graph: GLTFScenegraphs | null;
@@ -457,6 +467,7 @@ type LayerScenegraphState = {
 /** Create a detached scenegraph state with no acquired models, textures or device. */
 function createEmptyLayerScenegraphState(): LayerScenegraphState {
     return {
+        resolvedData: [],
         assetCacheKey: null,
         nodeSelection: "subtree",
         graph: null,
@@ -492,8 +503,8 @@ function makeResolvedDatumKey(datum: Pick<DeckGltfNodeDatum, "featureAddress" | 
  * Base contributions replace earlier base styling for the same feature/node, while flat-tint
  * contributions stay in a separate overlay stream so hover/selection can draw on top.
  */
-function resolveContributionData(contributions: DeckGltfNodeStyleContribution[]): DeckGltfNodeDatum[] {
-    const baseByKey = new Map<string, DeckGltfNodeDatum>();
+function resolveContributionData(contributions: DeckGltfNodeStyleContribution[]): ResolvedGltfNode[] {
+    const baseByKey = new Map<string, ResolvedGltfNode>();
     const overlayByKey = new Map<string, DeckGltfNodeDatum>();
     for (const contribution of [...contributions].sort(sortContributions)) {
         for (const datum of contribution.data) {
@@ -501,7 +512,7 @@ function resolveContributionData(contributions: DeckGltfNodeStyleContribution[])
             if (datum.flatTint) {
                 overlayByKey.set(key, datum);
             } else {
-                baseByKey.set(key, datum);
+                baseByKey.set(key, {...datum, pickResolver: contribution.pickResolver});
             }
         }
     }
@@ -531,14 +542,15 @@ function gltfCullMode(flatTint: boolean): "back" | "none" {
  * the textured base pass.
  */
 function resolveBuckets(
-    resolvedData: DeckGltfNodeDatum[],
+    resolvedData: ResolvedGltfNode[],
+    encodePickingColor: (index: number) => [number, number, number],
     nodeDrawRecords: Map<number, GltfDrawRecord[]>
 ): {buckets: DeckGltfNodeBucket[]; models: Model[]} {
     const buckets = new Map<string, DeckGltfNodeBucket & {modelSet: Set<Model>}>();
     const models: Model[] = [];
     const seenModels = new Set<Model>();
 
-    for (const datum of resolvedData) {
+    for (const [index, datum] of resolvedData.entries()) {
         const bucketKey = `${datum.renderPriority}:${datum.depthTest ? 1 : 0}:${datum.flatTint ? 1 : 0}`;
         let bucket = buckets.get(bucketKey);
         if (!bucket) {
@@ -554,7 +566,7 @@ function resolveBuckets(
         }
         bucket.data.push({
             nodeIndex: datum.nodeIndex,
-            featureAddress: datum.featureAddress,
+            pickingColor: datum.pickResolver ? encodePickingColor(index) : ZERO_PICKING_COLOR,
             color: datum.color,
             tintMix: datum.tintMix
         });
@@ -635,6 +647,7 @@ function buildLayerScenegraphState(
     }
 
     return {
+        resolvedData: [],
         assetCacheKey: asset.cacheKey,
         nodeSelection: selection,
         graph,
@@ -681,16 +694,27 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
             nextState = buildLayerScenegraphState(device, props.asset, String(this.props.id), props.placement.nodeSelection);
         }
         const resolvedData = resolveContributionData(props.contributions);
-        const {buckets, models} = resolveBuckets(resolvedData, nextState.nodeDrawRecords);
+        const {buckets, models} = resolveBuckets(resolvedData, index => this.encodePickingColor(index), nextState.nodeDrawRecords);
         this.setState({
             ...nextState,
+            resolvedData,
             buckets,
             models
         });
     }
 
-    /** Draws all feature/node records bucketed by stable GL state inside one primitive layer. */
-    override draw({renderPass}: {renderPass: unknown}): void {
+    /** Resolves a depth hit using the feature address of the original styled mesh. */
+    resolveSurfaceFeatures(index: number) {
+        const node = (this.state as LayerScenegraphState).resolvedData[index];
+        return node?.pickResolver?.(node.featureAddress) ?? [];
+    }
+
+    /** The navigation depth pass draws the same placed triangles as the visible base mesh. */
+    override draw({renderPass, shaderModuleProps}: {
+        renderPass: unknown;
+        shaderModuleProps?: {picking?: {isActive?: number}}
+    }): void {
+        const pickingSurface = Boolean(shaderModuleProps?.picking?.isActive);
         const state = this.state as LayerScenegraphState;
         const {asset, coordinateSystem = COORDINATE_SYSTEM.DEFAULT, modelMatrix} = this.props;
         if (state.assetCacheKey !== asset.cacheKey || !state.buckets.length) {
@@ -711,16 +735,18 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
         const device = this.context.device;
 
         for (const bucket of state.buckets) {
+            if (pickingSurface && bucket.flatTint) continue;
             // Highlights intentionally bypass depth writes/testing so they remain visible on top of
             // the textured base pass even when imported winding or coplanar triangles are messy.
             const parameters = {
                 ...(this.props.parameters ?? {}),
-                depthTest: bucket.depthTest,
-                depthMask: bucket.depthTest,
+                depthTest: pickingSurface || bucket.depthTest,
+                depthMask: pickingSurface || bucket.depthTest,
                 cullMode: gltfCullMode(bucket.flatTint)
             };
             device.withParametersWebGL(parameters, () => {
                 for (const item of bucket.data) {
+                    if (pickingSurface && item.pickingColor === ZERO_PICKING_COLOR) continue;
                     const drawRecords = state.nodeDrawRecords.get(item.nodeIndex);
                     if (!drawRecords || drawRecords.length === 0) {
                         continue;
@@ -749,7 +775,7 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
                                 tangentFrame,
                                 tintColor: [tintColor[0], tintColor[1], tintColor[2], tintColor[3] * layerOpacity],
                                 tintMix: item.tintMix ?? 1,
-                                pickingColor: ZERO_PICKING_COLOR,
+                                pickingColor: item.pickingColor,
                                 flatTint: bucket.flatTint ? 1 : 0
                             }
                         });

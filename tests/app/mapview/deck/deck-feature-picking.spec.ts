@@ -1148,7 +1148,7 @@ describe("Deck rendered-feature picking", () => {
             y: 350,
             radius: 1,
             depth: 10,
-            layerIds: ["base-label", "base-point"],
+            layerIds: ["base-point"],
             unproject3D: true
         });
     });

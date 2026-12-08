@@ -193,6 +193,14 @@ describe("TileSubsetGltfPresentation", () => {
             flatTint: false
         })]);
         expect(registry.upsertShared).toHaveBeenCalledTimes(2);
+        const [mesh, proxy] = registry.upsertShared.mock.calls.map(([key, ownerId, contribution, create]) =>
+            create(key, new Map([[ownerId, contribution]])).layer.props);
+        expect(mesh).toMatchObject({
+            pickable: true, navigationAnchorEligible: true, markerAnchorEligible: true, hoverIdentityEligible: false
+        });
+        expect(proxy).toMatchObject({pickable: true, drillPickEligible: true, hoverIdentityEligible: true});
+        expect(proxy.navigationAnchorEligible).toBeFalsy();
+        expect(proxy.markerAnchorEligible).toBeFalsy();
 
         presentation.destroy(registry as any);
 

@@ -294,7 +294,7 @@ export abstract class DeckMapView implements IRenderView {
      * Deck also draws non-pickable layers during picking unless filtered explicitly, so visible GLTF
      * content must be excluded there or it overwrites the cheap proxy ids.
      */
-    private readonly deckLayerFilter: DeckProps<DeckView>["layerFilter"] = ({ layer, isPicking }) => {
+    private readonly deckLayerFilter: DeckProps<DeckView>["layerFilter"] = ({ layer, isPicking, renderPass }) => {
         const layerId = String(layer.id ?? "");
         if (!isPicking && isDeckScreenOverlayLayer(layer)) {
             return false;
@@ -318,7 +318,7 @@ export abstract class DeckMapView implements IRenderView {
             if (isGltfPickProxyLayer) {
                 return true;
             }
-            return !isVisibleGltfLayer;
+            return !isVisibleGltfLayer || renderPass === "picking:query" || renderPass === "picking:query:z";
         }
         return !isGltfPickProxyLayer;
     };

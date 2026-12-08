@@ -15,6 +15,7 @@ import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.
 import type { FeaturePickTarget } from "../../inspection/feature-identity.model";
 import { hoverTargetsEqual } from "../../mapdata/feature-inspection.adapter";
 import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-view.model";
+import { DeckGltfNodeLayer } from "./deck-gltf-node.layer";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
 import {VIEW_VERTEX_STYLE_ORDER} from "./tile-subset-interaction.model";
 import { GpuScene } from "./gpu-scene.visualization";
@@ -366,7 +367,7 @@ export class DeckPicking {
 
     /** Collects stable top-level layer ids carrying one explicit interaction capability. */
     private eligiblePickLayerIds(
-        capability: "drillPickEligible" | "navigationAnchorEligible"
+        capability: "drillPickEligible" | "navigationAnchorEligible" | "markerAnchorEligible" | "hoverIdentityEligible"
     ): string[] {
         if (!this.deck) {
             return [];
@@ -382,7 +383,9 @@ export class DeckPicking {
                 return;
             }
             const layer = entry as { id?: unknown; props?: DeckFeaturePickLayerProps };
-            if (layer.props?.[capability] !== true || typeof layer.id !== "string" || seen.has(layer.id)) {
+            const eligible = layer.props?.[capability] ??
+                (capability === "hoverIdentityEligible" && layer.props?.navigationAnchorEligible);
+            if (!eligible || typeof layer.id !== "string" || seen.has(layer.id)) {
                 return;
             }
             seen.add(layer.id);
@@ -469,6 +472,9 @@ export class DeckPicking {
 
     /** Resolves feature ids from metadata already returned by a deck picking operation. */
     private featureIdsFromPickingInfo(picked: PickingInfo): FeaturePickTarget[] {
+        if (picked.layer instanceof DeckGltfNodeLayer) {
+            return picked.layer.resolveSurfaceFeatures(picked.index);
+        }
         const globalPickIndex = Number(
             (picked.object as { globalPickIndex?: unknown } | undefined)
                 ?.globalPickIndex ?? picked.index
@@ -622,7 +628,7 @@ export class DeckPicking {
         }
         const generation = this.hoverPickGeneration;
         const radius = Math.max(0, Math.trunc(this.options().radius));
-        const navigationLayerIds = this.navigationPickLayerIds();
+        const navigationLayerIds = this.eligiblePickLayerIds("hoverIdentityEligible");
         this.hoverPickInFlight = true;
         try {
             const topPick = navigationLayerIds.length
@@ -829,7 +835,7 @@ export class DeckPicking {
             y: screenPosition.y,
             radius,
             depth: maxObjects,
-            layerIds: this.drillPickLayerIds(),
+            layerIds: this.eligiblePickLayerIds("markerAnchorEligible"),
             unproject3D: true
         });
         for (const picked of pickedObjects) {
