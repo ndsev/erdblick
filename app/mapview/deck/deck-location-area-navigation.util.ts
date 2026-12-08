@@ -7,11 +7,11 @@ import {clipPolygon, cutPolygonByMercatorBounds} from "@math.gl/polygon";
 import type {LocationArea, LocationPolygon, RenderRectangle} from "../render-view.model";
 import {
     createDeckMapViewport,
+    DECK_MIN_MAP_ZOOM,
+    DECK_MAX_MAP_ZOOM,
     type DeckMapCameraState
 } from "./navigation/web-mercator-feature-navigation.adapter";
 
-/** A full 512px world fits even a 1px pane with half its space reserved for padding. */
-export const LOCATION_MIN_MAP_ZOOM = -10;
 export const LOCATION_MERCATOR_LATITUDE = 85.0511287798066;
 
 /**
@@ -126,7 +126,7 @@ export function fitLocationArea(
 
     // Ground projection is projective: keeping all envelope corners inside also contains its edges/interior.
     for (const orientation of [base, {...base, pitch: 0, bearing: 0}]) {
-        let low = LOCATION_MIN_MAP_ZOOM, high = 22;
+        let low = DECK_MIN_MAP_ZOOM, high = DECK_MAX_MAP_ZOOM;
         if (!fits({...orientation, zoom: low}))
             continue;
 

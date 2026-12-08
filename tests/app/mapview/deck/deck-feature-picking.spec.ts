@@ -205,7 +205,7 @@ describe("Deck rendered-feature picking", () => {
             { zIndex: 10, primitiveOrder: 1 },
             { zIndex: 10, primitiveOrder: 2 }
         ];
-        view.gpuScene = {
+        view.gpu.scene = {
             pickOrder: (index: number) => orders[index],
             resolvePick: (index: number): TileFeatureId[] => [{
                 mapTileKey: "map/tile",
@@ -237,7 +237,7 @@ describe("Deck rendered-feature picking", () => {
     it("keeps the bridge as the first hit when drilling reveals a hidden vertex and its line", async () => {
         const view = createView() as any;
         const ids = ["Bridge", "Line", "Hidden vertex", "Adjacent exposed vertex"];
-        view.gpuScene = {
+        view.gpu.scene = {
             showOccludedVertices: false,
             pickOrder: (index: number) => ({
                 styleOrder: index >= 2 ? VIEW_VERTEX_STYLE_ORDER : 20,
