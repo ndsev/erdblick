@@ -1,11 +1,14 @@
 #include "style-filter-plan.h"
+#include "mapget/model/simfilutil.h"
 #include "simfil/simfil.h"
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -572,6 +575,24 @@ JsValue channelToJsValue(mapget::FeatureLayerFilterChannel const& channel)
     return result;
 }
 
+/** Use the scalar domain accepted by mapget's filter request bindings. */
+simfil::Value optionConstant(std::string const& name, nlohmann::json const& value)
+{
+    using Kind = nlohmann::json::value_t;
+    switch (value.type()) {
+    case Kind::null: return simfil::Value::null();
+    case Kind::boolean: return simfil::Value::make(value.get<bool>());
+    case Kind::string: return simfil::Value::make(value.get<std::string>());
+    case Kind::number_float: return simfil::Value::make(value.get<double>());
+    case Kind::number_unsigned:
+        if (value.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+            throw std::invalid_argument("Style option '" + name + "' exceeds the signed 64-bit SIMFIL range");
+        [[fallthrough]];
+    case Kind::number_integer: return simfil::Value::make(value.get<int64_t>());
+    default: throw std::invalid_argument("Style option '" + name + "' requires a scalar value");
+    }
+}
+
 }  // namespace
 
 std::string expandStyleExpressionForFilter(std::string_view expression)
@@ -606,23 +627,15 @@ std::string FeatureLayerStyle::geometryDisplaySelectors(
     uint8_t lod) const
 {
     auto types = nlohmann::json::parse(typesJson).get<std::vector<std::string>>();
-    simfil::Environment environment(simfil::Environment::WithNewStringCache);
+    auto environment = mapget::makeEnvironment(simfil::Environment::WithNewStringCache);
     auto const options = nlohmann::json::parse(optionsJson);
-    for (auto const& [id, value] : options.items()) {
-        if (value.is_boolean())
-            environment.constants.emplace(id, simfil::Value::make(value.get<bool>()));
-        else if (value.is_string())
-            environment.constants.emplace(id, simfil::Value::make(value.get<std::string>()));
-        else if (value.is_number_integer())
-            environment.constants.emplace(id, simfil::Value::make(value.get<int64_t>()));
-        else if (value.is_number_float())
-            environment.constants.emplace(id, simfil::Value::make(value.get<double>()));
-    }
+    for (auto const& [id, value] : options.items())
+        environment->constants.insert_or_assign(id, optionConstant(id, value));
     // A view unions predicates from independent styles. Bind each option while the
     // originating sheet is known. SIMFIL decides which words are actually constants.
     auto bind = [&environment](std::string const& expression) {
-        if (expression.empty() || environment.constants.empty()) return expression;
-        auto bound = simfil::specializeQueryConstants(environment, expression);
+        if (expression.empty() || environment->constants.empty()) return expression;
+        auto bound = simfil::specializeQueryConstants(*environment, expression);
         return bound.value_or(expression);
     };
     auto selectors = nlohmann::json::array();
