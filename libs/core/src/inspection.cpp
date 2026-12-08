@@ -1558,8 +1558,10 @@ void InspectionConverter::convertAttributeLayer(
                 JsValue(std::string(error.what()));
         };
         try {
-            // The same public ordinals identify stored validities and measurement
-            // markers in inspection, attribute filters, rendered picks and source links.
+            // Show the same validity rows that attribute filters and picks address. A
+            // DrivePath can have one stored assignment followed by two schema-derived
+            // speed markers. Pass the selected row to markerSamples() to open its raw
+            // record, even when both markers happen to have the same coordinates.
             auto view = attr->validityView(feature, name);
             const auto count = view.size();
             if (!count && !attr->validityOrNull())
@@ -1903,8 +1905,9 @@ void InspectionConverter::addMarkerMeasurements(InspectionNode& row, simfil::Mod
 
 void InspectionConverter::addVertexMeasurements(InspectionNode& vertex, ShapePointView const& point, bool detailed)
 {
-    // Filtering and inspection share the source ordering, including repeated
-    // equal values. Each row retains the locator of its own arrow and raw links.
+    // This is the Geometry tree. A field here is sampled at the original vertex and
+    // can link to two source records when interpolated. Filtering uses the same
+    // candidate order, so even equal readings get their own row and arrow locator.
     point.forEachSample(
         [&](ShapePointView::Sample const& sample) {
             auto const& source = pointAttributes_.at(sample.locator_.attributeIndex_);
