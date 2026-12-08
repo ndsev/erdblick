@@ -180,12 +180,8 @@ export async function openOmnibar(page: Page, query: string): Promise<Locator> {
 }
 
 export async function enableMapLayer(page: Page, mapLabel: string, layerLabel: string): Promise<void> {
-    // Open the layer dialog through the toolbar button.
-    const mapsButton = page.getByTestId('maps-toggle');
-    await mapsButton.click({ force: true });
-
+    await openLayerDialog(page);
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
-    await expect(dialog).toBeVisible();
 
     const mapNode = dialog.getByRole('treeitem').filter({
         has: page.getByRole('checkbox', {name: mapLabel, exact: true})
@@ -222,13 +218,12 @@ export async function navigateToArea(page: Page, lon: number, lat: number, level
 
 export async function openLayerDialog(page: Page): Promise<void> {
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
-    if (await dialog.isVisible()) {
-        // Dialog is already open; nothing to do.
-        return;
+    const toolbarButton = page.getByTestId('maps-toggle').getByRole('button');
+    await expect(toolbarButton).toBeVisible();
+    const openButton = page.getByRole('button', {name: 'Open maps configuration panel', exact: true});
+    if (await openButton.isVisible()) {
+        await openButton.click();
     }
-
-    const mapsButton = page.getByTestId('maps-toggle');
-    await mapsButton.click({ force: true });
     await expect(dialog).toBeVisible();
 }
 
