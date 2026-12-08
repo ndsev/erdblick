@@ -38,6 +38,17 @@ import { inspectionSearchNumberLiteral } from "./inspection-search.util";
 import { InspectionSelectionService } from "./inspection-selection.service";
 import { SelectedSourceData, type InspectionTreeExpansionState } from "./inspection.model";
 import { InspectionPanelService } from "./inspection-panel.service";
+import {
+    captureExpansionState,
+    expandPathToNodeId,
+    hasChildNodes,
+    isFeatureInspectionTree,
+    restoreExpansionState,
+    rowDataForNodeId,
+    setDescendantExpansion,
+    setTreeExpansion,
+    visibleIndexForNodeId
+} from "./inspection-tree-expansion.model";
 import { expandPathToFirstHighlightedRow } from "./inspection-tree-highlight.util";
 import { inspectionValueBubbleClasses } from "./inspection-value-bubble.presentation";
 
@@ -62,329 +73,7 @@ export class FeatureFilterOptions {
 @Component({
     selector: 'inspection-tree',
     changeDetection: ChangeDetectionStrategy.OnPush,
-    template: `
-        <p-treeTable #tt class="inspection-tree-table" scrollHeight="flex" filterMode="strict"
-                     [value]="data"
-                     [autoLayout]="true"
-                     [scrollable]="true"
-                     [resizableColumns]="true"
-                     [rowHover]="true"
-                     [virtualScroll]="true"
-                     [virtualScrollItemSize]="rowHeightPx"
-                     [tableStyle]="{'min-height': '1px', 'padding': '0px'}"
-                     [globalFilterFields]="filterFields">
-            <ng-template pTemplate="caption">
-                @if (showFilter() || toggleableColumns().length) {
-                    <div class="filter-container">
-                        @if (showFilter()) {
-                            <p-iconfield class="input-container">
-                                @if (filterOptions()) {
-                                    <p-inputicon (click)="filterPanel.toggle($event)" styleClass="pi pi-filter"
-                                                 style="cursor: pointer"/>
-                                }
-                                <input class="filter-input" type="text" pInputText placeholder="Filter inspection tree"
-                                       [(ngModel)]="filterString"
-                                       (ngModelChange)="onFilterInput($event)"
-                                       (input)="onFilterInput($any($event.target).value)"/>
-                                @if (filterString) {
-                                    <i (click)="clearFilter()" class="pi pi-times clear-icon" style="cursor: pointer"></i>
-                                }
-                            </p-iconfield>
-                        }
-                        @if (toggleableColumns().length) {
-                            <p-buttonGroup class="inspection-column-visibility-buttons">
-                                @for (col of toggleableColumns(); track col.key) {
-                                    <p-button class="inspection-column-visibility-button"
-                                              [severity]="isColumnVisible(col) ? 'primary' : 'secondary'"
-                                              [outlined]="!isColumnVisible(col)"
-                                              (click)="toggleColumnVisibility($event, col)"
-                                              [pTooltip]="(isColumnVisible(col) ? 'Hide ' : 'Show ') + col.header + ' column'"
-                                              [tooltipOptions]="{appendTo: 'body'}"
-                                              tooltipPosition="bottom"
-                                              [attr.aria-pressed]="isColumnVisible(col)"
-                                              [attr.aria-label]="(isColumnVisible(col) ? 'Hide ' : 'Show ') + col.header + ' column'">
-                                        <span class="material-symbols-outlined">
-                                            {{ col.toggleIcon || 'view_column' }}
-                                        </span>
-                                    </p-button>
-                                }
-                            </p-buttonGroup>
-                        }
-                    </div>
-                }
-            </ng-template>
-
-            <ng-template pTemplate="colgroup">
-                <colgroup>
-                    @for (col of visibleColumns(); track col.key) {
-                        <col [style.width]="col.width"/>
-                    }
-                </colgroup>
-            </ng-template>
-
-            <ng-template pTemplate="header">
-                <tr>
-                    @for (col of visibleColumns(); track col.key) {
-                        <th ttResizableColumn>
-                            <div class="inspection-header-content">
-                                <span class="inspection-header-label">{{ col.header }}</span>
-                                @if (col.key === "key") {
-                                    <p-buttonGroup class="table-header-buttons"
-                                                   (mousedown)="$event.stopPropagation()">
-                                        <p-button class="table-header-button"
-                                                  severity="secondary"
-                                                  (click)="toggleFullExpansion($event)"
-                                                  [disabled]="fullCollapseActive"
-                                                  [pTooltip]="fullExpansionActive ? 'Restore expanded state' : 'Expand all nodes'"
-                                                  [tooltipOptions]="{appendTo: 'body'}"
-                                                  tooltipPosition="bottom"
-                                                  [attr.aria-label]="fullExpansionActive ? 'Restore expanded state' : 'Expand all nodes'">
-                                            <span class="material-symbols-outlined">
-                                                {{ fullExpansionActive ? 'settings_backup_restore' : 'unfold_more' }}
-                                            </span>
-                                        </p-button>
-                                        <p-button class="table-header-button"
-                                                  severity="secondary"
-                                                  (click)="toggleFullCollapse($event)"
-                                                  [disabled]="fullExpansionActive"
-                                                  [pTooltip]="fullCollapseActive ? 'Restore collapsed state' : 'Collapse all nodes'"
-                                                  [tooltipOptions]="{appendTo: 'body'}"
-                                                  tooltipPosition="bottom"
-                                            [attr.aria-label]="fullCollapseActive ? 'Restore collapsed state' : 'Collapse all nodes'">
-                                            <span class="material-symbols-outlined">
-                                                {{ fullCollapseActive ? 'settings_backup_restore' : 'unfold_less' }}
-                                            </span>
-                                        </p-button>
-                                    </p-buttonGroup>
-                                }
-                            </div>
-                        </th>
-                    }
-                </tr>
-            </ng-template>
-
-            <ng-template pTemplate="body" let-rowNode let-rowData="rowData">
-                @if (rowData) {
-                    <tr [ttRow]="rowNode"
-                        [attr.data-inspection-node-id]="rowData['nodeId']"
-                        [attr.aria-current]="rowData['pointSelected'] ? 'true' : null"
-                        (click)="onRowClick($event, rowNode)"
-                        (mouseenter)="onRowHover(rowData)"
-                        (mouseleave)="onRowHoverExit(rowData)"
-                        [ngClass]="getRowClasses(rowData)">
-                        @for (col of visibleColumns(); track $index) {
-                            <td [class]="getStyleClassByType(rowData) + ' inspection-tree-cell'"
-                                [pTooltip]="valueCellUsesBubblePopover(rowNode, rowData, col.key) ? '' : cellTooltip(rowNode, rowData, col.key)"
-                                tooltipPosition="left"
-                                [tooltipOptions]="tooltipOptions"
-                                (mouseenter)="onValueCellMouseEnter($event, rowNode, rowData, col.key)"
-                                (mouseleave)="onValueCellMouseLeave(col.key)">
-                                <div [class.inspection-first-cell-content]="$index === 0"
-                                     [class.inspection-value-cell-content]="col.key === 'value'"
-                                     class="inspection-cell-content">
-                                    @if ($index === 0) {
-                                        @if (shouldShowRowActions(rowNode, rowData)) {
-                                            <button type="button"
-                                                    class="inspection-row-actions"
-                                                    (click)="onRowActionsClick($event, rowNode, rowData)"
-                                                    pTooltip="Row actions"
-                                                    tooltipPosition="top">...</button>
-                                        }
-                                        <span class="inspection-row-toggle" (click)="$event.stopPropagation()">
-                                            <p-treeTableToggler [rowNode]="rowNode"/>
-                                        </span>
-                                    }
-                                    @if (col.key === "key" && rowData["incomingLoading"]) {
-                                        <i class="pi pi-spinner pi-spin" role="status" aria-label="Loading incoming relations"></i>
-                                    }
-                                    @if (col.key === "value" && rowData["pointRange"]; as range) {
-                                        <span (click)="$event.stopPropagation()">
-                                            <input #vertex type="number" aria-label="Vertex index" placeholder="Vertex index"
-                                                   min="0" [max]="range.count - 1" step="1" style="width: 8em"
-                                                   (keydown.enter)="inspectVertexIndex($event, rowData, vertex)"/>
-                                            <button type="button" (click)="inspectVertexIndex($event, rowData, vertex)">Inspect</button>
-                                        </span>
-                                    }
-                                    @if (col.key === "value" && rowData["sourceNodeId"]) {
-                                        <button type="button" class="inspection-value-action" aria-label="Open source record"
-                                                title="Open source record"
-                                                (click)="onValueBubbleClick($event, {targetNodeId: rowData['sourceNodeId']})">
-                                            <i class="pi pi-arrow-up-right"></i></button>
-                                    }
-                                    @if (col.key === "value" && rowData["reopenPointTarget"]; as target) {
-                                        <button type="button" (click)="inspectPointRow($event, target)">Open current feature</button>
-                                    }
-                                    @if (col.key === "key" && rowData["retryIncoming"]) {
-                                        <button type="button" aria-label="Reload incoming relations"
-                                                (click)="$event.stopPropagation(); rowData['retryIncoming']()">Retry</button>
-                                    }
-                                    @if (shouldShowValueCopyButton(rowNode, rowData, col.key)) {
-                                        <p-button class="inspection-value-copy-button"
-                                                  severity="secondary"
-                                                  (click)="copyNodeValue($event, rowData)"
-                                                  pTooltip="Copy"
-                                                  [tooltipOptions]="{appendTo: 'body'}"
-                                                  tooltipPosition="left">
-                                            <span class="material-symbols-outlined">content_copy</span>
-                                        </p-button>
-                                    }
-                                    @if (col.key === "value" && shouldShowValueBubbles(rowNode, rowData)) {
-                                        <span class="inspection-value-bubbles">
-                                            @for (bubble of rowData["valueBubbles"]; track bubble.targetNodeId + ':' + bubble.label + ':' + $index) {
-                                                @if (hasBubbleChildren(bubble)) {
-                                                    <span class="inspection-value-bubble-group">
-                                                        @for (child of bubble.children; track child.targetNodeId + ':' + child.label + ':' + $index) {
-                                                            <span class="inspection-value-bubble-frame"
-                                                                  (mouseenter)="onValueBubbleHover(child, rowData)"
-                                                                  (mouseleave)="onValueBubbleHoverExit(child, rowData)">
-                                                                <button type="button"
-                                                                        class="inspection-value-bubble"
-                                                                        [ngClass]="valueBubbleClasses(child)"
-                                                                        (click)="onValueBubbleClick($event, child)">
-                                                                    {{ valueBubbleDisplayText(child) }}
-                                                                </button>
-                                                                <button type="button"
-                                                                        class="inspection-value-bubble-copy"
-                                                                        (click)="copyValueBubble($event, child)">
-                                                                    <span class="material-symbols-outlined">content_copy</span>
-                                                                </button>
-                                                            </span>
-                                                        }
-                                                    </span>
-                                                } @else {
-                                                    <span class="inspection-value-bubble-frame"
-                                                          (mouseenter)="onValueBubbleHover(bubble, rowData)"
-                                                          (mouseleave)="onValueBubbleHoverExit(bubble, rowData)">
-                                                        <button type="button"
-                                                                class="inspection-value-bubble"
-                                                                [ngClass]="valueBubbleClasses(bubble)"
-                                                                [attr.aria-label]="rowData['pointTarget'] && bubble.kind !== 'overflow' ? bubble.colorKey + ' ' + bubble.label : null"
-                                                                (click)="onValueBubbleClick($event, bubble)">
-                                                            {{ valueBubbleDisplayText(bubble) }}
-                                                        </button>
-                                                        <button type="button"
-                                                                class="inspection-value-bubble-copy"
-                                                                (click)="copyValueBubble($event, bubble)">
-                                                            <span class="material-symbols-outlined">content_copy</span>
-                                                        </button>
-                                                    </span>
-                                                }
-                                            }
-                                        </span>
-                                    } @else if (col.key === "key" && rowData["pointTarget"] && !rowData["pointSelected"]) {
-                                        <button type="button" class="inspection-cell-primary-value inspection-vertex-index"
-                                                [attr.aria-label]="'Select vertex ' + rowData['key']"
-                                                (click)="inspectPointRow($event, rowData)"
-                                                [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
-                                        </button>
-                                    } @else if (col.key === "value" && isFeatureIdValueRow(rowData)) {
-                                        <a href=""
-                                           class="inspection-cell-primary-value"
-                                           (click)="onFeatureIdLinkClick($event, rowData)"
-                                           (mouseenter)="onNodeValueHover(rowData, col.key)"
-                                           (mouseleave)="onNodeValueHoverExit(rowData, col.key)"
-                                           style="cursor: pointer"
-                                           [class.inspection-feature-id-pill]="isHoveredFeatureIdValue(rowData, col.key)"
-                                           [style.overflow]="filterFields.indexOf(col.key) !== -1 ? 'hidden' : null"
-                                           [style.white-space]="filterFields.indexOf(col.key) !== -1 ? 'nowrap' : null"
-                                           [style.text-overflow]="filterFields.indexOf(col.key) !== -1 ? 'ellipsis' : null"
-                                           [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
-                                        </a>
-                                    } @else if (col.key === "value" && rowData["displayValue"]) {
-                                        <span class="inspection-cell-primary-value">{{ rowData["displayValue"] }}</span>
-                                    } @else if (col.key !== "value" || !rowData["pointTarget"]) {
-                                        <span class="inspection-cell-primary-value"
-                                              (click)="onNodeClick($event, rowData, col.key)"
-                                              (mouseenter)="onNodeValueHover(rowData, col.key)"
-                                              (mouseleave)="onNodeValueHoverExit(rowData, col.key)"
-                                              style="cursor: pointer"
-                                              [class.inspection-feature-id-pill]="isHoveredFeatureIdValue(rowData, col.key)"
-                                              [style.overflow]="filterFields.indexOf(col.key) !== -1 ? 'hidden' : null"
-                                              [style.white-space]="filterFields.indexOf(col.key) !== -1 ? 'nowrap' : null"
-                                              [style.text-overflow]="filterFields.indexOf(col.key) !== -1 ? 'ellipsis' : null"
-                                              [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
-                                        </span>
-                                    }
-                                    @if (col.key === "key" && hasKeyBubbles(rowData)) {
-                                        <span class="inspection-key-bubbles">
-                                            @for (bubble of rowData["keyBubbles"]; track bubble.kind + ':' + bubble.label + ':' + $index) {
-                                                <span class="inspection-key-bubble"
-                                                      [ngClass]="keyBubbleClasses(bubble)"
-                                                      [pTooltip]="keyBubbleTooltip(bubble)"
-                                                      tooltipPosition="top">
-                                                    {{ bubble.label }}
-                                                </span>
-                                            }
-                                        </span>
-                                    }
-                                    @if (rowData.hasOwnProperty("geometryNameBubble") && $index === 0) {
-                                        <span class="inspection-geometry-name-badge">{{rowData["geometryNameBubble"]}}</span>
-                                    }
-                                    @if (rowData.hasOwnProperty("valueCount") && $index === 0) {
-                                        <p-tag class="inspection-node-count-tag"
-                                               severity="info"
-                                               [rounded]="true"
-                                               [value]="rowData['valueCount']"
-                                               [pTooltip]="'Value count: ' + rowData['valueCount']"
-                                               tooltipPosition="top"/>
-                                    }
-                                    @if (rowData.hasOwnProperty("info") && $index !== 0) {
-                                        <span>
-                                            <i class="pi pi-info-circle" pTooltip="{{rowData['info']}}" tooltipPosition="top"></i>
-                                        </span>
-                                    }
-                                    @if (enableSourceDataNavigation() &&
-                                    rowData.hasOwnProperty("sourceDataReferences") &&
-                                    rowData["sourceDataReferences"].length > 0 &&
-                                    $index === 0) {
-                                        <p-buttonGroup class="source-data-ref-container">
-                                            @for (item of rowData["sourceDataReferences"]; track $index) {
-                                                <p-button class="source-data-button"
-                                                          (click)="showSourceData($event, item)"
-                                                          severity="secondary"
-                                                          [label]="sourceDataReferenceLabel(item)"
-                                                          [pTooltip]="sourceDataReferenceTooltip(item)"
-                                                          [tooltipOptions]="{appendTo: 'body'}"
-                                                          tooltipPosition="bottom" />
-                                            }
-                                        </p-buttonGroup>
-                                    }
-                                </div>
-                            </td>
-                        }
-                    </tr>
-                }
-            </ng-template>
-
-            <ng-template pTemplate="emptymessage">
-                <tr>
-                    <td [attr.colspan]="visibleColumns().length">No entries found.</td>
-                </tr>
-            </ng-template>
-        </p-treeTable>
-        <p-menu #geoJsonMenu [popup]="true" [model]="geoJsonMenuItems" appendTo="body" [baseZIndex]="30000"></p-menu>
-        <p-menu #inspectionMenu [model]="inspectionMenuItems" [popup]="true" [baseZIndex]="30000" appendTo="body"
-                [style]="{'font-size': '0.9em'}"></p-menu>
-        <p-popover *ngIf="filterOptions() !== undefined" #filterPanel class="filter-panel">
-            <div class="font-bold white-space-nowrap"
-                 style="display: flex; justify-items: flex-start; gap: 0.5em; flex-direction: column">
-                <p-checkbox [(ngModel)]="filterOptions()!.filterByKeys" (ngModelChange)="filterTree(filterString)"
-                            inputId="fbk" [binary]="true"/>
-                <label for="fbk" style="margin-left: 0.5em; cursor: pointer">Filter by Keys</label>
-                <p-checkbox [(ngModel)]="filterOptions()!.filterByValues" (ngModelChange)="filterTree(filterString)"
-                            inputId="fbv" [binary]="true"/>
-                <label for="fbv" style="margin-left: 0.5em; cursor: pointer">Filter by Values</label>
-                <p-checkbox [(ngModel)]="filterOptions()!.filterOnlyFeatureIds"
-                            (ngModelChange)="filterTree(filterString)"
-                            inputId="fofids" [binary]="true"/>
-                <label for="fofids" style="margin-left: 0.5em; cursor: pointer">Filter only FeatureIDs</label>
-                <p-checkbox [(ngModel)]="filterOptions()!.filterGeometryEntries"
-                            (ngModelChange)="filterTree(filterString)"
-                            inputId="ige" [binary]="true"/>
-                <label for="ige" style="margin-left: 0.5em; cursor: pointer">Include Geometry Entries</label>
-            </div>
-        </p-popover>
-    `,
+    templateUrl: "./inspection-tree.component.html",
     standalone: false
 })
 /** Shared tree-table renderer for feature inspection and source-data inspection content. */
@@ -565,8 +254,8 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
                 return;
             }
             if (expandByDefault) {
-                this.setTreeExpansion(this.data, true, true);
-            } else if (this.isFeatureInspectionTree(this.data)) {
+                setTreeExpansion(this.data, true, true);
+            } else if (isFeatureInspectionTree(this.data)) {
                 this.expandTreeNodes(this.data);
             }
             this.fullExpansionActive = false;
@@ -1124,7 +813,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
             return false;
         }
         const node = rowNode?.node as TreeNode | undefined;
-        return !(this.hasChildNodes(node) && node?.expanded);
+        return !(hasChildNodes(node) && node?.expanded);
     }
 
     /** Returns whether a propagated bubble is a one-level visual group emitted by C++. */
@@ -1149,19 +838,19 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         if (typeof targetNodeId !== "string" || !targetNodeId.length) {
             return;
         }
-        const targetRow = this.rowDataForNodeId(this.data, targetNodeId);
+        const targetRow = rowDataForNodeId(this.data, targetNodeId);
         if (bubble?.kind === "feature-id" && targetRow) {
             this.onValueClick(event, targetRow);
             return;
         }
-        if (!this.expandPathToNodeId(this.data, targetNodeId)) {
+        if (!expandPathToNodeId(this.data, targetNodeId)) {
             return;
         }
         this.activeValueBubbleTargetNodeId = targetNodeId;
         this.data = [...this.data];
         this.cdr.detectChanges();
         if (!this.isNodeIdVisible(targetNodeId)) {
-            this.scrollToHighlightedIndex(this.visibleIndexForNodeId(this.data, targetNodeId));
+            this.scrollToHighlightedIndex(visibleIndexForNodeId(this.data, targetNodeId));
         }
         this.cdr.markForCheck();
     }
@@ -1181,7 +870,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         const hoverTargetNodeId = typeof bubble?.hoverTargetNodeId === "string" && bubble.hoverTargetNodeId.length
             ? bubble.hoverTargetNodeId
             : bubble?.targetNodeId;
-        const targetRow = this.rowDataForNodeId(this.data, hoverTargetNodeId);
+        const targetRow = rowDataForNodeId(this.data, hoverTargetNodeId);
         if (!targetRow) {
             return;
         }
@@ -1210,7 +899,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     protected shouldShowValueCopyButton(rowNode: any, rowData: any, colKey: string): boolean {
         if (colKey !== "value"
             || this.hasValueBubbles(rowData)
-            || this.hasChildNodes(rowNode?.node)
+            || hasChildNodes(rowNode?.node)
             || !rowData?.hasOwnProperty?.("value")) {
             return false;
         }
@@ -1236,7 +925,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         const key = rowData["key"];
         const value = this.copyableValueForRow(rowData);
         const node = rowNode?.node as TreeNode | undefined;
-        const hasChildren = this.hasChildNodes(node);
+        const hasChildren = hasChildNodes(node);
         const showScalarActions = this.shouldShowScalarRowActions(rowNode, rowData);
         this.inspectionMenuItems = [];
         if (showScalarActions) {
@@ -1670,17 +1359,12 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         if (this.rowLevel(rowNode) <= 0) {
             return false;
         }
-        return this.shouldShowScalarRowActions(rowNode, rowData) || this.hasChildNodes(rowNode?.node);
+        return this.shouldShowScalarRowActions(rowNode, rowData) || hasChildNodes(rowNode?.node);
     }
 
     /** Keeps copy/search/doc actions off root sections where only subtree controls are useful. */
     private shouldShowScalarRowActions(rowNode: any, rowData: any): boolean {
         return this.rowLevel(rowNode) > 0 && rowData?.["type"] !== this.InspectionValueType.SECTION.value;
-    }
-
-    /** Returns whether a PrimeNG tree wrapper has expandable children. */
-    private hasChildNodes(node: TreeNode | undefined): boolean {
-        return Array.isArray(node?.children) && node.children.length > 0;
     }
 
     /** Builds the CSS class map for geometry badges, hover groups, and special inspection rows. */
@@ -1764,13 +1448,13 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         event.stopPropagation();
         if (this.fullExpansionActive) {
             if (this.expansionSnapshotBeforeFullExpand) {
-                this.restoreExpansionState(this.data, this.expansionSnapshotBeforeFullExpand);
+                restoreExpansionState(this.data, this.expansionSnapshotBeforeFullExpand);
             }
             this.fullExpansionActive = false;
             this.expansionSnapshotBeforeFullExpand = undefined;
         } else {
-            this.expansionSnapshotBeforeFullExpand = this.captureExpansionState(this.data);
-            this.setTreeExpansion(this.data, true);
+            this.expansionSnapshotBeforeFullExpand = captureExpansionState(this.data);
+            setTreeExpansion(this.data, true);
             this.fullExpansionActive = true;
             this.fullCollapseActive = false;
             this.expansionSnapshotBeforeFullCollapse = undefined;
@@ -1786,12 +1470,12 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         event.stopPropagation();
         if (this.fullCollapseActive) {
             if (this.expansionSnapshotBeforeFullCollapse) {
-                this.restoreExpansionState(this.data, this.expansionSnapshotBeforeFullCollapse);
+                restoreExpansionState(this.data, this.expansionSnapshotBeforeFullCollapse);
             }
             this.fullCollapseActive = false;
             this.expansionSnapshotBeforeFullCollapse = undefined;
         } else {
-            this.expansionSnapshotBeforeFullCollapse = this.captureExpansionState(this.data);
+            this.expansionSnapshotBeforeFullCollapse = captureExpansionState(this.data);
             this.collapseTreeBelowRootSections(this.data);
             this.fullCollapseActive = true;
             this.fullExpansionActive = false;
@@ -1806,7 +1490,7 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     /** Expands the selected row and every descendant below it. */
     private expandChildNodes(node: TreeNode) {
         node.expanded = true;
-        this.setDescendantExpansion(node, true);
+        setDescendantExpansion(node, true);
         this.data = [...this.data];
         this.refreshLayout();
         this.cdr.markForCheck();
@@ -1815,20 +1499,10 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     /** Collapses the selected parent and every descendant below it. */
     private collapseChildNodes(node: TreeNode) {
         node.expanded = false;
-        this.setDescendantExpansion(node, false);
+        setDescendantExpansion(node, false);
         this.data = [...this.data];
         this.refreshLayout();
         this.cdr.markForCheck();
-    }
-
-    /** Recursively applies expansion to descendants, excluding the supplied node itself. */
-    private setDescendantExpansion(node: TreeNode, expanded: boolean) {
-        for (const child of node.children ?? []) {
-            if (this.hasChildNodes(child)) {
-                child.expanded = expanded;
-                this.setDescendantExpansion(child, expanded);
-            }
-        }
     }
 
     /** Opens the GeoJSON actions menu for the current inspection payload. */
@@ -1923,31 +1597,19 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     /** Applies either the global expand-by-default preference or the legacy feature-tree heuristic. */
     private applyInitialExpansion(nodes: TreeTableNode[]): void {
         if (this.inspectionState.state.inspectionTreeExpandByDefault) {
-            this.setTreeExpansion(nodes, true, true);
+            setTreeExpansion(nodes, true, true);
             return;
         }
-        if (this.isFeatureInspectionTree(nodes)) {
+        if (isFeatureInspectionTree(nodes)) {
             this.expandTreeNodes(nodes);
         }
-    }
-
-    /** Sets expansion state throughout a tree, optionally preserving explicit user/restored states. */
-    private setTreeExpansion(nodes: TreeNode[], expanded: boolean, onlyUndefined = false): void {
-        nodes.forEach(node => {
-            if (this.hasChildNodes(node) && (!onlyUndefined || node.expanded === undefined)) {
-                node.expanded = expanded;
-            }
-            if (node.children) {
-                this.setTreeExpansion(node.children, expanded, onlyUndefined);
-            }
-        });
     }
 
     /** Collapses all expandable rows while keeping top-level inspection section rows open. */
     private collapseTreeBelowRootSections(nodes: TreeNode[], depth = 0): void {
         nodes.forEach(node => {
             const isRootSection = depth === 0 && node.data?.["type"] === this.InspectionValueType.SECTION.value;
-            if (this.hasChildNodes(node)) {
+            if (hasChildNodes(node)) {
                 node.expanded = isRootSection ? true : false;
             }
             if (node.children) {
@@ -1956,29 +1618,13 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         });
     }
 
-    /** Captures current expansion values using stable node ids when available. */
-    private captureExpansionState(
-        nodes: TreeNode[],
-        result = new Map<string, boolean | undefined>(),
-        path: number[] = []
-    ): Map<string, boolean | undefined> {
-        nodes.forEach((node, index) => {
-            const nodePath = [...path, index];
-            result.set(this.expansionStateKey(node, nodePath), node.expanded);
-            if (node.children) {
-                this.captureExpansionState(node.children, result, nodePath);
-            }
-        });
-        return result;
-    }
-
     /** Saves expansion state so dock/undock remounts keep the user's current tree shape. */
     private savePanelExpansionState(): void {
         if (!this.data.length) {
             return;
         }
         const state: InspectionTreeExpansionState = {
-            expandedNodes: this.captureExpansionState(this.data),
+            expandedNodes: captureExpansionState(this.data),
             fullExpansionActive: this.fullExpansionActive,
             fullCollapseActive: this.fullCollapseActive
         };
@@ -1997,41 +1643,11 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         if (!state) {
             return;
         }
-        this.restoreExpansionState(nodes, state.expandedNodes, [], false);
+        restoreExpansionState(nodes, state.expandedNodes, [], false);
         this.fullExpansionActive = state.fullExpansionActive;
         this.expansionSnapshotBeforeFullExpand = state.expansionSnapshotBeforeFullExpand;
         this.fullCollapseActive = state.fullCollapseActive;
         this.expansionSnapshotBeforeFullCollapse = state.expansionSnapshotBeforeFullCollapse;
-    }
-
-    /** Restores a previously captured expansion map, collapsing new expandable nodes by default. */
-    private restoreExpansionState(
-        nodes: TreeNode[],
-        snapshot: Map<string, boolean | undefined>,
-        path: number[] = [],
-        collapseMissing = true
-    ): void {
-        nodes.forEach((node, index) => {
-            const nodePath = [...path, index];
-            const key = this.expansionStateKey(node, nodePath);
-            if (snapshot.has(key)) {
-                node.expanded = snapshot.get(key);
-            } else if (collapseMissing) {
-                node.expanded = false;
-            }
-            if (node.children) {
-                this.restoreExpansionState(node.children, snapshot, nodePath, collapseMissing);
-            }
-        });
-    }
-
-    /** Returns the most stable available key for expansion snapshots. */
-    private expansionStateKey(node: TreeNode, path: number[]): string {
-        const nodeId = node.data?.["nodeId"];
-        if (typeof nodeId === "string" && nodeId.length > 0) {
-            return `node:${nodeId}`;
-        }
-        return `path:${path.join(".")}`;
     }
 
     /** Synchronizes the input field, tree filter state, and shared filter text binding. */
@@ -2065,59 +1681,6 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
         });
     }
 
-    /** Opens the ancestor chain for a node id emitted by the C++ inspection converter. */
-    private expandPathToNodeId(nodes: TreeNode[], targetNodeId: string): boolean {
-        for (const node of nodes) {
-            if (node.data?.["nodeId"] === targetNodeId) {
-                node.expanded = true;
-                return true;
-            }
-            if (node.children && this.expandPathToNodeId(node.children, targetNodeId)) {
-                node.expanded = true;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Computes the virtual-scroll row index for an already-expanded node id. */
-    private visibleIndexForNodeId(nodes: TreeNode[], targetNodeId: string): number | undefined {
-        let index = 0;
-        const visit = (nodeList: TreeNode[]): number | undefined => {
-            for (const node of nodeList) {
-                if (node.data?.["nodeId"] === targetNodeId) {
-                    return index;
-                }
-                index += 1;
-                if (node.expanded && node.children?.length) {
-                    const childIndex = visit(node.children);
-                    if (childIndex !== undefined) {
-                        return childIndex;
-                    }
-                }
-            }
-            return undefined;
-        };
-        return visit(nodes);
-    }
-
-    /** Finds the rendered row data for a C++ node id. */
-    private rowDataForNodeId(nodes: TreeNode[], targetNodeId: unknown): any | undefined {
-        if (typeof targetNodeId !== "string" || !targetNodeId.length) {
-            return undefined;
-        }
-        for (const node of nodes) {
-            if (node.data?.["nodeId"] === targetNodeId) {
-                return node.data;
-            }
-            const childResult = this.rowDataForNodeId(node.children ?? [], targetNodeId);
-            if (childResult) {
-                return childResult;
-            }
-        }
-        return undefined;
-    }
-
     /** Checks whether the highlighted row is already rendered inside the scroll viewport. */
     private isNodeIdVisible(targetNodeId: string): boolean {
         const hostElement = (this.table as any)?.el?.nativeElement as HTMLElement | undefined;
@@ -2149,12 +1712,6 @@ export class InspectionTreeComponent implements AfterViewInit, OnDestroy {
     }
 
     protected readonly InspectionValueType = coreLib.ValueType;
-
-    /** Distinguishes feature trees from source-data trees so only feature trees get default expansion. */
-    private isFeatureInspectionTree(nodes: TreeTableNode[]): boolean {
-        const firstKey = nodes[0]?.data?.["key"];
-        return firstKey === "Feature" || firstKey === "Identifiers";
-    }
 
     /** Avoids emitting redundant filter changes back to the shared panel state. */
     private emitFilterChange(filterString: string) {

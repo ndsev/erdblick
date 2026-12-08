@@ -56,7 +56,7 @@ describe("property validity hover", () => {
 
 it("routes converted cross-map relation rows through their structured identity", () => {
     const featurePanel = Object.create(FeaturePanelComponent.prototype) as any;
-    featurePanel.selectedFeatures = [{featureTile: {mapName: "Local"}}];
+    featurePanel.selectedFeatures = [{featureId: "Road.1", featureTile: {mapName: "Local"}}];
     const reference = {mapId: "Remote", typeId: "Road", id: {tileId: 545556589, roadId: 40}};
     const [section] = featurePanel.getFeatureTreeDataFromModel([[{
         key: "Relations", children: [
