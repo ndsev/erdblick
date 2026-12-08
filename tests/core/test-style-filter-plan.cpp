@@ -754,7 +754,7 @@ rules:
   - type: Road
     geometry: line
     first-of:
-      - filter: "ordinary and properties.ordinary == 'ordinary'"
+      - filter: "ORDINARY and properties.ordinary == 'ordinary' and count(roads) >= count"
         geometry-name: centerline
         min-lod-expression: roadClass
       - geometry-name: survey
@@ -769,12 +769,12 @@ rules:
     REQUIRE(parsed.isValid());
     auto list = [&](unsigned lod) {
         return nlohmann::json::parse(parsed.geometryDisplaySelectors(
-            R"(["Road","POI"])", R"({"ordinary":true,"showPoints":false})", lod));
+            R"(["Road","POI"])", R"({"ordinary":true,"showPoints":false,"count":2})", lod));
     };
     auto low = list(2);
     REQUIRE(low.size() == 2);
     CHECK(low[0]["name"] == "centerline");
-    CHECK(low[0]["filter"].get<std::string>().find("true and properties.ordinary == 'ordinary'") != std::string::npos);
+    CHECK(low[0]["filter"].get<std::string>().find("true and properties.ordinary == 'ordinary' and count(roads) >= 2") != std::string::npos);
     CHECK(low[0]["filter"].get<std::string>().find("roadClass") != std::string::npos);
     CHECK(low[1]["name"] == "survey");
     CHECK(low[1]["filter"].get<std::string>().find("not (") != std::string::npos);

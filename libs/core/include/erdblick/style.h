@@ -152,7 +152,14 @@ public:
     /** Return the structured validation report from the last parse. */
     [[nodiscard]] NativeJsValue validationReport() const;
 
-    /** Source-geometry visibility contributed by feature rules for this view's LOD and options. */
+    /**
+     * Describe the source geometries painted by the ordinary feature rules in this view.
+     * The Maps & Styles vertex toggle unions these selectors across enabled sheets so
+     * coincident paints request one set of vertex handles. Each selector carries its
+     * host type, geometry type mask, optional geometry name and host predicate.
+     * Rule order, first-of exclusions, local options and the current LOD determine
+     * visibility. Hover and point styles contribute their own separate graphics.
+     */
     std::string geometryDisplaySelectors(std::string const& featureTypesJson, std::string const& optionsJson, uint8_t lod) const;
 
     /** Return the rules in source order. */

@@ -1,5 +1,5 @@
 #include "style-filter-plan.h"
-#include "simfil/token.h"
+#include "simfil/simfil.h"
 
 #include <algorithm>
 #include <cctype>
@@ -600,47 +600,31 @@ std::string expandStyleExpressionForFilter(std::string_view expression)
     return result;
 }
 
-/** Replace root-bound style options with their current scalar literals before combining
- * independent styles. SIMFIL token spans preserve quoted text, regexes and qualified
- * fields; entering a path subexpression changes the object against which words resolve. */
-static std::string displayFilter(std::string const& expression, nlohmann::json const& options)
-{
-    if (options.empty() || expression.empty())
-        return expression;
-    auto tokens = simfil::tokenize(expression);
-    if (!tokens)
-        return expression;
-    std::string output;
-    size_t copied = 0;
-    std::vector<bool> nested{false};
-    auto previous = simfil::Token::NIL;
-    for (auto const& token : *tokens) {
-        using T = simfil::Token;
-        if (token.type == T::LPAREN || token.type == T::LBRACK || token.type == T::LBRACE)
-            nested.push_back(nested.back() || previous == T::DOT || token.type == T::LBRACE);
-        if (token.type == T::WORD && !nested.back() && previous != T::DOT) {
-            auto word = std::get<std::string>(token.value);
-            if (auto option = options.find(word); option != options.end()) {
-                output.append(expression, copied, token.begin - copied);
-                output += option->dump();
-                copied = token.end;
-            }
-        }
-        if ((token.type == T::RPAREN || token.type == T::RBRACK || token.type == T::RBRACE) &&
-            nested.size() > 1)
-            nested.pop_back();
-        previous = token.type;
-    }
-    return output.append(expression, copied);
-}
-
 std::string FeatureLayerStyle::geometryDisplaySelectors(
     std::string const& typesJson,
     std::string const& optionsJson,
     uint8_t lod) const
 {
     auto types = nlohmann::json::parse(typesJson).get<std::vector<std::string>>();
-    auto options = nlohmann::json::parse(optionsJson);
+    simfil::Environment environment(simfil::Environment::WithNewStringCache);
+    auto const options = nlohmann::json::parse(optionsJson);
+    for (auto const& [id, value] : options.items()) {
+        if (value.is_boolean())
+            environment.constants.emplace(id, simfil::Value::make(value.get<bool>()));
+        else if (value.is_string())
+            environment.constants.emplace(id, simfil::Value::make(value.get<std::string>()));
+        else if (value.is_number_integer())
+            environment.constants.emplace(id, simfil::Value::make(value.get<int64_t>()));
+        else if (value.is_number_float())
+            environment.constants.emplace(id, simfil::Value::make(value.get<double>()));
+    }
+    // A view unions predicates from independent styles. Bind each option while the
+    // originating sheet is known. SIMFIL decides which words are actually constants.
+    auto bind = [&environment](std::string const& expression) {
+        if (expression.empty() || environment.constants.empty()) return expression;
+        auto bound = simfil::specializeQueryConstants(environment, expression);
+        return bound.value_or(expression);
+    };
     auto selectors = nlohmann::json::array();
     auto join = [](std::string const& a, std::string const& op, std::string const& b)
     {
@@ -655,7 +639,7 @@ std::string FeatureLayerStyle::geometryDisplaySelectors(
     // Data-dependent expressions keep their ordinary producer evaluation.
     auto gateFor = [&](std::string const& expression)
     {
-        auto gate = displayFilter(expression, options);
+        auto gate = bind(expression);
         if (gate == "any(false)")
             return std::string("false");
         if (gate == "any(true)")
@@ -687,7 +671,7 @@ std::string FeatureLayerStyle::geometryDisplaySelectors(
                         // At maximum LOD every feature passes without evaluating that column.
                         if (lod < FeatureStyleRule::kMaximumLod &&
                             !rule.minimumLodExpression().empty()) {
-                            auto minimum = displayFilter(rule.minimumLodExpression(), options);
+                            auto minimum = bind(rule.minimumLodExpression());
                             auto exceeds = "(" + minimum +
                                 ").((typeof _ == 'float' or typeof _ == 'int') and _ > " +
                                 std::to_string(lod) + ")";
