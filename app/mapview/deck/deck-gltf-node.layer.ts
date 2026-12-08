@@ -182,6 +182,12 @@ void main(void) {
   }
   fragColor = vColor * baseColor;
   DECKGL_FILTER_COLOR(fragColor, geometry);
+  if (bool(picking.isActive) && bool(picking.isAttribute)) {
+    // Deck unprojects the red channel as normalized device depth. Interpolating
+    // vertex z/w as a varying applies perspective correction a second time on
+    // sloping roofs. The rasterizer already computed the depth at this pixel.
+    fragColor.r = gl_FragCoord.z * 2.0 - 1.0;
+  }
 }
 `;
 
