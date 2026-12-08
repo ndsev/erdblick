@@ -2907,8 +2907,10 @@ all-of:
     auto projected = inherited;
     BoundEvalFun resolve;
     resolve.eval_ = [](std::string const& expression) {
-        if (expression == "alternateWidth") return simfil::Value::make(7);
-        if (expression == "travelDirection") return simfil::Value::make(std::string("backward"));
+        if (expression == "alternateWidth")
+            return simfil::Value::make(int64_t{7});
+        if (expression == "travelDirection")
+            return simfil::Value::make(std::string("backward"));
         return simfil::Value::make(std::string("Main Street"));
     };
     inherited.resolveDrawingProperties(resolve, projected);
