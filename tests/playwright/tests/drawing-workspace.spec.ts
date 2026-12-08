@@ -1,4 +1,4 @@
-import {setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
+import {drawingAction,readDrawingFeature,setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {addComparisonView, closeLayerDialog, captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import {mcpClient} from '../utils/mcp-client';
@@ -8,6 +8,7 @@ import {createDeckMapViewport, DECK_MAP_FOV_DEGREES} from '../../../app/mapview/
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:20000});
 /** Read the current target before an ordinary command; stale-target cases supply their own explicit values. */
 async function action(page:Page,name:string,input:Record<string,unknown>={}) {
+    if(name==='read'||name==='objects')return drawingAction(page,name,input);
     const outcome=await page.evaluate(async({name,input})=>{
         try {
             if(name==='workspace'&&['new','open','save','discard','close','select'].includes(String(input.action))&&!('target' in input))input.target=(await window.ebDebug.executeAction('viewer_drawing_list',{}) as any).activeTarget;
@@ -53,8 +54,7 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     await page.getByRole('button',{name:'Edit '+docs[0].name,exact:true}).click();
     if(await page.getByTestId('map-tree-0').isVisible())await page.getByTestId('maps-toggle').click();
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
-    await editor.getByRole('button',{name:'Open document in Objects tray',exact:true}).click();
-    await editor.getByTestId('surface-close-button').click();
+    await expect(editor).toHaveCount(0);
     const tray=page.getByTestId('drawing-objects-tray');await expect(tray).toBeVisible();
     const rows=await action(page,'objects',{mapId:docs[0].mapId});const id=rows.rows.find((row:any)=>row.description==='Über <b>plain text</b>').id;
     const row=tray.locator('.tray-row').filter({hasText:'Über <b>plain text</b>'});
@@ -66,22 +66,22 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     // Undo may replace the revision while the first read is in flight; retry that read too.
     await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[0].mapId,objectId:id})).text).feature).toEqual(JSON.parse(before.text).feature);}).toPass({timeout:10000});
     // Undo preserves the selected edit target and pointer ownership.
-    await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toBeVisible();
+    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
     await page.mouse.click(label.x,label.y);
     await page.locator('canvas').first().focus();await page.keyboard.press('Escape'); // Expose the nearby destination beneath the label helper.
     await toolbar.getByRole('button',{name:'Move selected vertex',exact:true}).click();
     await expect(toolbar).toContainText('Click the vertex destination');
     await page.mouse.click(label.x+60,label.y+25);
-    await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[0].mapId,objectId:id})).text).feature.geometry).not.toEqual(JSON.parse(before.text).feature.geometry);}).toPass();
+    await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[0].mapId,objectId:id})).text).feature['erdblick:drawing'].points).not.toEqual(JSON.parse(before.text).feature['erdblick:drawing'].points);}).toPass();
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();
     await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[0].mapId,objectId:id})).text).feature).toEqual(JSON.parse(before.text).feature);}).toPass();
     // Selecting another object keeps the same document and editing session.
     await tray.getByRole('button',{name:'Edit object in map',exact:true}).first().click();
     await expect.poll(async()=>(await action(page,'list')).activeId).toBe(docs[0].mapId);
-    await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toBeVisible();
+    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
     await row.getByRole('button',{name:'Edit object in map',exact:true}).click();
     await expect.poll(async()=>(await action(page,'list')).activeId).toBe(docs[0].mapId);
-    await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toBeVisible();
+    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
     await row.getByRole('button',{name:'Delete object',exact:true}).click();await expect(row.getByRole('button',{name:'Delete object',exact:true})).toHaveCount(0);
     await expect(tray.getByRole('grid',{name:'Drawing objects'})).toBeFocused();
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();await expect(row.getByRole('button',{name:'Delete object',exact:true})).toHaveCount(1);
@@ -147,8 +147,11 @@ test('uses drawing actions through real remote MCP and the document WebMCP adapt
     await expect.poll(async()=>(await client.sessions()).some(session=>session.label===label)).toBe(true);
     const clientId=(await client.sessions()).find(session=>session.label===label)!.clientId;
     await page.getByTestId('viewer-action-status').click();
-    const preference=await client.call('viewer_drawing_tool',{clientId,action:'configure',measurementScope:'defaults',measurementFamily:'line',measurements:{enabled:true,angles:true}});
+    const preference=await client.call('viewer_drawing_tool',{clientId,action:'configure',snap:true,measurementScope:'defaults',measurementFamily:'line',measurements:{enabled:true,angles:true}});
     expect(preference.isError).not.toBe(true);expect(preference.structuredContent.measurementDefaults).toMatchObject({enabled:true,line:{angles:true}});
+    expect(preference.structuredContent.snap).toBe(true);
+    const passive=await client.call('viewer_drawing_tool',{clientId,action:'start',mode:'select'});
+    expect(passive.isError).not.toBe(true);expect(passive.structuredContent.active).toBe(false);
     await expect.poll(()=>page.evaluate(()=>!!(window as any).drawingDocumentTools.viewer_drawing_tool)).toBe(true);
     const preferenceOff=await page.evaluate(async()=>(window as any).drawingDocumentTools.viewer_drawing_tool.execute({action:'configure',measurementScope:'defaults',measurements:{enabled:false}},{signal:new AbortController().signal}));
     expect(preferenceOff.isError).not.toBe(true);expect(preferenceOff.measurementDefaults.enabled).toBe(false);
@@ -204,7 +207,8 @@ test('uses drawing actions through real remote MCP and the document WebMCP adapt
     await client.call('viewer_drawing_transfer',{clientId,action:'append',transferId:second.structuredContent.transferId,offset:0,text});
     const imported=await client.call('viewer_drawing_transfer',{clientId,action:'commit',transferId:second.structuredContent.transferId});
     expect(imported.structuredContent.outcome).toBe('applied');
-    expect((await client.call('viewer_drawing_read',{clientId,mapId:imported.structuredContent.mapId})).structuredContent.text).toBe(text);
+    const formatted=(await client.call('viewer_drawing_read',{clientId,mapId:imported.structuredContent.mapId})).structuredContent.text;
+    expect(formatted).toContain('\n');expect(JSON.parse(formatted)).toEqual(JSON.parse(text));
     expect((await client.call('viewer_drawing_list',{clientId})).structuredContent.activeId).toBe(current.structuredContent.activeId);
 });
 
@@ -218,7 +222,7 @@ test('snaps to visible line geometry without requests and updates the per-view s
     await action(page,'edit',{mapId,revision,operations:[{type:'insert',feature:{type:'Feature',geometry:{type:'LineString',coordinates:[[-.2,0,0],[.2,0,0]]},properties:{color:'#ff8400'}}}]});
     await expect.poll(()=>page.evaluate(()=>window.ebDebug.subsetRenderPresentation().highWaterRecords)).toBeGreaterThan(0);
     const created = await action(page,'workspace',{action:'new'});
-    await action(page,'tool',{action:'start',mode:'point',viewId,snap:true,snapSegments:true,snapPoints:false,tolerance:12});
+    await action(page,'tool',{action:'start',mode:'point',viewId,snap:true});
     await expect.poll(()=>page.evaluate(()=>{const queue=window.ebDebug.subsetRenderQueue();return queue.queued+queue.inFlight+queue.ready;})).toBe(0);
     await expect.poll(()=>page.evaluate(()=>window.ebDebug.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(2);
     const bounds=(await page.locator('canvas').first().boundingBox())!;
@@ -227,7 +231,7 @@ test('snaps to visible line geometry without requests and updates the per-view s
     await expect(page.getByTestId('measurement-points')).toHaveText('1 positions');
     const objects=await action(page,'objects',{mapId:created.activeId});
     const feature=JSON.parse((await action(page,'read',{mapId:created.activeId,objectId:objects.rows[0].id})).text).feature;
-    expect(feature.geometry.coordinates[1]).toBeCloseTo(0,7);
+    expect(feature['erdblick:drawing'].points[0][1]).toBeCloseTo(0,7);
     await setMapScalePreference(page,0,true);
     await expect(page.getByTestId('map-scale')).toBeVisible();
     await expect(page.getByTestId('map-scale')).toContainText(/m|km/);
@@ -237,56 +241,30 @@ test('snaps to visible line geometry without requests and updates the per-view s
     await expect(page.getByTestId('map-scale')).toBeHidden();expect(requests).toEqual([]);
 });
 
-/** Exercise the semantic inspector using controls; action reads only verify the resulting native data. */
-test('edits a plain line through Quick, enables measurements and markers, and splits a selected curve',async({page})=>{
-    await start(page);
-    const toolbar=page.getByTestId('drawing-toolbar');
-    await toolbar.getByTestId('drawing-tool-polyline').click();
-    await toolbar.getByTestId('drawing-measurements-toggle').click();
-    await expect(toolbar.getByTestId('drawing-measurements-toggle')).toHaveAttribute('aria-pressed','false');
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('0 positions');
+/** Helpers own structured edits; the single code editor shares their source/history. */
+test('edits a curve through helpers and shares its formatted source with the code editor',async({page})=>{
+    await start(page);const toolbar=page.getByTestId('drawing-toolbar');
     const bounds=(await page.locator('canvas').first().boundingBox())!;
     await page.mouse.click(bounds.x+bounds.width*.18,bounds.y+bounds.height*.4);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
     await page.mouse.click(bounds.x+bounds.width*.25,bounds.y+bounds.height*.43);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
-    const tray=page.getByTestId('drawing-objects-tray');
-    await tray.getByRole('button',{name:'Object properties',exact:true}).click();
-    const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
+    const tray=page.getByTestId('drawing-objects-tray');await tray.getByRole('button',{name:'Edit object in map',exact:true}).click();
     const state=await action(page,'list'),mapId=state.activeId,id=state.selectedObjectId;
-    const read=async()=>{let feature:any;await expect(async()=>{feature=JSON.parse((await action(page,'read',{mapId,objectId:id})).text).feature;}).toPass({timeout:10000});return feature;};
-    expect((await read())['erdblick:drawing'].measurements).toMatchObject({enabled:false,distances:true});
-    await editor.getByRole('textbox',{name:'Name',exact:true}).fill('Curved survey');
-    await editor.getByRole('textbox',{name:'Name',exact:true}).press('Tab');
-    await expect.poll(async()=>(await read()).properties.name).toBe('Curved survey');
-    await editor.getByRole('checkbox',{name:'Show object measurements',exact:true}).check();
-    await expect.poll(async()=>(await read())['erdblick:drawing'].measurements.enabled).toBe(true);
-    await editor.getByRole('checkbox',{name:'Angles',exact:true}).check();
-    await expect.poll(async()=>(await read())['erdblick:drawing'].measurements.angles).toBe(true);
-    await editor.getByRole('checkbox',{name:'Interval markers',exact:true}).check();
-    await editor.getByRole('combobox',{name:'Object measurement units'}).click();
-    await page.getByRole('option',{name:'Miles',exact:true}).click();
-    const interval=editor.getByRole('spinbutton',{name:'Interval (mi)',exact:true});
-    await interval.fill('0.1');await interval.press('Tab');
-    await expect.poll(async()=>(await read())['erdblick:drawing'].measurements.intervalMeters).toBeCloseTo(160.9344,4);
-    await editor.getByRole('combobox',{name:'Interval marker style'}).click();await page.getByRole('option',{name:'Ticks',exact:true}).click();
-    await expect.poll(async()=>(await read())['erdblick:drawing'].measurements.marker).toBe('tick');
-    await editor.getByRole('textbox',{name:'Object color hex'}).fill('#2266cc');
-    await editor.getByRole('button',{name:'Apply color',exact:true}).click();
-    await expect.poll(async()=>(await read()).properties.color).toBe('#2266cc');
-    const firstVertex=editor.locator('[data-control-path="/erdblick:drawing/points/0"]');
-    const coordinate=firstVertex.getByRole('textbox',{name:'Longitude (°)',exact:true});await coordinate.focus();
-    const accepted=await coordinate.inputValue();await coordinate.fill('invalid temporary input');await coordinate.press('Escape');
-    await expect(coordinate).toHaveValue(accepted);await expect(coordinate).toBeFocused();
-    await editor.locator('[data-control-path="segment/0"]').getByRole('button',{name:'Bend',exact:true}).click();
+    const read=()=>readDrawingFeature(page,mapId,id);
+    const helper=page.getByTestId('drawing-helper');
+    await helper.locator('[data-control-path="segment/0"]').getByRole('button',{name:'Bend',exact:true}).click();
     await expect.poll(async()=>Object.keys((await read())['erdblick:drawing'].curves??{}).length).toBe(1);
-    await firstVertex.getByRole('button',{name:'Insert after Vertex 1',exact:true}).click();
+    await helper.locator('[data-control-path="/erdblick:drawing/points/0"]').getByRole('button',{name:'Insert after Vertex 1',exact:true}).click();
     await expect.poll(async()=>(await read())['erdblick:drawing'].points.length).toBe(3);
     expect(Object.keys((await read())['erdblick:drawing'].curves)).toHaveLength(2);
-    await editor.getByRole('tab',{name:'Advanced',exact:true}).click();
+    await helper.getByRole('button',{name:'Show measurements',exact:true}).click();
+    await expect(helper.getByTestId('drawing-object-metrics')).toContainText('Length');
+    await tray.getByRole('button',{name:'Object properties',exact:true}).click();
+    const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
+    await expect(editor.getByRole('tab')).toHaveCount(0);
     expect((await editor.locator('.cm-editor').boundingBox())!.height).toBeGreaterThan(150);
-    await editor.getByRole('tab',{name:'Quick',exact:true}).click();
+    await editor.locator('.cm-content').press('ControlOrMeta+End'); // Formatted source is virtualized by line.
+    await expect(editor.locator('.cm-content')).toContainText('FeatureCollection');
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();
     await expect.poll(async()=>(await read())['erdblick:drawing'].points.length).toBe(2);
 });
@@ -336,28 +314,29 @@ test('pages a large single geometry with bounded replies and exact integer prope
     const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
     await page.getByLabel('Choose drawing file').setInputFiles({name:'Dense path.geojson',mimeType:'application/geo+json',buffer:Buffer.from(text)});
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
-    await editor.getByRole('button',{name:/Dense path/}).click();
-    const rows=editor.locator('.drawing-control-row');await expect(rows).toHaveCount(50);
-    await editor.getByRole('button',{name:'Next controls',exact:true}).click();
+    await expect(editor.getByRole('tab')).toHaveCount(0);
+    await editor.getByRole('button',{name:'Open document in Objects tray',exact:true}).click();
+    await editor.getByTestId('surface-close-button').click();
+    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Edit object in map',exact:true}).click();
+    const helper=page.getByTestId('drawing-helper');
+    const rows=helper.locator('.drawing-control-row');await expect(rows).toHaveCount(50);
+    await helper.getByRole('button',{name:'Next controls',exact:true}).click();
     await expect(rows.first().getByRole('button',{name:'Select Vertex 51',exact:true})).toBeVisible();
-    await expect(editor.getByRole('button',{name:'Select Vertex 1',exact:true})).toHaveCount(0);
+    await expect(helper.getByRole('button',{name:'Select Vertex 1',exact:true})).toHaveCount(0);
     await expect(rows).toHaveCount(50);
-    await editor.getByRole('button',{name:/^Properties/}).click();
-    const precise=editor.getByRole('textbox',{name:'precise',exact:true});
-    await expect(precise).toHaveValue('9007199254740993');
-    await precise.fill('9007199254740995');await precise.press('Tab');
     const docs=await action(page,'list'),mapId=docs.activeId,id=docs.selectedObjectId;
-    await expect(async()=>{const objects=await action(page,'objects',{mapId});expect((await action(page,'branch',{mapId,objectId:id,revision:objects.revision,path:'/properties/precise'})).branch.text).toBe('9007199254740995');}).toPass();
-    await editor.getByRole('button',{name:'Value options for precise',exact:true}).click();
-    await editor.getByRole('combobox',{name:'precise value type',exact:true}).click();await page.getByRole('option',{name:'string',exact:true}).click();
-    await editor.getByRole('group',{name:'precise value options',exact:true}).getByRole('button',{name:'Apply type',exact:true}).click();
-    await expect(async()=>{const objects=await action(page,'objects',{mapId});expect((await action(page,'branch',{mapId,objectId:id,revision:objects.revision,path:'/properties/precise'})).branch.text).toBe('"9007199254740995"');}).toPass();
-    await editor.getByRole('button',{name:'Value options for Properties',exact:true}).click();
-    await editor.getByRole('textbox',{name:'New property in Properties',exact:true}).fill('new/key');
-    await editor.getByRole('group',{name:'Properties value options',exact:true}).getByRole('button',{name:'Add property',exact:true}).click();
-    const property=editor.getByRole('treeitem',{name:'new/key',exact:true});await expect(property).toBeVisible();
-    await property.getByRole('button',{name:'Value options for new/key',exact:true}).click();await property.getByRole('button',{name:'Remove value',exact:true}).click();
-    await expect(property).toHaveCount(0);
+    // Removing Quick must not remove bounded property automation or round exact integers.
+    const branch=async(path:string)=>{const objects=await action(page,'objects',{mapId});return (await action(page,'branch',{mapId,objectId:id,revision:objects.revision,path})).branch;};
+    const edit=async(operations:unknown[])=>{const objects=await action(page,'objects',{mapId});await action(page,'edit',{mapId,revision:objects.revision,operations});};
+    expect((await branch('/properties/precise')).text).toBe('9007199254740993');
+    await edit([{type:'setExact',id,path:'/properties/precise',text:'9007199254740995'}]);
+    expect((await branch('/properties/precise')).text).toBe('9007199254740995');
+    await edit([{type:'set',id,path:'/properties/precise',value:'9007199254740995'}]);
+    expect((await branch('/properties/precise')).text).toBe('"9007199254740995"');
+    await edit([{type:'set',id,path:'/properties/new~1key',value:null}]);
+    expect((await branch('/properties/new~1key')).text).toBe('null');
+    await edit([{type:'remove',id,path:'/properties/new~1key'}]);
+    expect((await branch('/properties')).entries.map((child:any)=>child.key)).not.toContain('new/key');
     const replies=await page.evaluate(()=>(window as any).drawingBranchBytes as number[]);
     expect(replies.length).toBeGreaterThan(3);expect(Math.max(...replies)).toBeLessThan(65536+1024); // Native 64 KiB semantic page plus worker envelope.
     await testInfo.attach('large-feature-branch-qualification',{body:JSON.stringify({sourceBytes:Buffer.byteLength(text),maximumReplyBytes:Math.max(...replies),mountedVertices:50}),contentType:'application/json'});

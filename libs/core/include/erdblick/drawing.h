@@ -19,6 +19,15 @@ class DrawingShapeSession
 public:
     DrawingShapeSession();
     ~DrawingShapeSession();
+    /** Stage a new evaluation while sharing immutable samples with the accepted owner. */
+    DrawingShapeSession(DrawingShapeSession const& other);
+    /** Reuse unchanged exact geometry; presentation settings are applied independently. */
+    std::shared_ptr<nlohmann::json const> accepted(nlohmann::json author, nlohmann::json const& ordinary,
+                                                std::string const& basis = "physical");
+    /** Bounded regression counters for the latest numerical evaluation. */
+    nlohmann::json stats() const;
+    /** Materialize marker chainage lazily from already integrated immutable segments. */
+    nlohmann::json const& markerPaths() const;
     /** Evaluate changed segments and return bounded preview geometry without JSON serialization. */
     nlohmann::json evaluate(nlohmann::json author, nlohmann::json const& ordinary,
                             double toleranceMeters, bool tailOnly, bool visible = true, std::string const& measurementBasis = "physical");
@@ -80,23 +89,30 @@ public:
     mapget::PartitionFeatureLayer::Ptr model() const { return model_; }
 
 private:
-    /** One GeoJSON feature owns its identity, display fields and native geometry projection. */
+    /** One immutable geometry payload shared by an accepted row and its staged replacement. */
+    struct Derived {
+        nlohmann::json key, presentation;
+        std::shared_ptr<nlohmann::json const> shape;
+        std::shared_ptr<DrawingShapeSession> session;
+        mutable std::shared_ptr<DrawingShapeSession> groundSession;
+        mutable std::shared_ptr<nlohmann::json const> ground;
+        std::vector<mapget::Point> mesh;
+        mutable std::vector<std::vector<mapget::Point>> edges;
+        bool authored = false;
+        size_t vertices = 0;
+    };
+    /** A feature owns source/display fields; sampled data belongs to its shared native payload. */
     struct Row {
         uint64_t id = 0;
         bool generatedJoin = false;
-        nlohmann::json value;
-        nlohmann::json geometry;
-        nlohmann::json presentation;
-        nlohmann::json feature;
-        nlohmann::json properties;
-        nlohmann::json decorations;
-        nlohmann::json metrics;
-        nlohmann::json markerPaths;
-        nlohmann::json surface;
+        bool recognized = false;
+        std::shared_ptr<Derived> derived;
+        nlohmann::json value, feature, properties, decorations, metrics;
         mutable nlohmann::json ground;
-        std::vector<mapget::Point> surfaceMesh;
-        std::vector<std::vector<mapget::Point>> surfaceEdges;
         std::string identity;
+        nlohmann::json const& geometry() const { return derived->shape->at(derived->authored ? "geometry" : "presentationGeometry"); }
+        nlohmann::json const& surface() const { static nlohmann::json const empty; return recognized ? derived->shape->at("surface") : empty; }
+        nlohmann::json const& markerPaths() const { return derived->session ? derived->session->markerPaths() : derived->shape->at("markerPaths"); }
     };
     /** Cache only alternate metric presentation, once per accepted object revision. */
     nlohmann::json const& groundPresentation(Row const& row) const;
@@ -109,11 +125,12 @@ private:
         mapget::PartitionFeatureLayer::Ptr model;
         std::map<std::string, uint64_t> objects;
         std::map<std::string, std::vector<uint64_t>> previous;
+        nlohmann::json stats;
     };
     /** Move a validated transaction into the accepted owner at its single commit point. */
     std::string publish(Prepared candidate);
     /** Adapt standard GeoJSON into inert properties and mapget-supported geometry components. */
-    std::vector<Row> parseGeoJson(std::string const& text, std::string* compactSource = nullptr) const;
+    std::vector<Row> parseGeoJson(std::string const& text, std::string* compactSource, std::vector<uint64_t> const& identities, nlohmann::json& stats) const;
     /** Build and commit a candidate, with optional known row identities for structured edits. */
     std::string install(std::string const& text, std::vector<uint64_t> const& identities = {}, bool preservePreviousIds = false);
     /** Materialize sanitized geometry and ordinary property trees in a fresh destination model. */
@@ -123,6 +140,7 @@ private:
     mapget::PartitionFeatureLayer::Ptr model_;
     std::vector<Row> rows_;
     std::string source_;
+    nlohmann::json evaluationStats_;
     uint32_t revision_ = 0;
     uint64_t nextId_ = 1;
     std::map<std::string, uint64_t> objectIdentities_;
@@ -132,9 +150,15 @@ private:
     DrawingShapeSession previewSession_;
 };
 
+/** Pretty-print valid JSON without changing tokens; report a bounded-output fallback. */
+std::string drawingFormatJson(std::string const& text);
 nlohmann::json drawingPolygonGeometry(nlohmann::json ring);
 /** Rebuild visible interval markers from cached evaluated samples, without parsing or resampling source. */
 nlohmann::json drawingMarkerDecorations(nlohmann::json const& paths, nlohmann::json const& author, nlohmann::json const& viewport = nullptr);
+/** Numeric dependency key, independent of display units, labels and creation placement. */
+nlohmann::json drawingShapeKey(nlohmann::json author, nlohmann::json const& ordinary, std::string const& basis = "physical");
+/** Derive display values from an immutable numeric result. */
+nlohmann::json drawingShapeDisplay(nlohmann::json const& value, nlohmann::json const& author, nlohmann::json const& paths = nullptr);
 nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary = nullptr, std::string const& measurementBasis = "physical");
 /** Smooth freehand jitter and simplify controls within a captured physical error budget. */
 nlohmann::json filterDrawingStroke(nlohmann::json author, double toleranceMeters);

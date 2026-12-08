@@ -11,7 +11,7 @@ for(const darkMode of ['off','on'] as const){
             await navigateToStateSnapshotRoot(page);
             await startDrawing(page);
             const toolbar=page.getByTestId('drawing-toolbar');
-            const select=toolbar.getByRole('button',{name:'Select / edit',exact:true});
+            const select=toolbar.getByRole('button',{name:'Select / inspect',exact:true});
             await expect(select).toBeEnabled();
             const toolStatus=await toolbar.getByTestId('drawing-status').innerText();
             await select.focus();await select.press('ArrowRight');
@@ -20,15 +20,14 @@ for(const darkMode of ['off','on'] as const){
             await page.keyboard.press('End');await expect(toolbar.getByRole('button',{name:'Close drawing toolbar'})).toBeFocused();
             await page.keyboard.press('ArrowLeft');await page.keyboard.press('Enter');
             const options=page.getByTestId('drawing-options');await expect(options).toBeInViewport({ratio:1});
-            await expect(options.getByRole('menuitem')).toHaveCount(5);
+            await expect(options.getByRole('menuitem')).toHaveCount(4);
             await expect(options.getByRole('menu')).toBeFocused();
-            // PrimeNG keeps focus on the menu and moves its active descendant.
-            await page.keyboard.press('End');await page.keyboard.press('ArrowUp');await page.keyboard.press('ArrowUp');
-            await page.keyboard.press('Enter');
-            const snapping=page.getByTestId('drawing-snap-settings');await expect(snapping).toBeInViewport({ratio:1});
-            await expect(options).toBeHidden();await expect(snapping.getByRole('checkbox',{name:'Snap to points',exact:true})).toBeFocused();
-            await page.keyboard.press('Escape');await expect(snapping).toBeHidden();
+            await expect(options.getByRole('menuitem',{name:/snapp/i})).toHaveCount(0);
+            await page.keyboard.press('Escape');await expect(options).toBeHidden();
             await expect(toolbar.getByRole('button',{name:'Drawing options'})).toBeFocused();
+            const snap=toolbar.getByRole('button',{name:'Snap to geometry',exact:true});
+            await snap.focus();await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','true');
+            await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','false');
             await expect(toolbar.getByTestId('drawing-status')).toHaveText(toolStatus);
             await addComparisonView(page);await closeLayerDialog(page);
             await toolbar.getByRole('button',{name:'Drawing options'}).click();await page.getByRole('menuitem',{name:'Dock at top-right',exact:true}).click();
@@ -45,7 +44,7 @@ for(const darkMode of ['off','on'] as const){
 
             await expect(tray.getByRole('button',{name:'Save document',exact:true})).toBeInViewport({ratio:1});
             await expect(tray.getByRole('button',{name:'Resize Objects tray',exact:true})).toBeInViewport({ratio:1});
-            const first=(await toolbar.getByRole('button',{name:'Select / edit',exact:true}).boundingBox())!,last=(await toolbar.getByRole('button',{name:'Close drawing toolbar',exact:true}).boundingBox())!;
+            const first=(await toolbar.getByRole('button',{name:'Select / inspect',exact:true}).boundingBox())!,last=(await toolbar.getByRole('button',{name:'Close drawing toolbar',exact:true}).boundingBox())!;
             expect(Math.abs(first.y-last.y)).toBeLessThan(1);
             const ownerUi=page.locator('map-view').filter({has:owner});
             await setMapScalePreference(page,0,true);

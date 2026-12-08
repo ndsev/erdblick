@@ -4,7 +4,7 @@ import {DrawingToolsService} from './drawing-tools.service';
 import {DrawingDocumentsService} from './drawing-documents.service';
 import type {DrawingControlRow, DrawingHandle} from './drawing.model';
 
-/** Modular vertex, curve-pair and text rows compose both aggregate helpers and Quick. */
+/** Modular vertex, curve-pair and text rows compose both aggregate and individual helpers. */
 @Component({selector:'drawing-control-rows',standalone:false,changeDetection:ChangeDetectionStrategy.OnPush,template:`
     @if (fields.orphanDraft(mapId,objectId,rows)) {
         <p class="field-error" role="status">{{fields.draftError || 'Another page has unapplied fields.'}}</p>

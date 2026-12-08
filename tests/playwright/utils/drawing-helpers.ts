@@ -1,3 +1,4 @@
+import {createDeckMapViewport,DECK_MAP_FOV_DEGREES} from '../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter';
 import {expect,type Page} from '@playwright/test';
 import {openLocationPreferences,openMainMenu} from './ui-helpers';
 
@@ -47,12 +48,10 @@ export function drawingLabelCount(page:Page):Promise<number>{
 
 /** Read the most recently placed object's metrics through the native bounded branch API. */
 export async function currentDrawingMetrics(page:Page):Promise<any>{
-    return page.evaluate(async()=>{
-        const execute=(name:string,input:any)=>window.ebDebug!.executeAction('viewer_drawing_'+name,input) as Promise<any>;
-        const {activeId}=await execute('list',{}),{rows,revision}=await execute('objects',{mapId:activeId});
-        const {branch}=await execute('branch',{mapId:activeId,objectId:rows.at(-1).id,revision,count:1});
-        return branch.object.metrics;
-    });
+    const {activeId}=await drawingAction(page,'list');
+    const {rows,revision}=await drawingAction(page,'objects',{mapId:activeId});
+    const {branch}=await drawingAction(page,'branch',{mapId:activeId,objectId:rows.at(-1).id,revision,count:1});
+    return branch.object.metrics;
 }
 
 /** Use the persisted per-view preference through its visible control. */
@@ -61,4 +60,14 @@ export async function setMapScalePreference(page:Page,viewIndex:number,enabled:b
     await preferences.getByRole('tab',{name:'General',exact:true}).click();
     await preferences.getByTestId('map-scale-preference-'+viewIndex).locator('input').setChecked(enabled);
     await preferences.getByRole('button',{name:/Close$/}).last().click();
+}
+
+/** Project a known source control using the same camera conversion as the Deck view. */
+export async function drawingScreenPosition(page:Page,position:number[]):Promise<{x:number;y:number}>{
+    const bounds=(await page.locator('canvas').first().boundingBox())!;
+    const state=await page.evaluate(()=>({camera:JSON.parse(window.ebDebug!.getCamera(0)!),flat:window.ebDebug!.viewSettings.mode2dState.getValue(0)}));
+    const [lon,lat,alt]=state.camera.position,rad=180/Math.PI;
+    const zoom=Math.log2(Math.cos(lat)*2*Math.PI*6378137/(512*(2*alt*Math.tan(DECK_MAP_FOV_DEGREES*Math.PI/360)/bounds.height)));
+    const view=createDeckMapViewport({longitude:lon*rad,latitude:lat*rad,zoom,pitch:state.flat?0:state.camera.orientation.pitch*rad+90,bearing:state.flat?0:state.camera.orientation.heading*rad},bounds.width,bounds.height,state.flat);
+    const pixel=view.project(state.flat?[position[0],position[1],0]:position);return {x:bounds.x+pixel[0],y:bounds.y+pixel[1]};
 }

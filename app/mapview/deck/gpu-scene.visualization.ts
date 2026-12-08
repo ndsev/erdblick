@@ -1185,8 +1185,19 @@ export class GpuScene {
 
   /** Original subset geometry from the still-installed owner; no requests or stylized offsets. */
   snapGeometry(globalPickIndex: number): string {
-    const owned = this.ownedPackedPick(globalPickIndex);
+    const owned = this.ownedSnapPick(globalPickIndex);
     return owned?.installed.snapGeometry?.(owned.record) ?? '[]';
+  }
+
+  /** Immutable publication identity; unrelated previews must not invalidate snap geometry. */
+  snapGeometryOwner(globalPickIndex: number): object | undefined {
+    return this.ownedSnapPick(globalPickIndex)?.installed;
+  }
+
+  /** Retired buffers can outlive their logical source until the next GPU publication. */
+  private ownedSnapPick(index: number): OwnedPackedPick | undefined {
+    const owned=this.ownedPackedPick(index);
+    return owned && this.contributionByIdentity.get(owned.installed.identity)?.active===owned.installed ? owned : undefined;
   }
 
   /** Return the authored z-index and fixed primitive pass of one rendered pick. */

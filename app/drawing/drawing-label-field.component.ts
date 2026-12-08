@@ -1,6 +1,6 @@
 import {Component, EventEmitter, Input, Output} from '@angular/core';
 
-/** Plain annotation text is shared by pending creation, Quick and accepted-label helpers. */
+/** Plain annotation text is shared by pending creation and accepted-label helpers. */
 @Component({selector:'drawing-label-field',standalone:false,template:`
     <label>Text<input pInputText type="text" aria-label="Annotation text" autocomplete="off"
         [value]="value" [disabled]="disabled" (input)="valueChange.emit($any($event.target).value)"

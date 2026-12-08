@@ -8,6 +8,11 @@ export class DrawingRuntime {
 
     /** Execute an ordered operation; native import failure retains the previous accepted model. */
     execute(operation: DrawingOperation): DrawingReply {
+        if (operation.type === 'format') {
+            const reply: DrawingReply = JSON.parse(coreLib.drawingFormatJson(operation.text));
+            if (operation.text.startsWith('\ufeff') && !reply.text!.startsWith('\ufeff')) reply.text='\ufeff'+reply.text;
+            return reply;
+        }
         if (operation.type === "ordinary") return {text: coreLib.drawingToOrdinary(operation.text)};
         if (operation.type === "convert-coordinates") return {text: coreLib.drawingCoordinatesToGeoJson(operation.text)};
         if (operation.type === 'normalize') {

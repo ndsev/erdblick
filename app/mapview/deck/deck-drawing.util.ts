@@ -1,4 +1,5 @@
 import {closestVisibleProjectedSegmentPoint} from './navigation/erdblick-navigation-anchor.util';
+import {longitudeInNearestWorld} from './navigation/web-mercator-feature-navigation.adapter';
 import type {Viewport} from '@deck.gl/core';
 import type {DrawingPlane, DrawingPosition} from '../../drawing/drawing.model';
 import {coreLib} from '../../integrations/wasm.adapter';
@@ -33,9 +34,13 @@ export interface DrawingSnapCandidate {position: DrawingPosition; key: string; s
 export function drawingSnapCandidate(view: Viewport, screen: [number, number], parts: DrawingSnapPart[], key: string,
     options: {snapPoints: boolean; snapSegments: boolean; tolerance: number; requireHeight?:boolean; excluded?:DrawingPosition; constrain?:(position:DrawingPosition)=>DrawingPosition}, previous?: string): DrawingSnapCandidate | undefined {
     let best: DrawingSnapCandidate | undefined;
+    const reference=(view as Viewport & {longitude?:number}).longitude??0;
+    const display=(position:DrawingPosition)=>[longitudeInNearestWorld(position[0],reference),position[1],position[2]??0];
     const offer = (position: DrawingPosition, id: string, vertex: boolean) => {
-        const pixel = view.project(position as number[]);
-        if(options.constrain){const constrained=view.project(options.constrain(position) as number[]);if(Math.hypot(pixel[0]-constrained[0],pixel[1]-constrained[1])>.5)return;}
+        const common = view.projectPosition(display(position));
+        if (!closestVisibleProjectedSegmentPoint(view.pixelProjectionMatrix, common, common, screen)) return;
+        const pixel = view.project(display(position));
+        if(options.constrain){const constrained=view.project(display(options.constrain(position)));if(Math.hypot(pixel[0]-constrained[0],pixel[1]-constrained[1])>.5)return;}
         const distance = Math.hypot(pixel[0]-screen[0],pixel[1]-screen[1]);
         if (!Number.isFinite(distance) || distance > options.tolerance) return;
         const score = distance - (vertex ? 1.5 : 0) - (id === previous ? 2 : 0);
@@ -48,21 +53,37 @@ export function drawingSnapCandidate(view: Viewport, screen: [number, number], p
             if(options.requireHeight && points[index][2]===undefined)continue;
             if (options.snapPoints && !excluded(points[index])) offer(points[index], key+':'+partIndex+':v'+index, true);
             if (!part.line || !options.snapSegments || excluded(points[index]) || excluded(points[(index+1)%points.length]) || (!part.closed && index + 1 === points.length)) continue;
-            const next = points[(index+1)%points.length], first = view.projectPosition(points[index] as number[]), second = view.projectPosition(next as number[]);
+            const next = points[(index+1)%points.length];
+            const longitude = ((next[0]-points[index][0]+540)%360)-180;
+            const startLongitude=longitudeInNearestWorld(points[index][0],reference);
+            const first = view.projectPosition([startLongitude,points[index][1],points[index][2]??0]), second = view.projectPosition([startLongitude+longitude,next[1],next[2]??0]);
             if(options.requireHeight && next[2]===undefined)continue;
             const candidate = closestVisibleProjectedSegmentPoint(view.pixelProjectionMatrix, first, second, screen);
             if (candidate) {
-                // A perspective screen fraction is not the geographic interpolation parameter.
-                // Refine it against projected source positions; this only chooses an interaction target.
+                // Start with the perspective-correct common-space fraction. Only
+                // nearby spans need refinement for Mercator's nonlinear latitude.
                 const at=(t:number):DrawingPosition=>{
-                    const xy:[number,number]=[points[index][0]+(next[0]-points[index][0])*t,points[index][1]+(next[1]-points[index][1])*t];
+                    const xy:[number,number]=[startLongitude+longitude*t,points[index][1]+(next[1]-points[index][1])*t];
                     const a=points[index][2],b=next[2];
                     return a!==undefined&&b!==undefined?[...xy,a+(b-a)*t]:xy;
                 };
-                const distance=(t:number)=>{const pixel=view.project(at(t) as number[]);return Math.hypot(pixel[0]-screen[0],pixel[1]-screen[1]);};
-                let left=0,right=1;
-                for(let iteration=0;iteration<24;++iteration){const a=left+(right-left)/3,b=right-(right-left)/3;if(distance(a)<distance(b))right=b;else left=a;}
-                offer(at((left+right)/2), key+':'+partIndex+':s'+index, false); }
+                if (candidate.distanceSquared > (options.tolerance + 2) ** 2) continue;
+                let t = candidate.fraction, nearest = t, distance = Infinity;
+                for (let iteration=0; iteration<8; ++iteration) {
+                    const pixel=view.project(at(t) as number[]), dx=pixel[0]-screen[0],dy=pixel[1]-screen[1];
+                    const squared=dx*dx+dy*dy;
+                    if (!Number.isFinite(squared) || squared > distance) break;
+                    distance=squared;nearest=t;
+                    const nextT=t<.9999?t+.0001:t-.0001, q=view.project(at(nextT) as number[]);
+                    const vx=(q[0]-pixel[0])/(nextT-t),vy=(q[1]-pixel[1])/(nextT-t),norm=vx*vx+vy*vy;
+                    if (!Number.isFinite(norm) || norm<1e-12) break;
+                    const step=(dx*vx+dy*vy)/norm;
+                    if (Math.abs(step)*Math.sqrt(norm)<.02) break;
+                    t=Math.max(0,Math.min(1,t-step));
+                }
+                const position=at(nearest);
+                position[0]=((position[0]+540)%360)-180;
+                offer(position, key+':'+partIndex+':s'+index, false); }
         }
     });
     return best;

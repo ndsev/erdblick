@@ -51,6 +51,7 @@ export type DrawingOperation =
     | DrawingMutation
     | {type: "ordinary"; text: string}
     | {type: "normalize"; text: string}
+    | {type: "format"; text: string}
     | {type: "convert-coordinates"; text: string}
     | {type: "create"; mapId: string; text: string; checkpoint?: string; transient?: boolean}
     | {type: "preview"; mapId: string; text: string; filters?: Record<string, unknown>[]}
@@ -70,6 +71,7 @@ export type DrawingOperation =
 export interface DrawingReply {
     summary?: DrawingSummary;
     text?: string;
+    formatLimited?: boolean;
     rows?: DrawingRow[];
     bytes?: Uint8Array;
     schema?: Uint8Array;
@@ -184,7 +186,7 @@ export interface DrawingValueNode {
     key: string; path: string; type: string; size?: number; text?: string; limited?: boolean;
 }
 
-/** Bounded native Quick-editor read with a small object summary only at the root. */
+/** Bounded native property read with a small object summary only at the root. */
 export interface DrawingBranch extends DrawingValueNode {
     id: string; revision: number; entries: DrawingValueNode[]; nextOffset: number | null;
     object?: DrawingObject; row?: DrawingRow; controlCount?: number; curveSegments?: string[]; curveCount?: number;
@@ -207,7 +209,7 @@ export type DrawingObjectEdit =
     | {type: 'insertVertex'; id: string; path: string; index: number; value?: DrawingPosition}
     | {type: 'deleteVertex'; id: string; path: string; index: number};
 
-/** Unknown extension versions remain ordinary GeoJSON, including in the Quick editor. */
+/** Unknown extension versions remain ordinary GeoJSON, including in the source editor. */
 export function recognizedDrawingAuthoring(value: unknown): DrawingAuthoring | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const author = value as DrawingAuthoring;

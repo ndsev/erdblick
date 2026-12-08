@@ -163,7 +163,7 @@ nlohmann::json drawingControlHandles(Json const& feature)
         for(auto const& target:row["targets"]) {
             bytes+=target.dump().size();
             if(handles.size()>=10000 || bytes>1048576)
-                throw std::invalid_argument("More than 10,000 handles or 1 MiB; use the paged Quick editor.");
+                throw std::invalid_argument("More than 10,000 handles or 1 MiB; use the paged coordinate helper.");
             handles.push_back(target);
         }
         return true;

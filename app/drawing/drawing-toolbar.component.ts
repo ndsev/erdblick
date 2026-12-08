@@ -13,14 +13,13 @@ import {AppDragController} from '../layout/app-drag.controller';
 /** Compact nonmodal map tools; contextual settings and the independent tray share one dock anchor. */
 @Component({selector:'drawing-toolbar',standalone:false,changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./drawing-toolbar.component.html',styleUrls:['../scss/drawing-toolbar.component.scss']})
 export class DrawingToolbarComponent implements OnDestroy {
-    readonly modes:{id:DrawingTool;label:string;icon:string}[]=[{id:'select',label:'Select / edit',icon:'near_me'},{id:'polyline',label:'Polyline',icon:'polyline'},{id:'pen',label:'Free drawing',icon:'draw'},{id:'point',label:'Point',icon:'add_location_alt'},{id:'polygon',label:'Polygon',icon:'pentagon'},{id:'ellipse',label:'Ellipse',icon:'circle'},{id:'annotation',label:'Text annotation',icon:'title'}];
+    readonly modes:{id:DrawingTool;label:string;icon:string}[]=[{id:'select',label:'Select / inspect',icon:'near_me'},{id:'polyline',label:'Polyline',icon:'polyline'},{id:'pen',label:'Free drawing',icon:'draw'},{id:'point',label:'Point',icon:'add_location_alt'},{id:'polygon',label:'Polygon',icon:'pentagon'},{id:'ellipse',label:'Ellipse',icon:'circle'},{id:'annotation',label:'Text annotation',icon:'title'}];
     readonly units=[{label:'Meters',value:'meters'},{label:'Miles',value:'miles'}];
     focusKey='polyline';
-    panel: 'menu'|'measurements'|'snap'|'surface'|'height'|'color'|'tools'='menu';
+    panel: 'menu'|'measurements'|'surface'|'height'|'color'|'tools'='menu';
     heightDelta=0;
     menuItems:MenuItem[]=[];
     private popupTrigger?:HTMLElement;
-    private nextPanel?:'snap';
     docking=false;
     position:{left:number;top:number}|null=null;
     availableWidth=window.innerWidth-16;
@@ -46,7 +45,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         }));
         this.subscription.add(documents.changed.subscribe(()=>{if(documents.trayVisible)tools.visible=true;this.cdr.markForCheck();this.scheduleLayout();}));
     }
-    get selectedMode():DrawingTool{return ['distance','angle'].includes(this.tools.mode)?'polyline':this.tools.mode==='area'?'polygon':this.tools.mode;}
+    get selectedMode():DrawingTool{if(this.tools.interaction!=='draw')return 'select';return ['distance','angle'].includes(this.tools.mode)?'polyline':this.tools.mode==='area'?'polygon':this.tools.mode;}
     get selectedLabel():string{return this.modes.find(item=>item.id===this.selectedMode)?.label.toLowerCase()??'';}
     get compact():boolean{return this.availableWidth<500;}
     get visibleModes(){return this.compact?this.modes.filter(item=>item.id==='select'||item.id===(this.selectedMode==='select'?'polyline':this.selectedMode)):this.modes;}
@@ -62,7 +61,6 @@ export class DrawingToolbarComponent implements OnDestroy {
         if(panel==='menu')this.menuItems=[
             {label:'New drawing / measurement',disabled:this.busy,command:()=>{this.options?.hide();void this.tools.newDocument();}},
             {label:'Open in Editor',disabled:!this.documents.activeId,command:()=>{this.options?.hide();void this.openEditor();}},
-            {label:'Snapping settings…',command:()=>{this.nextPanel='snap';this.options?.hide();}},
             {label:(this.documents.trayVisible?'Hide':'Show')+' Objects tray',command:()=>{this.toggleTray();this.options?.hide();}},
             {label:'Dock at top-right',command:()=>{this.snapTopRight();this.options?.hide();}}
         ];
@@ -91,10 +89,8 @@ export class DrawingToolbarComponent implements OnDestroy {
     color(event:ColorPickerChangeEvent):void{event.originalEvent.preventDefault();if(typeof event.value==='string')this.tools.setColor(event.value.startsWith('#')?event.value:'#'+event.value);}
     /** Exact color entry is available without manipulating the picker spectrum. */
     colorText(event:Event):void{const value=(event.target as HTMLInputElement).value;if(/^#[0-9a-f]{6}$/i.test(value))this.tools.setColor(value);else this.documents.notify('color','Enter a six-digit color such as #2266cc.');}
-    /** Commit numeric settings only after editing has completed. */
-    tolerance(event:Event):void{const value=+(event.target as HTMLInputElement).value;if(Number.isFinite(value)&&value>=2&&value<=30)this.tools.snapTolerance=value;else this.documents.notify('snap','Tolerance must be between 2 and 30 pixels.');this.tools.changed.next();}
     /** Read-only selection enters editing through the same helper path as Enter. */
-    async resume():Promise<void>{try{if(this.tools.editing?.readOnly)await this.tools.openSelectedHelpers();else this.tools.start();}catch(error){this.documents.notify('tool',String(error));}}
+    async editSelection():Promise<void>{try{await this.tools.openSelectedHelpers();}catch(error){this.documents.notify('tool',String(error));}}
     /** Ellipsoidal height is explicit for 3D placement. */
     elevation(event:Event):void{const value=+(event.target as HTMLInputElement).value;if(Number.isFinite(value))this.tools.setElevation(value);}
     async placement(mode:DrawingPlacement):Promise<void>{try{await this.tools.setPlacement(mode);}catch(error){this.documents.notify('placement',String(error));}}
@@ -111,12 +107,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         if(this.observedOptions)this.observer?.unobserve(this.observedOptions);
         this.observedOptions=undefined;
         if(this.panel==='height')this.tools.cancelHeightEdit();
-        const next=this.nextPanel;this.nextPanel=undefined;
-        if(next)requestAnimationFrame(()=>{
-            if(!this.popupTrigger?.isConnected)return;
-            this.panel=next;this.options?.show(new Event('click'),this.popupTrigger);this.cdr.markForCheck();
-        });
-        else if(this.popupTrigger?.isConnected)this.popupTrigger.focus();
+        if(this.popupTrigger?.isConnected)this.popupTrigger.focus();
     }
     /** Move keyboard focus into the requested settings without leaving it on a removed menu item. */
     focusPanel():void {

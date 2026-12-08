@@ -166,12 +166,14 @@ void sample(
     {
         return spatial ? glm::length(cart(p) - cart(q)) : geodesic(p, q);
     };
-    auto chord = glm::length(cart(b) - cart(a));
-    auto deviation = glm::length(cart(m) - (cart(a) + cart(b)) / 2.0);
+    auto ca=cart(a), cb=cart(b), cm=cart(m), cq1=cart(q1), cq3=cart(q3);
+    auto chord = glm::length(cb - ca);
+    auto deviation = glm::length(cm - (ca + cb) / 2.0);
     auto converged = [&](bool physical) {
-        auto distance = [&](Vec p, Vec q) { return physical ? glm::length(cart(p)-cart(q)) : geodesic(p,q); };
-        auto rough = distance(a,m)+distance(m,b);
-        auto detailed = distance(a,q1)+distance(q1,m)+distance(m,q3)+distance(q3,b);
+        auto distance = [&](Vec p, Vec q) { return physical ? glm::length(p-q) : geodesic(p,q); };
+        auto pa=physical?ca:a, pb=physical?cb:b, pm=physical?cm:m, pq1=physical?cq1:q1, pq3=physical?cq3:q3;
+        auto rough = distance(pa,pm)+distance(pm,pb);
+        auto detailed = distance(pa,pq1)+distance(pq1,pm)+distance(pm,pq3)+distance(pq3,pb);
         return detailed-rough <= std::max(.00001,detailed*1e-9);
     };
     bool split = chord > 1000 || deviation > 0.02 || !converged(true) || !converged(false);
@@ -323,16 +325,22 @@ struct DrawingShapeCache
     struct Segment {
         Vec a{}, b{};
         Json control;
-        Path path;
+        std::shared_ptr<Path const> path;
         bool valid = false;
     };
-    Json identity;
+    Json identity, acceptedKey;
+    std::shared_ptr<Json const> accepted;
     std::vector<Segment> segments;
+    struct Part { size_t begin, end; bool ordinary; };
+    std::vector<Part> parts;
+    mutable std::shared_ptr<Json const> markers;
     size_t used = 0, evaluated = 0, reused = 0;
 };
 
 DrawingShapeSession::DrawingShapeSession() : cache_(std::make_unique<DrawingShapeCache>()) {}
 DrawingShapeSession::~DrawingShapeSession() = default;
+DrawingShapeSession::DrawingShapeSession(DrawingShapeSession const& other) : cache_(std::make_unique<DrawingShapeCache>(*other.cache_)) {}
+nlohmann::json DrawingShapeSession::stats() const { return {{"evaluatedSegments",cache_->evaluated},{"reusedSegments",cache_->reused}}; }
 void DrawingShapeSession::clear() { *cache_ = DrawingShapeCache{}; }
 
 double drawingPointDistance(double lon1, double lat1, double height1, double lon2, double lat2, double height2)
@@ -418,7 +426,7 @@ std::string drawingPlane(std::string const& text)
 
 /** One evaluator for authored shapes, metrics, ticks and transient labels. */
 static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const& ordinary,
-                                    DrawingShapeCache* cache, double tolerance, bool tailOnly, bool visible, std::string const& measurementBasis)
+                                    DrawingShapeCache* cache, double tolerance, bool tailOnly, bool visible, std::string const& measurementBasis, bool preview = true)
 {
     require(
         author.is_object() && author.value("version", 0) == 2,
@@ -439,6 +447,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         {"areaSquareMeters", nullptr},
         {"perimeterMeters", 0},
         {"anglesDegrees", Json::array()}};
+    Json labelValues = Json::array();
     Json decorations = Json::array(), markerPaths = Json::array(), sampledParts = Json::array(), geometry;
     auto display = author.value("measurements", Json::object());
     require(display.is_object(), "Measurements must be an object.");
@@ -472,11 +481,12 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         auto identity = Json::array({spatial, authored});
         if (cache->identity != identity) { cache->segments.clear(); cache->identity = std::move(identity); }
         cache->used = cache->evaluated = cache->reused = 0;
+        cache->parts.clear();cache->markers.reset();
     }
     if (authored) {
         auto points = author.at("points");
         require(
-            points.is_array() && !points.empty() && points.size() <= (cache ? 10001 : 10000),
+            points.is_array() && !points.empty() && points.size() <= (cache && preview ? 10001 : 10000),
             "An object needs 1–10,000 positions.");
         for (auto const& p : points) {
             read(p);
@@ -488,7 +498,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
             if (kind == "annotation") {
                 auto text = author.value("text", "");
                 require(text.size() <= 4096, "Annotation is limited to 4096 UTF-8 bytes.");
-                decorate(read(points[0]), text);
+                decorate(read(points[0]), text, "annotation-label");
             }
         }
         else {
@@ -602,6 +612,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         std::vector<Vec> outline;
         for (auto const& p : points)
             outline.push_back(read(p));
+        const auto firstSegment=cache?cache->used:0;
         for (size_t i = 1; i < points.size(); ++i) {
             auto a = read(points[i - 1]), b = read(points[i]);
             auto control = curves.value(std::to_string(i - 1), Json(nullptr));
@@ -609,6 +620,16 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
             {
                 return interpolate(x, y, t);
             };
+            std::optional<geod_geodesicline> straight;
+            double straightLength = 0;
+            if (authored && control.is_null()) {
+                straight.emplace();
+                double azimuth;
+                straightLength = geodesic(a,b,&azimuth);
+                require(straightLength < 19990000, "An antipodal control span needs an additional anchor.");
+                // Match geod_direct's line initialization, including bearing rounding.
+                geod_lineinit(&*straight, &earth(), a.y, a.x, azimuth, 0);
+            }
             auto at = [&](double t)
             {
                 if (!control.is_null()) {
@@ -620,7 +641,10 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 }
                 if (!authored)
                     return a * (1 - t) + b * t;
-                return mix(a, b, t);
+                Vec point;
+                geod_position(&*straight, straightLength*t, &point.y, &point.x, nullptr);
+                point.z = a.z + (b.z-a.z)*t;
+                return point;
             };
             auto previous = path.length;
             if (cache) {
@@ -630,21 +654,23 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 if (!segment.valid || segment.a != a || segment.b != b || segment.control != control) {
                     Path sampled; sampled.samples.push_back({0, a, 0});
                     sample(at, spatial, 0, a, 1, b, sampled);
-                    segment = {a, b, control, std::move(sampled), true};
+                    segment = {a, b, control, std::make_shared<Path const>(std::move(sampled)), true};
                     ++cache->evaluated;
                 } else ++cache->reused;
-                require(path.samples.size() + segment.path.samples.size() - 1 <= MaxVertices,
+                require(path.samples.size() + segment.path->samples.size() - 1 <= MaxVertices,
                         "Drawing exceeds the deterministic sampling budget.");
-                for (size_t j=1;j<segment.path.samples.size();++j) {
-                    auto value=segment.path.samples[j]; value.chainage+=previous; path.samples.push_back(value);
+                for (size_t j=1;j<segment.path->samples.size();++j) {
+                    auto value=segment.path->samples[j]; value.chainage+=previous; path.samples.push_back(value);
                 }
-                path.length += segment.path.length;
+                path.length += segment.path->length;
             } else sample(at, spatial, 0, a, 1, b, path);
             auto length = path.length - previous;
             path.segments.push_back(length);
+            if (!preview || !cache) labelValues.push_back({{"position",array(at(.5))},{"kind","distance"},{"value",length}});
             if (display.value("distances", false) && (!tailOnly || i + 1 == points.size()))
-                decorate(at(0.5), label(length, unit));
+                decorate(at(0.5), label(length, unit), "segment-label");
         }
+        if(cache)cache->parts.push_back({firstSegment,cache->used,!authored});
         const auto logicalCount = ring ? points.size()-1 : points.size();
         for (size_t i = ring ? 0 : 1; i < (ring ? logicalCount : logicalCount-1); ++i) {
             const auto previous = (i + logicalCount - 1) % logicalCount;
@@ -697,7 +723,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 }
             }
             metrics["anglesDegrees"].push_back(angle);
-            if (!angle.is_null() && display.value("angles", false) && (!tailOnly || i + 2 == points.size())) {
+            if (!angle.is_null() && ((!preview || !cache) || (display.value("angles", false) && (!tailOnly || i + 2 == points.size())))) {
                 // Place the label inside the measured wedge using the same endpoint
                 // tangents as the metric (including curves). Keep 3D anchors in the
                 // physical plane, and 2D anchors on the ellipsoid across the dateline.
@@ -720,14 +746,15 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                     const auto azimuth = glm::degrees(std::atan2(glm::dot(bisector, east), glm::dot(bisector, north)));
                     geod_direct(&earth(), b.y, b.x, azimuth, distance, &anchor.y, &anchor.x, nullptr);
                 }
-                decorate(
+                if (!preview || !cache) labelValues.push_back({{"position",array(anchor)},{"kind","angle"},{"value",angle}});
+                if (display.value("angles", false)) decorate(
                     anchor,
                     label(angle.get<double>(), "meters")
                             .substr(0, label(angle.get<double>(), "meters").size() - 2) +
                         "°", "angle-label");
             }
         }
-        if (display.value("ticks", false)) {
+        if ((!cache || preview) && display.value("ticks", false)) {
             Json cached = Json::array();
             for (auto const& point : path.samples) cached.push_back({point.chainage,array(point.p)});
             markerPaths.push_back({{"samples",cached},{"length",path.length},{"ordinary",!authored}});
@@ -763,12 +790,12 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         }
         // Physical samples remain authoritative for metrics above. Only geometry entering
         // the transient model is simplified, so camera changes cannot change measurements.
-        if (!visible || (cache && tailOnly)) {
+        if (!visible || (cache && preview && tailOnly)) {
             if (!visible) path.samples.clear();
-            else if (!cache->segments.empty()) path.samples = cache->segments[cache->used-1].path.samples;
+            else if (!cache->segments.empty()) path.samples = cache->segments[cache->used-1].path->samples;
         }
         Json coords = Json::array();
-        if (cache) {
+        if (cache && preview) {
             for (auto index : previewSamples(path.samples, tolerance, presentationLimited))
                 coords.push_back(array(path.samples[index].p));
         } else for (auto const& point : path.samples) coords.push_back(array(point.p));
@@ -836,9 +863,9 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
             summary += text;
         }
         if (!summary.empty())
-            decorate(p, summary);
+            decorate(p, summary, "summary-label");
     }
-    Json presentation = cache && authored ? Json(nullptr) : geometry;
+    Json presentation = authored ? Json(nullptr) : geometry;
     if(!authored){
         size_t partIndex=0;
         std::function<void(Json&)> replace=[&](Json& g){
@@ -856,21 +883,134 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         for (auto& decoration : markers["decorations"]) decorations.push_back(std::move(decoration));
         metrics["markerLimit"] = markers["limited"];
     }
-    if (cache) {
-        cache->segments.resize(cache->used);
+    if (cache) cache->segments.resize(cache->used);
+    if (cache && preview) {
         return {{"geometry", authored ? std::move(geometry) : std::move(presentation)},
                 {"metrics", std::move(metrics)}, {"decorations", std::move(decorations)}, {"surface",std::move(surface)},
                 {"stats", {{"evaluatedSegments",cache->evaluated},{"reusedSegments",cache->reused},
                            {"presentationLimited",presentationLimited}}}};
     }
     return {
-        {"presentationGeometry", presentation},
-        {"surface",surface},
-        {"markerPaths", markerPaths},
-        {"authoring", author},
-        {"geometry", geometry},
-        {"metrics", metrics},
-        {"decorations", decorations}};
+        {"presentationGeometry", std::move(presentation)},
+        {"surface",std::move(surface)},
+        {"markerPaths", std::move(markerPaths)},
+        {"authoring", std::move(author)},
+        {"geometry", std::move(geometry)},
+        {"metrics", std::move(metrics)},
+        {"labelValues",std::move(labelValues)},
+        {"summaryPosition",lastPosition ? array(*lastPosition) : Json(nullptr)},
+        {"decorations", std::move(decorations)}};
+}
+
+/** Display settings cannot invalidate physical geometry or its alternate measurement basis. */
+nlohmann::json drawingShapeKey(Json author, Json const& ordinary, std::string const& basis)
+{
+    for (auto key : {"measurements", "unit", "fontSize", "text", "showSurfaceTriangles", "surface"}) author.erase(key);
+    return Json::array({std::move(author), ordinary, basis});
+}
+
+std::shared_ptr<Json const> DrawingShapeSession::accepted(Json author, Json const& ordinary, std::string const& basis)
+{
+    auto key = drawingShapeKey(author, ordinary, basis);
+    if (cache_->accepted && cache_->acceptedKey == key) { cache_->evaluated=0;cache_->reused=cache_->used;return cache_->accepted; }
+    auto value = evaluateShape(std::move(author), ordinary, cache_.get(), .02, false, true, basis, false);
+    // Native model geometry has no GeoJSON foreign members. Keep them only in
+    // source/standard export, and omit empty parts rather than inventing points.
+    auto sanitize=[&](auto&& self,Json& g)->void {
+        if(g.is_null())return;
+        auto type=g.at("type").get<std::string>();
+        if(type.starts_with("Multi")) {
+            Json parts=Json::array();
+            for(auto& coordinates:g["coordinates"]) {
+                Json part={{"type",type.substr(5)},{"coordinates",std::move(coordinates)}};
+                self(self,part);if(!part.is_null())parts.push_back(std::move(part));
+            }
+            g={{"type","GeometryCollection"},{"geometries",std::move(parts)}};type="GeometryCollection";
+        }
+        const auto member=type=="GeometryCollection"?"geometries":"coordinates";
+        for(auto it=g.begin();it!=g.end();)if(it.key()!="type"&&it.key()!=member)it=g.erase(it);else ++it;
+        if(type=="GeometryCollection") {
+            for(auto& part:g[member])self(self,part);
+            auto& parts=g[member];parts.erase(std::remove(parts.begin(),parts.end(),Json(nullptr)),parts.end());
+        }
+        if(g[member].empty())g=nullptr;
+    };
+    sanitize(sanitize,value["presentationGeometry"]);
+    // Presentation is cheap and owned by the row. The cached result is numeric only.
+    value.erase("decorations"); value.erase("authoring");
+    value["metrics"].erase("markerLimit"); value["metrics"].erase("lastSegmentMeters");
+    cache_->acceptedKey = std::move(key);
+    cache_->accepted = std::make_shared<Json const>(std::move(value));
+    return cache_->accepted;
+}
+
+nlohmann::json const& DrawingShapeSession::markerPaths() const
+{
+    if(!cache_->markers) {
+        Json paths=Json::array();
+        for(auto const& part:cache_->parts) {
+            Json samples=Json::array();double length=0;
+            for(size_t i=part.begin;i<part.end;++i) {
+                auto const& path=*cache_->segments[i].path;
+                for(size_t j=i==part.begin?0:1;j<path.samples.size();++j)
+                    samples.push_back({length+path.samples[j].chainage,array(path.samples[j].p)});
+                length+=path.length;
+            }
+            paths.push_back({{"samples",std::move(samples)},{"length",length},{"ordinary",part.ordinary}});
+        }
+        cache_->markers=std::make_shared<Json const>(std::move(paths));
+    }
+    return *cache_->markers;
+}
+
+/** Rebuild labels and marker visibility without resampling or retriangulating geometry. */
+nlohmann::json drawingShapeDisplay(Json const& value, Json const& author, Json const& paths)
+{
+    auto display=author.value("measurements",Json::object());
+    require(display.is_object(), "Measurements must be an object.");
+    for (auto key : {"enabled","distances","angles","area","perimeter","ticks"})
+        if(display.contains(key)) require(display[key].is_boolean(), "Measurement toggles must be boolean.");
+    auto unit=author.value("unit","meters");
+    require(unit=="meters"||unit=="miles", "Unknown drawing units.");
+    double font=author.value("fontSize",13.0),interval=display.value("intervalMeters",100.0);
+    require(std::isfinite(font)&&font>=8&&font<=48,"Annotation size must be 8–48 pixels.");
+    require(std::isfinite(interval)&&interval>0,"Marker interval must be positive meters.");
+    auto marker=display.value("marker","point");
+    require(marker=="point"||marker=="tick","Unknown marker style.");
+    Json result={{"metrics",value.at("metrics")},{"decorations",Json::array()}};
+    auto& metrics=result["metrics"];
+    auto add=[&](Json const& p,std::string text,std::string const& role) {
+        if(std::abs(p[1].get<double>())<=MercatorLimit)
+            result["decorations"].push_back({{"position",p},{"text",std::move(text)},{"role",role},{"fontSize",font}});
+    };
+    if(author.value("kind","")=="annotation") {
+        auto text=author.value("text","");require(text.size()<=4096,"Annotation is limited to 4096 UTF-8 bytes.");
+        add(author.at("points")[0],text,"annotation-label");
+    }
+    if(!display.value("enabled",true)||metrics["lengthMeters"].is_null()) return result;
+    for(auto const& item:value.at("labelValues")) {
+        auto kind=item.at("kind").get<std::string>();
+        if(kind=="distance"&&display.value("distances",false)) add(item["position"],label(item["value"],unit),"segment-label");
+        if(kind=="angle"&&display.value("angles",false)) {
+            auto text=label(item["value"],"meters");text.resize(text.size()-2);
+            add(item["position"],text+"°","angle-label");
+        }
+    }
+    if(!value.at("summaryPosition").is_null()) {
+        std::string summary;
+        auto append=[&](std::string const& text){if(!summary.empty())summary+=" · ";summary+=text;};
+        if(display.value("distances",false)) append("Total "+label(metrics["lengthMeters"],unit));
+        if(display.value("area",false)&&metrics["areaSquareMeters"].is_number())
+            append(std::string(metrics["measurementBasis"]=="physical"?"Surface area (triangulated) ":"Ground area ")+label(metrics["areaSquareMeters"],unit,true));
+        if(display.value("perimeter",false)&&metrics["availability"]["area"]["reason"]!="not_polygon") append("Perimeter "+label(metrics["perimeterMeters"],unit));
+        if(!summary.empty())add(value["summaryPosition"],summary,"summary-label");
+    }
+    if(display.value("ticks",false)) {
+        auto markers=drawingMarkerDecorations(paths.is_null()?value.at("markerPaths"):paths,author);
+        metrics["markerLimit"]=markers["limited"];
+        for(auto& item:markers["decorations"])result["decorations"].push_back(std::move(item));
+    }
+    return result;
 }
 
 nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary, std::string const& measurementBasis)

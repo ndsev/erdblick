@@ -7,7 +7,7 @@ import {DrawingToolsService} from './drawing-tools.service';
 import {DrawingRow} from './drawing.model';
 import {drawingMeasurementFamily,effectiveDrawingMeasurements} from './drawing-measurements.util';
 
-/** One windowed list contains the active document; Quick owns the detailed inspector. */
+/** One windowed list contains the active document; the GeoJSON Editor owns full source editing. */
 @Component({selector:'drawing-tray',standalone:false,template:`
     <section class="objects-tray" aria-label="Objects tray" data-testid="drawing-objects-tray" #tray
         [style.width.px]="width" [style.height.px]="collapsed ? null : tools.state.traySize.value.height"
@@ -167,8 +167,8 @@ export class DrawingTrayComponent implements OnDestroy {
     async choose(item:TrayRow,shift=false):Promise<void>{this.focusedKey=item.key;try{await this.documents.selectTarget({mapId:item.mapId,objectId:item.row.id,kind:'object',path:''},shift?'toggle':'replace');if(shift&&this.tools.helpers.hasOpen)this.tools.helpers.openSelection(false);}catch(error){this.documents.notify('tray',String(error));}}
     /** Read controls only after the user requests direct map editing. */
     async edit(item:TrayRow):Promise<void>{if(!item.row)return;try{await this.choose(item);await this.tools.openSelectedHelpers();}catch(error){this.documents.notify('edit',String(error));}}
-    /** Open the shared Quick inspector for naming, measurements, color and geometry settings. */
-    async properties(item:TrayRow):Promise<void>{try{await this.choose(item);await this.documents.open(item.mapId);}catch(error){this.documents.notify('quick',String(error));}}
+    /** Open the GeoJSON Editor for the selected document. */
+    async properties(item:TrayRow):Promise<void>{try{await this.choose(item);await this.documents.open(item.mapId);}catch(error){this.documents.notify('editor',String(error));}}
     /** Object deletion is reversible through the shared undo command. */
     async remove(item:TrayRow):Promise<void>{
         if(!item.row)return;
@@ -189,7 +189,7 @@ export class DrawingTrayComponent implements OnDestroy {
         try{await this.documents.measurementEdit(item.mapId,item.row.id,{enabled:!this.measurementsShown(item.row)},revision,undefined,false,this.tools.state.measurementPreferences.value[family]);}
         catch(error){this.documents.notify('measurements',String(error));}
     }
-    /** Inline naming uses the same property as Quick and keeps descriptions/annotation text intact. */
+    /** Inline naming uses the shared name property and keeps descriptions/annotation text intact. */
     rename(item:TrayRow):void {
         if(this.busy(item.mapId)||this.renaming?.busy)return;
         this.renaming={key:item.key,mapId:item.mapId,id:item.row.id,revision:this.documents.sources.sources.get(item.mapId)!.summary.revision,value:item.row.description,initial:item.row.description,busy:false};
@@ -217,7 +217,7 @@ export class DrawingTrayComponent implements OnDestroy {
         if(key&&(document.activeElement?.closest('.drawing-dock')||document.activeElement===document.body))
             this.viewport?.nativeElement.querySelector<HTMLButtonElement>(`[id="${key}"] .row-main`)?.focus();
     }
-    /** Reuse the Quick/MCP fit action; centering does not change object selection. */
+    /** Reuse the helper/MCP fit action; centering does not change object selection. */
     async center(item:TrayRow):Promise<void>{try{await this.tools.fitObject(item.mapId,item.row.id,this.tools.compatibleView ? this.tools.viewId || undefined : undefined);}catch(error){this.documents.notify('center',String(error));}}
     /** Keep keyboard focus on a surviving row without stealing focus from a subsequent user action. */
     private async restoreRowFocus(index:number,previous:Element|null|undefined):Promise<void>{

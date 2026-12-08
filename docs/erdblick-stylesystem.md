@@ -787,10 +787,16 @@ Use `label-text` for fixed text or `label-text-expression` for text derived
 from each entry. The remaining `label-*` fields control its appearance.
 
 `label-collision: true` lets Deck hide lower-priority labels that overlap
-inside one rendered style layer. `label-collision-priority` is an integer from
+within the shared scene-label collision group of a view, including different style buckets and drawing labels. `label-collision-priority` is an integer from
 `-1000` to `1000`; larger values win. Collision filtering is intentionally
 opt-in because diagnostic labels often need to remain visible even when they
 overlap.
+
+Collision testing includes a solid, invisible text footprint and padding back
+to offset anchors; visible background padding and text positions stay as authored.
+It uses Deck's GPU anchor test, not exact rectangle packing, so occasional edge
+overlap is still possible. The bundled Deck fix keeps that test aligned with
+erdblick's actual rendering resolution on scaled displays.
 
 Label presentation maps directly to Deck's `TextLayer` vocabulary, with a
 `label-` prefix to keep it separate from geometry presentation:

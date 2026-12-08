@@ -1,6 +1,7 @@
 import {drawingLabelCount,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot} from '../utils/ui-helpers';
+import {writeFile} from 'node:fs/promises';
 
 test.use({stateSnapshot: 'location_navigation', stateSnapshotOnce: true});
 
@@ -87,7 +88,12 @@ for (const space of ['2D', '3D']) {
         const probe = await page.evaluate(() => {
             const result = (window as any).drawingPerformance; result.running = false; return result;
         });
-        await testInfo.attach(`drawing-${space}-performance.json`, {body: JSON.stringify(probe, null, 2), contentType: 'application/json'});
+        const quantiles=(values:number[])=>{const sorted=[...values].sort((a,b)=>a-b);return {
+            count:sorted.length,p50:sorted[Math.floor((sorted.length-1)*.5)],p95:sorted[Math.floor((sorted.length-1)*.95)]};};
+        const timing={previewRoundTripMs:quantiles(probe.replies.map((reply:any)=>reply.elapsed)),frameIntervalMs:quantiles(probe.frames)};
+        const artifact=testInfo.outputPath(`drawing-${space}-performance.json`);
+        await writeFile(artifact,JSON.stringify({timing,...probe},null,2));
+        await testInfo.attach(`drawing-${space}-performance.json`, {path:artifact, contentType: 'application/json'});
         expect(probe.evaluations).toBe(0);
         expect(probe.imports).toBe(0);
         expect(probe.maxPending).toBe(1);

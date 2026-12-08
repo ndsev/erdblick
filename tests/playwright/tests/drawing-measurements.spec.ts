@@ -57,7 +57,7 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await expect(tray.locator('.tray-target')).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
-    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(5);
+    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(4);
     await menu.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
@@ -83,13 +83,13 @@ test('separates selected object edits from remembered defaults and exposes expli
     const rows=await action(page,'objects',{mapId}),objectId=rows.rows[0].id;
     await action(page,'tool',{action:'configure',measurements:{enabled:false},measurementScope:'defaults'});
     await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Edit object in map',exact:true}).click();
-    await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toBeVisible();
+    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
     await expect(toolbar.getByTestId('drawing-measurements-toggle')).toHaveAttribute('aria-pressed','true');
     const current=await action(page,'objects',{mapId});
     const result=await action(page,'tool',{action:'configure',measurements:{enabled:false},measurementScope:'current',measurementTarget:{mapId,objectId,revision:current.revision}});
     expect(result.measurements.enabled).toBe(false);expect(result.measurementDefaults.enabled).toBe(false);
     await expect(toolbar.getByTestId('drawing-measurements-toggle')).toHaveAttribute('aria-pressed','false');
-    await toolbar.getByRole('button',{name:'Done editing',exact:true}).click();
-    await toolbar.getByRole('button',{name:'New object',exact:true}).click();
+    await toolbar.getByTestId('drawing-tool-select').click();
+    await toolbar.getByTestId('drawing-tool-polyline').click();
     await expect(toolbar.getByTestId('drawing-measurements-toggle')).toHaveAttribute('aria-pressed','false');
 });

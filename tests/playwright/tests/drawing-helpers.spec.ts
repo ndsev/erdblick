@@ -24,7 +24,7 @@ async function line(page:Page,space='2D'){
     return {toolbar,canvas,a,b,c,mapId,objectId,viewId,revision};
 }
 
-test('selects without mutation, shares Quick fields, and reopens helpers with Enter after Escape',async({page,browserName},testInfo)=>{
+test('selects without mutation, shares the GeoJSON editor, and reopens helpers with Enter after Escape',async({page,browserName},testInfo)=>{
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
     const f=await line(page),before=await feature(page,f.mapId,f.objectId);
     await page.mouse.click(f.a.x+35,f.a.y);await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
@@ -42,7 +42,8 @@ test('selects without mutation, shares Quick fields, and reopens helpers with En
     await expect(helper).toHaveCount(1);
     await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Object properties',exact:true}).click();
     const quick=page.locator('editor-surface[data-editor-kind="drawing"]');
-    await expect(quick.getByRole('textbox',{name:'Altitude (m)',exact:true}).first()).toHaveValue('23.5');
+    await expect(quick.locator('.cm-content')).toContainText('23.5');
+    await expect(quick.getByRole('tab')).toHaveCount(0);
     await quick.getByTestId('drawing-save').click();
     const save=page.getByRole('dialog',{name:'Save document',exact:true});await expect(save).toBeVisible();
     const savingRevision=(await action(page,'objects',{mapId:f.mapId})).revision;

@@ -1,6 +1,6 @@
 import {Subject, Subscription} from 'rxjs';
 import type {DrawingDocumentsService} from './drawing-documents.service';
-import type {DrawingControlPage, DrawingControlRow, DrawingHandle, DrawingObjectEdit, DrawingPosition, DrawingTarget} from './drawing.model';
+import type {DrawingMetrics, DrawingMeasurementBasis, DrawingControlPage, DrawingControlRow, DrawingHandle, DrawingObjectEdit, DrawingPosition, DrawingTarget} from './drawing.model';
 import {drawingTargetKey} from './drawing-selection.model';
 
 /** Curve controls keep their drag identity but share the edge diamond's helper. */
@@ -17,6 +17,7 @@ export interface DrawingHelper {
     key:string; target:DrawingTarget; rows:DrawingControlRow[]; revision:number; offset:number;
     nextOffset:number|null; kind:string; title:string; name?:string; anchor?:DrawingPosition; error:string; loading:boolean;
     signature:string; generation:number; previousOffsets:number[];
+    measurements?: {basis:DrawingMeasurementBasis;unit:'meters'|'miles';metrics:DrawingMetrics|null};
 }
 
 /** Shared pending text for a row, including duplicate parent/child representations. */
@@ -57,7 +58,7 @@ export class DrawingHelpersController {
     /** An open field edit contributes to Unsaved without creating a second recovered source. */
     pending(mapId:string):boolean {return this.draft?.mapId===mapId;}
 
-    /** Same object/revision pages are shared by aggregate, child and Quick controls. */
+    /** Same object/revision pages are shared by aggregate and child controls. */
     page(mapId:string,objectId:string,revision:number,offset=0,targetPath=''):Promise<DrawingControlPage> {
         const key=JSON.stringify([mapId,objectId,revision,offset,targetPath]);
         let task=this.cache.get(key);
@@ -191,7 +192,7 @@ export class DrawingHelpersController {
         return field?.values??[];
     }
 
-    /** Resolve text using the same draft as the map helper and Quick inspector. */
+    /** Resolve text using the same draft as the map helpers. */
     text(mapId:string,objectId:string,row:DrawingControlRow):string {
         return this.isDirty(mapId,objectId,row)?this.draft?.text??'':row.text??'';
     }
@@ -303,7 +304,7 @@ export class DrawingHelpersController {
         if(revision===undefined)return;
         const signature=JSON.stringify([revision,helper.offset,helper.target.path]);
         if(helper.signature===signature)return;
-        helper.signature=signature;helper.loading=true;helper.error='';
+        helper.signature=signature;helper.loading=true;helper.error='';helper.measurements=undefined;
         const generation=++helper.generation;
         try {
             const page=await this.page(helper.target.mapId,helper.target.objectId,revision,helper.offset,helper.target.kind==='object'?'':helper.target.path);
@@ -315,6 +316,18 @@ export class DrawingHelpersController {
             if(helper.target.kind!=='object'&&row)helper.title=row.label;
         } catch(error) {if(generation===helper.generation)helper.error=String(error);}
         finally {if(generation===helper.generation){helper.loading=false;this.changed.next();}}
+    }
+
+    /** Exact accepted values remain available on demand without per-frame semantic reads. */
+    async showMeasurements(helper:DrawingHelper,basis:DrawingMeasurementBasis):Promise<void> {
+        const generation=helper.generation;
+        try {
+            const branch=await this.documents.sources.branch(helper.target.mapId,{id:helper.target.objectId,revision:helper.revision,count:1,measurementBasis:basis});
+            if(!this.alive||generation!==helper.generation||!this.helpers.includes(helper))return;
+            const object=branch.object;
+            helper.measurements={basis,unit:object?.feature['erdblick:drawing']?.unit??'meters',metrics:object?.metrics??null};
+            this.changed.next();
+        }catch(error){this.documents.notify('measurements',String(error));}
     }
 
     /** Fetch selected child descriptors once per accepted revision, including while helpers are closed. */

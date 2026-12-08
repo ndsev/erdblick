@@ -2061,3 +2061,16 @@ describe("Drawing scene domains", () => {
     expect(scene.snapshot().activeContributionCount).toBe(2);
   });
 });
+
+it('keeps snap owners distinct across channels and stable through unrelated previews, then retires them',()=>{
+    const {scene}=createScene();
+    const install=(identity:string)=>{
+        const reservation=scene.prepareRender(identity,[11,48,0],[{identity,mapTileKey:'Features:Map:Lane:1:0',styleOrder:0,lod:7}]);
+        scene.applyPacket(pointPacket(reservation,{featureId:'Lane.1'}),reservation);scene.finishRender(reservation);
+    };
+    install('feature-channel');const first=scene.snapGeometryOwner(0);expect(first).toBeDefined();
+    install('validity-channel');expect(scene.snapGeometryOwner(1)).toBeDefined();expect(scene.snapGeometryOwner(1)).not.toBe(first);
+    install('preview');expect(scene.snapGeometryOwner(0)).toBe(first);
+    scene.removeContributions(['feature-channel']);expect(scene.snapGeometryOwner(0)).toBeUndefined();
+    expect(scene.snapGeometry(0)).toBe('[]');
+});

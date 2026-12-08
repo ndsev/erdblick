@@ -48,10 +48,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     metricsHint='';
     heightEdit?: {mode:'numeric'|'drag'|'horizontal';path:string;original:DrawingPosition;position:DrawingPosition;
         target:{kind:'placement';identity:string;index:number}|{kind:'object';mapId:string;id:string;revision:number}};
-    snapGeometry = false;
-    snapPoints = true;
-    snapSegments = true;
-    snapTolerance = 10;
+    get snapGeometry(): boolean { return this.state.snapGeometry.value; }
+    set snapGeometry(value: boolean) { this.state.snapGeometry.next(value); }
+    /** Selection may retain read-only handles without owning drawing input. */
+    get interaction(): 'select'|'draw'|'edit' { return !this.active ? 'select' : this.editing ? 'edit' : this.mode==='select' ? 'select' : 'draw'; }
+    get statusLabel(): string { return this.interaction==='edit' ? 'Editing vertices' : this.interaction==='draw' ? 'Drawing '+this.mode : this.editing ? 'Selected' : this.points.length&&!this.completeShape ? 'Drawing paused' : 'Select / inspect'; }
     private starting?: Promise<void>;
     private transition?: Promise<void>;
     get preparing(): boolean { return !!this.starting || !!this.transition || !!this.curveTransition; }
@@ -116,14 +117,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             labelReplacement: viewId => this.previewLabelReplacement?.viewId === viewId ? this.previewLabelReplacement : undefined,
             configuration: viewId => viewId === this.viewId && this.compatibleView ? {active: this.active, capturing:!!this.handlePress||!!this.editGesture||!!this.heightEdit||this.dragging, placing: this.active && this.mode !== 'select',
                 cursor: this.heightEdit?.mode === 'drag' ? 'ns-resize' : this.editGesture?.placement ? 'crosshair' : this.mode === 'annotation' ? 'text' : this.mode === 'select' ? this.editGesture ? 'grabbing' : 'default' : 'crosshair', snap: this.snapGeometry,
-                snapPoints: this.snapPoints, snapSegments: this.snapSegments, tolerance: this.snapTolerance,
+                snapPoints: true, snapSegments: true, tolerance: 10,
                 editedPosition:this.editGesture?.start,excludeEditedObject:!!this.editGesture||!!this.heightEdit,constrain:this.shift ? point=>this.snapped(point) : undefined,
                 excludeFeatureId: this.editing?.object.id ? 'DrawingFeature.' + this.editing.object.id : undefined,
                 excludeMapId: this.editing?.mapId, previewMapId: this.previewId,
-                placement:this.placementAction==='pick-height'?'map':this.placement,
+                placement:this.placementAction==='pick-height'?'map':this.heightEdit?.mode==='horizontal'?'height':this.editing&&!this.editing.readOnly?'edit':this.placement,
                 heightDrag:this.heightEdit?.mode==='drag'?this.heightEdit.original:undefined,
                 heightHandle:this.active?this.heightTarget:undefined,
-                elevation: this.heightEdit?.mode==='horizontal' ? this.heightEdit.original[2]??this.elevation : this.editGesture && this.placement!=='map' ? this.editGesture.start[2]??this.elevation : this.elevation,
+                elevation: this.heightEdit?.mode==='horizontal' ? this.heightEdit.original[2]??this.elevation : this.editGesture ? this.editGesture.start[2]??this.elevation : this.elevation,
                 handles: this.displayHandles} : undefined,
             placementHint:message=>{if(this.placementHint!==message){this.placementHint=message;this.readoutChanged.next();}},
             diagnostic: message => this.docs.notify('snap', message),
@@ -213,7 +214,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         await this.docs.revealInTray(mapId, id);
         this.changed.next();
     }
-    /** Refuse oversized handle transfers; Quick stays available for the complete paged geometry. */
+    /** Refuse oversized handle transfers; Paged helpers stay available for the complete geometry. */
     async editTarget(mapId:string,id:string,options:{active?:boolean;preserveSelection?:boolean;fieldsOnly?:boolean}={}):Promise<void>{
         const epoch = ++this.inputEpoch;
         const branch=await this.sources.branch(mapId,{id,count:1,measurementBasis:this.measurementBasis});
@@ -226,14 +227,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             if(!/10,000 handles|1 MiB/.test(String(error)))throw error;
             if(epoch!==this.inputEpoch||this.destroyed)return;
             await this.editObject(mapId,branch.object!,{...options,fieldsOnly:true});
-            this.docs.notify('handles','This object exceeds the map-handle budget. Edit all coordinates through its paged helper or Quick editor.');
+            this.docs.notify('handles','This object exceeds the map-handle budget. Edit all coordinates through its paged helper or GeoJSON Editor.');
         }
     }
     /** Bind a bounded object's control handles to its captured compatible view. */
     async editObject(mapId: string, object: DrawingObject, options:{active?:boolean;preserveSelection?:boolean;fieldsOnly?:boolean}={}): Promise<void> {
         this.focusedHandlePath='';
         const author = recognizedDrawingAuthoring(object.feature['erdblick:drawing']);
-        if ((object.feature.geometry as {type?: string})?.type === 'GeometryCollection' && !author?.points) this.docs.notify('handles','Choose a part in Quick when handles overlap.');
+        if ((object.feature.geometry as {type?: string})?.type === 'GeometryCollection' && !author?.points) this.docs.notify('handles','Choose the part in the object helper when handles overlap.');
         const paused = this.pause(true,true), epoch = this.inputEpoch;
         await paused;
         if (epoch !== this.inputEpoch || this.destroyed) return;
@@ -249,12 +250,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.viewId = doc?.viewId && this.viewState.viewIds.includes(doc.viewId) ? doc.viewId : this.viewState.viewIdAt(this.viewState.focusedView);
         this.active = options.active!==false && this.compatibleView;
         const color=object.feature.properties?.['color'];if(typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color))this.color=color;
-        this.placement='height';
         this.restoreHandles();
         await this.revealInTray(mapId, object.id);
         this.docs.notify('view',this.compatibleView?'':'Activate an available map view to edit this object.');
     }
-    /** Refresh handles after Quick/MCP/history edits; deleted objects cannot retain drag targets. */
+    /** Refresh handles after helper/MCP/history edits; deleted objects cannot retain drag targets. */
     private refreshEditing(): Promise<void> {
         if (this.editingRefresh) return this.editingRefresh;
         const editing = this.editing;
@@ -342,7 +342,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     doneEditing(): void {
         this.finish();
         this.continuation = undefined;
-        this.editing = undefined; this.handles = []; this.focusedHandlePath = '';
+        if(this.editing)this.editing.readOnly=true;
+        this.focusedHandlePath = '';
         this.highlight(''); this.changed.next();
         void this.refreshMeasurementSelection();
         void this.flushColor().catch(error => this.fail(error));
@@ -378,7 +379,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (!presentation?.bounds) throw new Error('This object has no geographic extent.');
         const [west,rawSouth,east,rawNorth]=presentation.bounds;
         const south=Math.max(-85.0511287798066,rawSouth), north=Math.min(85.0511287798066,rawNorth);
-        if (south>north) throw new Error('The complete object lies beyond the Web Mercator viewing limit. Its source coordinates remain available in Quick.');
+        if (south>north) throw new Error('The complete object lies beyond the Web Mercator viewing limit. Its source coordinates remain available in the GeoJSON Editor.');
         const targetView=this.viewState.viewIds.indexOf(viewId);if(targetView<0)throw new Error('Drawing view closed while finding the object.');
         if(viewId===this.viewId)this.resetProvisionalGeometry();
         this.views.moveToRectangleTopic.next({targetView,rectangle:{west,south,east,north},heightBounds:presentation.heightBounds??undefined});
@@ -448,7 +449,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             });
         actions.registerAction({name: 'viewer_drawing_tool', description: 'Configure/start the view-bound drawing tool, snapping, elevation and measurement defaults. Measurement changes default to future objects; current scope requires an explicit document/object/revision target and also updates defaults. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. Use viewer_drawing_edit for programmatic geometry.', mutation: true,
             inputSchema: z.strictObject({action: z.enum(['start', 'finish', 'done', 'continue', 'configure']), mode: z.enum(['select','polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']).optional(),
-                viewId:z.string().optional(), unit:z.enum(['meters','miles']).optional(), snapPoints:z.boolean().optional(), snapSegments:z.boolean().optional(), tolerance:z.number().min(2).max(30).optional(),
+                viewId:z.string().optional(), unit:z.enum(['meters','miles']).optional(),
                 measurements:drawingMeasurementSchema.optional(),measurementScope:z.enum(['defaults','current']).optional(),measurementFamily:z.enum(['line','area']).optional(),
                 measurementTarget:z.strictObject({mapId:z.string(),objectId:z.string(),revision:z.number().int().nonnegative()}).optional(),
                 placement:z.enum(['height','map']).optional(),
@@ -460,19 +461,16 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 if(input.measurementTarget&&input.measurementScope!=='current')throw new Error('A measurement target requires current-object scope.');
                 const target=input.viewId??(this.viewId||this.viewState.viewIdAt(this.viewState.focusedView));
                 if(!this.viewState.viewIds.includes(target))throw new Error('Specify an existing viewId.');
-                if(input.mode&&input.mode!==this.mode&&this.points.length&&!this.completeShape)throw new Error('Finish or clear the incomplete object before switching tools.');
+                if(input.mode&&input.mode!=='select'&&input.mode!==this.mode&&this.points.length&&!this.completeShape)throw new Error('Finish or clear the incomplete object before switching tools.');
                 if(input.viewId && target!==this.viewId){this.invalidatePreview();this.editGesture=undefined;this.heightEdit=undefined;this.viewId=target;this.restoreHandles();}
                 if(input.mode)await this.select(input.mode);
                 if(input.placement)this.placement=input.placement;
                 if(input.measurements||input.unit)await this.configureMeasurements(input.measurements??{},input.unit,{defaultsOnly:input.measurementScope!=='current',family:input.measurementFamily,target:input.measurementTarget});
-                if(input.snapPoints!==undefined)this.snapPoints=input.snapPoints;
-                if(input.snapSegments!==undefined)this.snapSegments=input.snapSegments;
-                if(input.tolerance!==undefined)this.snapTolerance=input.tolerance;
                 if (input.snap !== undefined) this.snapGeometry = input.snap;
                 if (input.color) this.setColor(input.color);
                 if (input.elevation !== undefined) this.setElevation(input.elevation);
                 if (input.annotation !== undefined) this.annotation = input.annotation;
-                if (input.action === 'start') this.start();
+                if (input.action === 'start' && input.mode!=='select') this.start();
                 if (input.action === 'finish') await this.pause();
                 if (input.action === 'done') { this.doneEditing(); await this.pause(); }
                 if (input.action === 'continue') await this.continueLine();
@@ -495,7 +493,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         const epoch = ++this.inputEpoch;
         this.visible = true; this.docs.trayVisible = true;
         if (!this.viewState.viewIds.includes(this.viewId)) { this.viewId = this.viewState.viewIdAt(this.viewState.focusedView); }
-        this.active = this.mode === 'select' ? this.compatibleView : this.canResume;
+        this.active = this.mode !== 'select' && this.canResume;
         if(this.active&&this.editing)this.editing.readOnly=false;
         if(this.compatibleView)this.docs.notify('view','');
         this.errors.input = '';
@@ -546,20 +544,28 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** Serialize asynchronous tool changes so pending source creation cannot swallow the next gesture. */
     private async selectMode(mode: DrawingTool): Promise<void> {
-        if (this.clearing || !this.helpers.guardGesture()) return;
-        if (mode === this.mode && (this.active || this.canResume)) { if (!this.active) this.start(); return; }
+        if (this.clearing) return;
+        await this.helpers.apply();
+        if(mode==='select') {
+            await this.pause();
+            if(this.editing)this.editing.readOnly=true;
+            // Pending placement keeps its original tool and controls for resumption;
+            // Select/Inspect is defined by input ownership, not a second draft copy.
+            this.visible=true;this.docs.trayVisible=true;
+            if(!this.viewId)this.viewId=this.viewState.viewIdAt(this.viewState.focusedView);
+            this.changed.next();return;
+        }
+        const pending=this.docs.activeDocument?.pendingObject;
+        if(!this.active&&pending?.mode===mode) {
+            this.editing=undefined;this.handles=[];this.mode=mode;this.points=[];
+            await this.ensureDocument();this.recoverPending();this.start();return;
+        }
+        if (mode === this.mode && this.active) return;
+        if (mode === this.mode && this.canResume && !this.completeShape) { this.start(); return; }
         if (this.points.length && !this.completeShape) { this.docs.notify('incomplete', 'Finish or clear the incomplete object before switching tools.'); return; }
         const paused = this.pause(), epoch = this.inputEpoch;
         await paused;
         if (epoch !== this.inputEpoch || this.destroyed) return;
-        if (mode === 'select') {
-            this.mode=mode; this.visible=true; this.docs.trayVisible=true;
-            if(!this.viewId){this.viewId=this.viewState.viewIdAt(this.viewState.focusedView);}
-            if (this.docs.selectedObjectId) await this.editTarget(this.docs.activeId,this.docs.selectedObjectId);
-            else this.active=this.compatibleView;
-            void this.refreshMeasurementSelection();
-            this.changed.next(); return;
-        }
         await this.newDrawing(mode);
     }
     /** Start an independent local document using the same activation boundary as automation. */
@@ -664,7 +670,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.curves={};this.continuedAuthor=undefined;this.placementSettings=undefined;this.continuation=undefined;this.strokeTolerance=undefined;this.handles=[];
         this.committedText = ''; this.totalMeters = 0; this.changed.next();
     }
-    get placementLabel():string{return this.placement==='map'?'Map geometry':`Next height: ${this.elevation.toLocaleString()} m`;}
+    get placementLabel():string{return this.placement==='map'?'Map elevation':`Fixed height: ${this.elevation.toLocaleString()} m`;}
     setElevation(height:number):void{if(!Number.isFinite(height))return;this.elevation=height;this.cursor=undefined;this.publishPreview();if(this.points.length)void this.persistPending();this.changed.next();}
     pickHeight():void{this.placementAction='pick-height';this.active=true;this.cursor=undefined;this.changed.next();this.focusView();}
     improveView():void{const geometry=this.views.drawingViewGeometry.get(this.viewId);if(geometry?.improveView){this.previousView={id:this.viewId,restore:geometry.improveView()};this.changed.next();}}
@@ -737,7 +743,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     get selectedSegmentCurved(): boolean {
         return this.selectedSegment !== undefined && !!this.editing?.object.feature['erdblick:drawing']?.curves?.[this.selectedSegment];
     }
-    /** Curve controls use the same native, revision-checked operation as Quick and MCP. */
+    /** Curve controls use the same native, revision-checked operation as helpers and MCP. */
     async curveSegment(enabled: boolean): Promise<void> {
         const editing = this.editing, index = this.selectedSegment, epoch = this.inputEpoch;
         if (!editing || index === undefined) return;
@@ -932,11 +938,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** A 2D drag changes horizontal coordinates without discarding imported altitude. */
     private dragPosition(point: DrawingPosition, start: DrawingPosition): DrawingPosition {
-        return this.space === '2d' || this.placement!=='map' ? [point[0], point[1], start[2] ?? 0] : point;
+        return this.space === '2d' || this.heightEdit?.mode==='horizontal' ? [point[0], point[1], start[2] ?? 0] : point;
     }
     /** Freehand strokes capture the pointer while ordinary tools leave map navigation available. */
     private down(viewId: string, point: DrawingPosition, shift = false, handle?: DrawingHandle): boolean {
         if(!this.compatibleView||this.clearing||viewId!==this.viewId)return false;
+        // The moving preview can itself be hit at the destination. Complete the
+        // explicit placement instead of replacing it with a new selection press.
+        if(this.active&&this.editGesture?.placement){this.move(viewId,point,shift);return true;}
         if(handle) {
             if(!this.helpers.guardGesture())return true;
             if(handle.kind==='height'){this.beginHeightEdit('drag');return true;}
@@ -961,7 +970,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         }
         if(!this.active||this.placementAction)return false;
         if(this.heightEdit)return true;
-        if(this.editGesture?.placement){this.move(viewId,point,shift);return true;}
         if(this.mode!=='pen')return false;
         const scale=this.views.drawingViewGeometry?.get(viewId)?.metersPerPixel(point);
         this.strokeTolerance=Math.max(.001,Math.min(50000,(scale??1)*1.5));
@@ -982,6 +990,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         const target=this.handleTarget(press.handle);
         if(!target)return;
         await this.docs.selectTarget(target,press.shift?'toggle':'replace',true);
+        await this.revealInTray(target.mapId,target.objectId);
         this.focusedHandlePath=target.path;
         if(press.active&&(!press.shift||this.helpers.hasOpen))this.helpers.openSelection(false);
         this.changed.next();

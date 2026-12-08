@@ -1,4 +1,4 @@
-import {drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
+import {drawingAction,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -96,7 +96,7 @@ test('imports coordinates, renders native subsets, edits and restores source wit
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.locator('.cm-content')).toContainText('Start café');
     await expect(editor.getByRole('table')).toHaveCount(0);
-    await editor.getByRole('tab', {name: 'Advanced', exact: true}).click();
+
     const layout = await editor.evaluate(element => {
         const content = element.querySelector('.editor-document-content')!.getBoundingClientRect();
         const code = element.querySelector('.cm-editor')!.getBoundingClientRect();
@@ -151,9 +151,9 @@ test('measures a live tail, undoes to empty, and finishes without committing the
     await expect(widget.getByTestId('measurement-points')).toHaveText('2 positions');
     await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.35);
     await page.keyboard.press('Escape');
-    await expect(widget.getByTestId('drawing-status')).toContainText('Ready');
+    await expect(widget.getByTestId('drawing-status')).toContainText('Select / inspect');
     await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
-    await widget.getByRole('button', {name: 'Resume drawing', exact: true}).click();
+    await page.evaluate(()=>window.ebDebug!.executeAction('viewer_drawing_tool',{action:'start'}));
     await canvas.focus();
     await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace');
     await expect.poll(()=>drawingLabelCount(page)).toBe(0);
@@ -231,7 +231,7 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await fileMenu(page, 'Import GeoJSON / coordinates file');
     await page.getByLabel('Choose drawing file').setInputFiles({name: 'persistent.txt', mimeType: 'text/plain', buffer: Buffer.from(original)});
     let editor = page.locator('editor-surface[data-editor-kind="drawing"]');
-    await editor.getByRole('tab', {name: 'Advanced', exact: true}).click();
+
     await saveEditor(page, editor, 'persistent.geojson');
     const source = editor.locator('.cm-content');
     await expect(source).toContainText('Persistent café');
@@ -255,6 +255,7 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await localMapAction(page, 'persistent.geojson', 'Open in Editor');
     const coordinateDownload = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
+    await page.getByTestId('drawing-export-confirm').click();
     const coordinates = JSON.parse(await readFile((await (await coordinateDownload).path())!, 'utf8'));
     expect(coordinates.features[0].geometry.coordinates).toEqual([0, 0, 0.25]);
     expect(coordinates.features[0].properties.description).toBe('Persistent café');
@@ -267,7 +268,10 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await expect(editor.locator('.cm-content')).toContainText('9007199254740993');
     const geojsonDownload = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
-    expect(await readFile((await (await geojsonDownload).path())!, 'utf8')).toBe(geojson);
+    await page.getByTestId('drawing-export-confirm').click();
+    const exported=await readFile((await (await geojsonDownload).path())!, 'utf8');
+    expect(exported).toContain('\n');expect(exported).toContain('9007199254740993');
+    expect(JSON.parse(exported)).toEqual(JSON.parse(geojson));
     if (await editor.getByTestId('drawing-save').getByRole('button').isEnabled()) await saveEditor(page, editor, 'feature.geojson');
     await editor.getByTestId('surface-close-button').click();
     await localMapAction(page, 'persistent.geojson', 'Remove local map');
@@ -331,13 +335,15 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.locator('.cm-content')).toContainText('Record 0', {timeout: 120000});
-    // CodeMirror virtualizes this long JSON line. Move left from the final newline to reveal its end.
-    await editor.getByRole('tab', {name: 'Advanced', exact: true}).click();
+    // CodeMirror virtualizes the formatted document; inspect its last records without mounting every line.
     await editor.locator('.cm-content').press('ControlOrMeta+End');
     await editor.locator('.cm-content').press('ArrowLeft');
     await expect(editor.locator('.cm-content')).toContainText('Record 99999', {timeout: 10000});
     await expect(editor.locator('.cm-content')).toContainText('FeatureCollection', {timeout: 10000});
-    await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions), {timeout: 30000}).toBeGreaterThanOrEqual(2);
+    const {activeId}=await drawingAction(page,'list');
+    expect((await drawingAction(page,'objects',{mapId:activeId,count:1})).total).toBe(100000);
+    // Switching documents retires the old live preview; contribution counts are not document counts.
+    await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().highWaterRecords), {timeout: 30000}).toBeGreaterThanOrEqual(100000);
     const timing = {rows: 100000, previewMs, importAndRenderMs: Date.now() - start};
     console.info('Drawing capacity qualification:', JSON.stringify(timing));
     await testInfo.attach('drawing-capacity-timing.json', {body: JSON.stringify(timing), contentType: 'application/json'});
@@ -386,6 +392,8 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await page.getByTestId('source-grouping-0').click();
     await expect(tree.getByTestId('origin:local')).toBeVisible();
     await tree.getByRole('button', {name: 'Edit Measurement.geojson', exact: true}).click();
+    if(await tree.isVisible())await page.getByTestId('maps-toggle').click();
+    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Object properties',exact:true}).click();
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.getByRole('table')).toHaveCount(0);
     await expect(editor.locator('.cm-content')).toContainText('erdblick:drawing');
@@ -394,12 +402,14 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     expect(JSON.parse(stored[0].source).type).toBe('FeatureCollection');
     const downloadPromise = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
+    await page.getByTestId('drawing-export-confirm').click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe('Measurement.geojson');
     expect(JSON.parse(await readFile((await download.path())!, 'utf8')).features).toHaveLength(1);
     if (await editor.getByTestId('drawing-save').getByRole('button').isEnabled()) await saveEditor(page, editor, 'Measurement.geojson');
     await editor.getByTestId('surface-close-button').click();
     await expect(editor).toHaveCount(0);
+    if(!await tree.isVisible())await page.getByTestId('maps-toggle').click();
     await tree.getByRole('button', {name: 'Delete Measurement.geojson', exact: true}).click();
     await page.getByRole('dialog',{name:'Delete local document?'}).getByRole('button',{name:'Delete document',exact:true}).click();
     await expect(editor).toHaveCount(0);
@@ -410,6 +420,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
 
 
 test('moves the compact toolbar, snaps measurements, and creates colored area, angle, pen, point, polygon and ellipse results', async ({page}, testInfo) => {
+    test.setTimeout(180000); // Seven complete tool journeys, including a freehand stroke on software rendering.
     const renderErrors: string[] = [];
     page.on('console', message => { if (message.type() === 'error') renderErrors.push(message.text()); });
     page.on('pageerror', error => renderErrors.push(error.message));
@@ -493,7 +504,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     const cameraBeforePen = await page.evaluate(() => window.ebDebug!.getCamera(0));
     await page.mouse.move(a.x, a.y); await page.mouse.down();
     await page.mouse.move(b.x, b.y, {steps: 20}); await page.mouse.move(c.x, c.y, {steps: 20}); await page.mouse.up();
-    await expect(toolbar.getByTestId('drawing-status')).toContainText('Ready');
+    await expect(toolbar.getByTestId('drawing-status')).toContainText('Select / inspect');
     expect(await page.evaluate(() => window.ebDebug!.getCamera(0))).toBe(cameraBeforePen);
     await saveAndCloseToolbar(page, 'All tools.geojson');
     await expect(toolbar).toBeHidden();

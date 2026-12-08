@@ -1829,17 +1829,16 @@ export abstract class DeckMapView implements IRenderView {
     }
     private snappedDrawing?: DrawingSnapCandidate;
     private projectedSnapOrigin?: DrawingPosition;
-    private snapCacheRevision = -1;
-    private readonly snapGeometryCache = new Map<string, DrawingSnapPart[] | null>();
+    private readonly snapGeometryCache = new Map<number, {owner: object; parts: DrawingSnapPart[] | null}>();
     private drawingPickParts(index:number):DrawingSnapPart[]|null{
-        if(!this.gpu.scene)return null;
-        if(this.snapCacheRevision!==this.gpu.scene.revision){this.snapGeometryCache.clear();this.snapCacheRevision=this.gpu.scene.revision;}
-        const key='geometry:'+index;
-        if(!this.snapGeometryCache.has(key)){
+        const scene=this.gpu.scene;if(!scene)return null;
+        const owner=scene.snapGeometryOwner(index);
+        if(!owner){this.snapGeometryCache.delete(index);return null;}
+        if(this.snapGeometryCache.get(index)?.owner!==owner){
             if(this.snapGeometryCache.size>=32)this.snapGeometryCache.delete(this.snapGeometryCache.keys().next().value!);
-            this.snapGeometryCache.set(key,JSON.parse(this.gpu.scene.snapGeometry(index)));
+            this.snapGeometryCache.set(index,{owner,parts:JSON.parse(scene.snapGeometry(index))});
         }
-        return this.snapGeometryCache.get(key)??null;
+        return this.snapGeometryCache.get(index)?.parts??null;
     }
     private drawingPosition(x: number, y: number): DrawingPosition | undefined {
         this.projectedSnapOrigin=undefined;
@@ -1847,6 +1846,9 @@ export abstract class DeckMapView implements IRenderView {
         if (!config?.active || !deck) return undefined;
         const viewport = deck.getViewports()[0]; if (!viewport) return undefined;
         const hint=(message:string)=>this.mapViewState.drawingInput?.placementHint?.(message);
+        const isEdited = (target:{mapTileKey:string;featureId?:string}) =>
+            coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.excludeMapId &&
+            target.featureId?.split(':')[0]===config.excludeFeatureId;
         if(config.heightDrag&&this.drawingHeightStart){
             const result=drawingHeightPosition(viewport,[x,y],this.drawingHeightStart,config.heightDrag);
             hint(result?'Adjusting vertex height':'Height axis unavailable — use the numeric height editor');return result;
@@ -1854,39 +1856,35 @@ export abstract class DeckMapView implements IRenderView {
         let point: DrawingPosition | undefined;
         if (config.snap && this.gpu.scene) {
             let best: DrawingSnapCandidate | undefined, vertices = 0, limited = false;
-            if (this.snapCacheRevision !== this.gpu.scene.revision) { this.snapGeometryCache.clear(); this.snapCacheRevision = this.gpu.scene.revision; }
             const seen = new Set<string>();
             const hits = deck.pickMultipleObjects({x,y,radius: Math.min(30,Math.max(2,config.tolerance)),depth:32,unproject3D:true});
             for (const hit of hits) {
                 if (!(hit.layer instanceof DrawingLayer || hit.layer instanceof ErdblickVectorLayer || hit.sourceLayer instanceof ErdblickVectorLayer)) continue;
+                if (hit.layer && isDeckTextOverlayLayer(hit.layer)) continue;
                 const index = Number(hit.object?.globalPickIndex ?? hit.index);
                 const identities = this.gpu.scene.resolvePick(index);
                 if (!identities.length || identities.some(target => {
                     const mapId = coreLib.parseMapPartitionKey(target.mapTileKey)[0];
                     return mapId === config.previewMapId;
                 })) continue;
-                const key = identities.map(target => target.mapTileKey+':'+target.featureId).join('|');
+                const key = String(index);
                 if (seen.has(key)) continue; seen.add(key);
-                if (!this.snapGeometryCache.has(key)) {
-                    if (this.snapGeometryCache.size >= 32) this.snapGeometryCache.delete(this.snapGeometryCache.keys().next().value!);
-                    this.snapGeometryCache.set(key, JSON.parse(this.gpu.scene.snapGeometry(index)));
-                }
-                const parts = this.snapGeometryCache.get(key);
+                const editing=identities.some(isEdited);
+                if(editing&&config.excludeEditedObject)continue;
+                const parts = this.drawingPickParts(index);
                 if (!parts) { limited = true; continue; }
                 vertices += parts.reduce((sum,part) => sum+part.points.length,0);
                 if (vertices > 40000) { limited = true; break; }
-                const editing=identities.some(target=>coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.excludeMapId && target.featureId===config.excludeFeatureId);
-                if(editing&&config.excludeEditedObject)continue;
                 const eligible=parts.map(part=>({...part,points:part.points.map(p=>this.allowPitchAndBearing?p:[p[0],p[1],0] as DrawingPosition)}));
-                const candidate = drawingSnapCandidate(viewport,[x,y],eligible,key,{...config,requireHeight:this.allowPitchAndBearing&&config.placement==='map',excluded:editing&&config.editedPosition?this.drawingDisplayPosition(config.editedPosition):undefined},this.snappedDrawing?.key);
+                const candidate = drawingSnapCandidate(viewport,[x,y],eligible,key,{...config,requireHeight:this.allowPitchAndBearing&&config.placement!=='height',excluded:editing&&config.editedPosition?this.drawingDisplayPosition(config.editedPosition):undefined},this.snappedDrawing?.key);
                 if (candidate && (!best || candidate.score < best.score)) best = candidate;
             }
-            this.mapViewState.drawingInput?.diagnostic?.(limited ? 'Geometry snapping reached its local candidate limit. Zoom closer or use Quick to edit a dense object.' : '');
+            this.mapViewState.drawingInput?.diagnostic?.(limited ? 'Snapping reached its geometry limit. Zoom closer or use the coordinate helper.' : '');
             this.snappedDrawing = best; point = best?.position; this.updateDrawingHandles();
-            this.mapViewState.drawingInput?.snapTarget?.(best ? best.key.match(/:v\d+$/) ? 'Point snap' : 'Segment snap' : '');
+            this.mapViewState.drawingInput?.snapTarget?.(best ? best.key.match(/:v\d+$/) ? 'Vertex' : 'Edge' : '');
         } else {this.snappedDrawing = undefined;this.mapViewState.drawingInput?.snapTarget?.('');}
         // A geometry-snap miss must not turn a physical 3D surface pick into height zero.
-        if (!point && this.allowPitchAndBearing && config.placement==='map') {
+        if (!point && this.allowPitchAndBearing && (config.placement==='map'||(config.placement==='edit'&&config.snap))) {
             // Navigation anchors may use a feature-average height, or reject a
             // composite drawing hit. Placement instead refines the picked native
             // primitive against its physical geometry, including surface interiors.
@@ -1897,7 +1895,7 @@ export abstract class DeckMapView implements IRenderView {
                 const index=Number(info.object?.globalPickIndex??info.index);
                 const targets=this.gpu.scene?.resolvePick(index)??[];
                 if(!targets.length || targets.some(target=>coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.previewMapId))continue;
-                if(config.excludeEditedObject&&targets.some(target=>target.featureId===config.excludeFeatureId&&coreLib.parseMapPartitionKey(target.mapTileKey)[0]===config.excludeMapId))continue;
+                if(config.excludeEditedObject&&targets.some(isEdited))continue;
                 const parts=this.drawingPickParts(index);
                 if(parts?.some(part=>part.mesh))point=drawingMeshPosition(viewport,[x,y],parts);
                 else if(parts?.length)point=drawingSnapCandidate(viewport,[x,y],parts,'map',{snapPoints:true,snapSegments:true,tolerance:4,requireHeight:true})?.position;
@@ -1907,6 +1905,7 @@ export abstract class DeckMapView implements IRenderView {
         if (point) {
             if(this.allowPitchAndBearing && config.placement==='height'){
                 const projected:DrawingPosition=[point[0],point[1],config.elevation];
+                this.mapViewState.drawingInput?.snapTarget?.('XY · fixed height');
                 if(point[2]===undefined){
                     if(this.snappedDrawing)this.snappedDrawing.position=projected;
                     this.updateDrawingHandles();hint('Height constrained · horizontal reference has unknown height');return projected;
@@ -1915,13 +1914,13 @@ export abstract class DeckMapView implements IRenderView {
                 if(Math.abs(delta)>.01){this.projectedSnapOrigin=point;if(this.snappedDrawing)this.snappedDrawing.position=projected;this.updateDrawingHandles();}
                 hint(Math.abs(delta)>.01?'Height constrained · '+Math.abs(delta).toLocaleString(undefined,{maximumFractionDigits:2})+' m displacement':'');return projected;
             }
-            if(this.allowPitchAndBearing && config.placement==='map' && config.constrain){
+            if(this.allowPitchAndBearing && config.placement!=='height' && config.constrain){
                 const a=viewport.project(point as number[]),b=viewport.project(config.constrain(point) as number[]);
                 if(Math.hypot(a[0]-b[0],a[1]-b[1])>.5){hint('Map target does not match the angle constraint');return undefined;}
             }
             hint(this.allowPitchAndBearing?'Map geometry':'');return this.allowPitchAndBearing ? point : [point[0], point[1]];
         }
-        if(this.allowPitchAndBearing && config.placement==='map'){hint('No map target — choose Height');return undefined;}
+        if(this.allowPitchAndBearing && config.placement==='map'){hint('No geometry at cursor');return undefined;}
         const unprojected = viewport.unproject([x, y], {targetZ: this.allowPitchAndBearing ? config.elevation : 0});
         if (unprojected.some(value => !Number.isFinite(value))||Math.abs(unprojected[1])>85.0511287798066){hint('Position is outside the visible map');return undefined;}
         hint('');

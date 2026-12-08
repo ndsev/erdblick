@@ -28,7 +28,7 @@ export function drawingMeasurementFamily(kind?: DrawingAuthoring['kind'], geomet
     return undefined;
 }
 
-/** Share eligibility between toolbar, Quick, readouts and configuration validation. */
+/** Share eligibility between toolbar, helpers, readouts and configuration validation. */
 export function drawingMeasurementOptions(family?: DrawingMeasurementFamily) {
     return DRAWING_MEASUREMENT_OPTIONS.filter(item => family==='line'
         ? ['distances','angles','ticks'].includes(item.key) : family==='area' && ['area','perimeter','ticks'].includes(item.key));

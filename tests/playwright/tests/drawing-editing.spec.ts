@@ -35,9 +35,11 @@ test('edits curves, saves the existing document and exits editing without a seco
     const a={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.6},b={x:a.x+180,y:a.y},c={x:b.x,y:b.y-160};
     for(const [i,p] of [a,b,c].entries()){await page.mouse.click(p.x,p.y);await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${i+1} positions`);}
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
+    await toolbar.getByTestId('drawing-measurements-settings').click();
+    await page.getByRole('checkbox',{name:'Angles',exact:true}).check();await page.keyboard.press('Escape');
     await tray.getByRole('button',{name:'Object properties',exact:true}).click();
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
-    await editor.getByRole('checkbox',{name:'Angles',exact:true}).check();
+
     await editor.getByTestId('drawing-save').click();
     const nameDialog=page.getByRole('dialog',{name:'Save document',exact:true});
     await nameDialog.getByLabel('Name',{exact:true}).fill('Existing survey');
@@ -73,7 +75,7 @@ test('edits curves, saves the existing document and exits editing without a seco
     await expect.poll(async()=>(await action(page,'list')).documents[0].dirty).toBe(false);
     await expect(page.getByRole('dialog',{name:/Save (document|workspace)/})).toHaveCount(0);
     expect((await action(page,'list')).documents).toMatchObject([{mapId,name:'Existing survey',saved:true,dirty:false}]);
-    await toolbar.getByRole('button',{name:'Done editing',exact:true}).click();
+    await toolbar.getByTestId('drawing-tool-select').click();
     await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
     await page.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();

@@ -46,6 +46,7 @@ interface GpuTextBucket {
     pickable: boolean;
     background: boolean;
     collision: boolean;
+    collisionPadding: number;
     fontFamily: string;
     fontWeight: number;
     sizeUnits: "pixels" | "meters" | "common";
@@ -122,9 +123,9 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 getAlignmentBaseline: (label: GpuTextDatum) => label.alignmentBaseline < 0
                     ? "top"
                     : label.alignmentBaseline > 0 ? "bottom" : "center",
-                getBackgroundColor: (label: GpuTextDatum) => label.backgroundColor,
+                getBackgroundColor: (label: GpuTextDatum) => bucket.background ? label.backgroundColor : [0, 0, 0, 0],
                 getBorderColor: (label: GpuTextDatum) => label.borderColor,
-                getBorderWidth: (label: GpuTextDatum) => label.borderWidth,
+                getBorderWidth: (label: GpuTextDatum) => bucket.background ? label.borderWidth : 0,
                 sizeUnits: bucket.sizeUnits,
                 sizeScale: bucket.sizeScale,
                 sizeMinPixels: bucket.sizeMinPixels,
@@ -133,7 +134,10 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 fontWeight: bucket.fontWeight,
                 lineHeight: bucket.lineHeight,
                 billboard: bucket.billboard,
-                background: bucket.background,
+                // CollisionFilter samples the geographic anchor, which may sit outside
+                // an offset label. A transparent background also gives unboxed labels
+                // a solid collision footprint (spaces between glyphs must not be holes).
+                background: bucket.background || bucket.collision,
                 backgroundPadding: bucket.backgroundPadding,
                 backgroundBorderRadius: bucket.backgroundBorderRadius,
                 outlineColor: bucket.outlineColor,
@@ -157,6 +161,14 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 collisionGroup: `gpu-scene-${this.props.scene.generation}-labels`,
                 getCollisionPriority: (label: GpuTextDatum) =>
                     label.collisionPriority,
+                // Extension props must be set on TextLayer: Deck forwards them
+                // after _subLayerProps, overriding a background-only assignment.
+                collisionTestProps: bucket.collision ? {
+                    padding: bucket.backgroundPadding.map(value => value + bucket.collisionPadding),
+                    borderRadius: 0
+                } : {},
+                _subLayerProps: !bucket.background && bucket.collision
+                    ? {background: {parameters: NO_DEPTH_PARAMETERS}} : {},
                 characterSet: "auto",
                 parameters: bucket.depthTest ? {} : NO_DEPTH_PARAMETERS,
                 pickable: bucket.pickable,
@@ -232,6 +244,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                     pickable,
                     background,
                     collision,
+                    collisionPadding: 3,
                     fontFamily: label.fontFamily,
                     fontWeight: label.fontWeight,
                     sizeUnits,
@@ -249,6 +262,10 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 };
                 result.set(key, bucket);
             }
+            // Radial padding also covers rotated text and non-centred anchors. It
+            // applies only to Deck's collision pass, never to the visible rectangle.
+            bucket.collisionPadding = Math.max(bucket.collisionPadding,
+                Math.hypot(...label.pixelOffset) + 3);
             bucket.data.push({
                 ...label,
                 zIndexOffset: (zRank.get(label.zIndex) ?? 0) * zStep

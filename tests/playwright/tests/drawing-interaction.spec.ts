@@ -1,4 +1,4 @@
-import {startDrawing} from '../utils/drawing-helpers';
+import {drawingAction,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -77,15 +77,15 @@ test('hands inspection back on pause and applies tool cursors without the 3D nav
     const start = await drawLine(page);
     await page.keyboard.press('Escape');
     const toolbar = page.getByTestId('drawing-toolbar');
-    await expect(toolbar.getByRole('button', {name: 'Resume drawing', exact: true})).toBeVisible();
+    await expect(toolbar.getByTestId('drawing-tool-select')).toHaveAttribute('aria-pressed','true');
     await page.mouse.move(center.x, center.y);
     await expect(target).toHaveAttribute('data-navigation-state', 'hover');
     await expect(canvas).toHaveCSS('cursor', 'pointer');
     await page.mouse.click(center.x, center.y);
-    await expect(page.getByTestId('inspection-panel').first()).toContainText('DrawingFeature');
+    await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
     await expect(page.getByTestId('measurement-points')).toHaveText('2 positions');
 
-    await toolbar.getByRole('button', {name: 'Resume drawing', exact: true}).click();
+    await page.evaluate(()=>window.ebDebug!.executeAction('viewer_drawing_tool',{action:'start'}));
     await expect(canvas).toHaveCSS('cursor', 'crosshair');
     await expect(target).toBeHidden();
     await page.mouse.click(start.x - 60, start.y + 100);
@@ -118,7 +118,8 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     await page.getByTestId('maps-toggle').click();
     await expect(page.getByRole('button', {name: 'Edit ' + draft.name, exact: true})).toHaveCount(0);
     await page.getByTestId('maps-toggle').click();
-    await startDistance(page);
+    await drawingAction(page,'tool',{action:'configure',mode:'select'});
+    await page.getByTestId('drawing-tool-polyline').click(); // Resume the recovered draft; File > New is independent.
     await expect(page.getByTestId('measurement-points')).toHaveText('1 positions');
     await page.mouse.click(start.x + 100, start.y + 40);
     await expect(page.getByTestId('measurement-points')).toHaveText('2 positions');
@@ -148,16 +149,16 @@ test('pauses vertex editing, cancels captured drags and resumes the same object'
     await expect(canvas).toHaveCSS('cursor', 'default');
     const mapId = (await drawingState(page)).documents[0].mapId;
     const before = await drawingState(page, mapId);
-    await toolbar.getByRole('button', {name: 'Pause editing', exact: true}).click();
+    await toolbar.getByTestId('drawing-tool-select').click();
     await page.mouse.move(start.x, start.y);
     await expect(canvas).toHaveCSS('cursor', 'pointer');
     await page.mouse.click(start.x, start.y);
-    await expect(page.getByTestId('inspection-panel').first()).toContainText('DrawingFeature');
+    await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
     await page.keyboard.press('Delete');
     await page.keyboard.press('Backspace');
     expect((await drawingState(page, mapId)).revision).toBe(before.revision);
 
-    await toolbar.getByRole('button', {name: 'Resume drawing', exact: true}).click();
+    await canvas.focus();await page.keyboard.press('Enter');await page.keyboard.press('Escape');
     await expect(canvas).toHaveCSS('cursor', 'default');
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
@@ -165,7 +166,7 @@ test('pauses vertex editing, cancels captured drags and resumes the same object'
     await page.mouse.move(start.x + 30, start.y + 20);
     await page.keyboard.press('Escape');
     await page.mouse.up();
-    await expect(toolbar.getByRole('button', {name: 'Done editing', exact: true})).toHaveCount(0);
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
     expect((await drawingState(page, mapId)).revision).toBe(before.revision);
 
     await page.getByTestId('drawing-objects-tray').getByRole('button', {name: 'Edit object in map', exact: true}).click();

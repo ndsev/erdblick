@@ -85,7 +85,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         if(viewId&&basis&&basis!==resolved)throw new Error('Measurement basis conflicts with the requested view.');
         return resolved;
     }
-    /** Match history button availability to the same active state used by Advanced and MCP. */
+    /** Match history button availability to the same active state used by the source editor and MCP. */
     canHistory(direction: 'undo' | 'redo'): boolean {
         const doc = this.documents.get(this.activeId);
         return !!doc && !this.switching && !doc.busy && !doc.saving && !this.workspaceBusy && this.editors.canHistory(doc.sessionId, direction);
@@ -209,6 +209,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             text = await this.sources.convertCoordinates(text);
             name = this.geoJsonName(name);
         }
+        text = await this.formatted(text);
         const mapId = 'drawing-' + crypto.randomUUID();
         const doc = await this.install({schemaVersion: 3, mapId, name, source: text, saved, ...(options.implicit ? {implicit:true} : {})}, options.stopInput, options.signal);
         if (!this.persist(doc)) {
@@ -233,13 +234,32 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         return doc;
     }
 
+    /** A bounded formatter never truncates input or changes exact numeric tokens. */
+    private async formatted(text: string): Promise<string> {
+        const reply=await this.sources.format(text);
+        this.notify('format',reply.formatLimited?'GeoJSON is too large to expand within the editor limit; its original text was kept.':'');
+        return reply.text!;
+    }
+
+    /** Explicit formatting is one CodeMirror action, never a validation-time rewrite. */
+    async format(doc: DrawingDocument): Promise<void> {
+        try {
+            await this.fieldEditor?.apply(doc.mapId);
+            const revision=doc.revision,source=doc.draft;
+            const text=await this.formatted(source);
+            if(this.documents.get(doc.mapId)!==doc||doc.revision!==revision||doc.draft!==source)throw new Error('Document changed during formatting; retry.');
+            if(this.editors.hasSession(doc.sessionId))this.editors.updateSessionSource(doc.sessionId,text);
+        } catch(error) { this.notify('format',this.message(error)); }
+    }
+
     /** Coordinate files become new GeoJSON files; a previous extension is not retained. */
     private geoJsonName(name: string): string { return name.replace(/\.[^./\\]+$/, '') + '.geojson'; }
 
     /** Share native/session construction between import and restoration; retain the draft and last local-save baseline separately. */
     private async install(record: StoredDrawingDocument, stopInput?: () => Promise<void>, signal?: AbortSignal): Promise<DrawingDocument> {
         const {mapId, name, source, saved} = record;
-        await this.sources.create(mapId, source, name, false, signal, true, !!record.implicit && !saved);
+        const clean=saved&&(record.baseline===undefined||record.baseline===source)&&(record.draft===undefined||record.draft===source);
+        await this.sources.create(mapId, clean ? await this.formatted(source) : source, name, false, signal, true, !!record.implicit && !saved);
         const currentSource = () => this.sources.sources.get(mapId)?.text ?? '';
         let editingText: {draft: string; baseline: string} | undefined;
         try {
@@ -468,7 +488,8 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             await this.validate(doc);
             if (doc.error || doc.draft !== this.sources.sources.get(doc.mapId)?.text) return false;
             const target = this.captureTarget(doc.mapId)!;
-            const text = await this.exportSource(doc, completeGeometry);
+            const source = await this.exportSource(doc, completeGeometry);
+            const text = completeGeometry ? source : await this.formatted(source);
             signal?.throwIfAborted(); this.assertTarget(target);
             const url = URL.createObjectURL(new Blob([text], {type: 'application/geo+json;charset=utf-8'}));
             const link = document.createElement('a'); link.href = url; link.download = this.geoJsonName(filename); link.click();
@@ -600,7 +621,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         return this.switchTask;
     }
 
-    /** One selection feeds map editing, Quick and the flat tray. */
+    /** One selection feeds map editing, helpers and the flat tray. */
     async selectObject(mapId: string, objectId: string, path = '', producer = false): Promise<void> {
         await this.selectTarget({mapId,objectId,path,kind:path.startsWith('segment/')?'segment':
             path.includes('/curves/')?'curve':path? 'vertex':'object'},'replace',producer);
@@ -632,7 +653,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         await this.selectDocument(mapId); this.trayVisible = true; this.changed.next();
     }
 
-    /** One revision-checked display edit shared by Quick, toolbar and action adapters. */
+    /** One revision-checked display edit shared by helpers, toolbar and action adapters. */
     async measurementEdit(mapId:string,id:string,value:DrawingMeasurements,revision:number,unit?:'meters'|'miles',producer=false,fallback?:DrawingMeasurements):Promise<void> {
         const doc=this.documents.get(mapId);
         if(!doc)throw new Error('Drawing document no longer exists.');

@@ -30,6 +30,14 @@
             @if (card.outside) {<p class="helper-hint">Outside view</p>}
             @if (card.helper; as helper) {
                 <p class="helper-hint">{{tools.space === '2d' ? 'Altitude is stored; the 2D view ignores it.' : 'Altitude above the WGS84 ellipsoid.'}}</p>
+                @if(helper.target.kind === 'object'){
+                    @if(helper.measurements?.basis === tools.measurementBasis){
+                        @if(helper.measurements; as values){<p class="helper-hint" data-testid="drawing-object-metrics">{{values.basis === 'ground' ? 'Ground plan' : 'Physical'}} · Length {{tools.format(values.metrics?.lengthMeters,values.unit)}}
+                            @if(values.metrics?.areaSquareMeters != null){ · Area {{tools.formatArea(values.metrics?.areaSquareMeters,values.unit)}} }
+                            @if(values.metrics?.warning){ · {{values.metrics?.warning}}}
+                        </p>}
+                    }@else{<button pButton type="button" [text]="true" [disabled]="helper.loading" (click)="tools.helpers.showMeasurements(helper,tools.measurementBasis)">Show measurements</button>}
+                }
                 @if (helper.loading) {<p role="status">Loading controls…</p>}
                 @if (helper.error) {<p class="helper-error" role="status">{{helper.error}}</p>}
                 <drawing-control-rows [mapId]="helper.target.mapId" [objectId]="helper.target.objectId"

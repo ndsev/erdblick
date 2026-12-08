@@ -197,7 +197,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         if (!source) throw new Error('Drawing no longer exists.');
         return (await this.execute({type: 'object', mapId, id, measurementBasis}, source.preview)).object!;
     }
-    /** Read a bounded feature branch and exact leaf lexemes for Quick and MCP. */
+    /** Read a bounded feature branch and exact leaf lexemes for helpers and MCP. */
     async branch(mapId: string, request: Extract<DrawingOperation, {type: 'branch'}>['request']) {
         const source = this.sources.get(mapId);
         if (!source) throw new Error('Drawing no longer exists.');
@@ -213,6 +213,9 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     async toOrdinary(text: string): Promise<string> {
         return (await this.execute({type: 'ordinary', text})).text!;
     }
+
+    /** Format in the existing worker without parsing numbers in JavaScript. */
+    format(text: string): Promise<DrawingReply> { return this.execute({type:'format',text}); }
 
     /** Normalize saved baselines in the same native boundary, without publishing another datasource. */
     async normalize(text: string): Promise<string> {

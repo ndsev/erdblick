@@ -16,7 +16,7 @@ async function action(page:Page,name:string,input:Record<string,unknown>={}) {
 async function start(page:Page) {
     await navigateToStateSnapshotRoot(page);
     await startDrawing(page,true);
-    await expect(page.getByTestId('drawing-placement')).toContainText('Next height: 0 m');
+    await expect(page.getByTestId('drawing-placement')).toContainText('Fixed height: 0 m');
     const bounds=(await page.locator('canvas').first().boundingBox())!;
     return {x:bounds.x+bounds.width*.25,y:bounds.y+bounds.height*.55};
 }
@@ -24,7 +24,7 @@ async function height(page:Page,value:number) {
     await page.getByTestId('drawing-placement').click();
     const input=page.getByRole('spinbutton',{name:'Next vertex height',exact:true});
     await input.fill(String(value));await input.press('Tab');await input.press('Escape');
-    await expect(page.getByTestId('drawing-placement')).toContainText(`Next height: ${value} m`);
+    await expect(page.getByTestId('drawing-placement')).toContainText(`Fixed height: ${value} m`);
 }
 async function firstObject(page:Page) {
     let object:any;
@@ -54,7 +54,7 @@ test('sketches at independent heights, cancels and applies one vertex edit, then
     await toolbar.getByTestId('drawing-vertex-height').click();await input.fill('145');await input.press('Enter');
     await expect(editor).toHaveCount(0);
     await expect.poll(async()=>(await firstObject(page)).feature['erdblick:drawing'].points.map((v:number[])=>v[2])).toEqual([125,132,145]);
-    await expect(toolbar.getByTestId('drawing-placement')).toContainText('Next height: 120 m');
+    await expect(toolbar.getByTestId('drawing-placement')).toContainText('Fixed height: 120 m');
     await page.mouse.click(p.x+300,p.y+150);
     await expect(toolbar.getByTestId('measurement-points')).toHaveText('4 positions');
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
@@ -92,12 +92,12 @@ test('undoes and redoes independent polygon heights without a plane constraint',
     expect(author.points.map((v:number[])=>v[2])).toEqual([100,125,150,175]);expect(author.plane).toBeUndefined();expect(author.space).toBeUndefined();
 });
 
-test('does not place a zero-height vertex when Map geometry has no target',async({page})=>{
+test('does not place a zero-height vertex when Map elevation has no target',async({page})=>{
     const p=await start(page),toolbar=page.getByTestId('drawing-toolbar');
     await height(page,125);await page.mouse.click(p.x,p.y);
-    await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Map geometry',exact:true}).click();
+    await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Map elevation',exact:true}).click();
     await page.keyboard.press('Escape');await page.mouse.move(p.x+200,p.y+100);
-    await expect(toolbar.getByTestId('drawing-placement-hint')).toContainText('No map target');
+    await expect(toolbar.getByTestId('drawing-placement-hint')).toContainText('No geometry at cursor');
     await page.mouse.click(p.x+200,p.y+100);await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
     const configured=await action(page,'tool',{action:'configure',placement:'height',elevation:132});
     expect(configured.placement).toBe('height');expect(configured.elevation).toBe(132);
@@ -115,7 +115,7 @@ test('acquires an interior mesh height and keeps chosen-height placement authori
     const authoring=(await firstObject(page)).feature['erdblick:drawing'];
     const surface=await page.evaluate(authoring=>JSON.parse(window.ebDebug!.coreLib().drawingEvaluate(JSON.stringify({authoring}))).surface,authoring);
     await toolbar.getByTestId('drawing-tool-point').click();
-    await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Map geometry',exact:true}).click();await page.keyboard.press('Escape');
+    await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Map elevation',exact:true}).click();await page.keyboard.press('Escape');
     await page.mouse.click(p.x+145,p.y+95);
     const readPoint=async(index:number)=>{
         const list=await action(page,'list'),rows=await action(page,'objects',{mapId:list.activeId});
@@ -142,7 +142,7 @@ test('acquires an interior mesh height and keeps chosen-height placement authori
     },{surface,picked});
     expect(onSurface).toBe(true);
     await toolbar.getByRole('button',{name:'New object',exact:true}).click();
-    await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Height',exact:true}).click();await page.keyboard.press('Escape');
+    await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Fixed height',exact:true}).click();await page.keyboard.press('Escape');
     await height(page,200);await page.mouse.click(p.x+75,p.y+65);
     await expect(async()=>expect((await readPoint(2))[2]).toBe(200)).toPass({timeout:15000});
 });
@@ -183,7 +183,7 @@ for(const darkMode of ['off','on'] as const){
             await expect.poll(async()=>(await firstObject(page)).feature['erdblick:drawing'].points.length).toBe(2);
             expect((await firstObject(page)).feature['erdblick:drawing'].points[1][2]).toBe(125);
             await toolbar.getByTestId('drawing-placement').click();
-            await expect(page.getByRole('button',{name:'Map geometry',exact:true})).toBeInViewport({ratio:1});
+            await expect(page.getByRole('button',{name:'Map elevation',exact:true})).toBeInViewport({ratio:1});
             await page.keyboard.press('Escape');await toolbar.getByTestId('drawing-vertex-height').click();
             await expect(editor).toBeInViewport({ratio:1});
             await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath(`height-${darkMode}.png`),fullPage:true,animations:'disabled'});

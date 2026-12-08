@@ -10,13 +10,7 @@ import {DrawingDocument, DrawingDocumentsService} from './drawing-documents.serv
         @if (d.error) { <div class="editor-document-error" role="alert">{{d.error}} — the map shows the last valid revision.
             @if (d.error.includes('Sampled geometry differs')) { <button type="button" [disabled]="busy" (click)="documents.convertDraft(d)">Use edited geometry as ordinary objects</button> }</div> }
         @if (d.notice) { <div class="drawing-notice" role="status">{{d.notice}}</div> }
-        <p-tabs [(value)]="tab" class="style-editor-tabs" aria-label="GeoJSON editor mode">
-            <p-tablist><p-tab value="quick">Quick</p-tab><p-tab value="advanced">Advanced</p-tab></p-tablist>
-            <p-tabpanels>
-                <p-tabpanel value="quick" class="style-editor-quick-panel"><drawing-quick [mapId]="d.mapId"/></p-tabpanel>
-                <p-tabpanel value="advanced" class="style-editor-advanced-panel"><editor [sessionId]="d.sessionId"/></p-tabpanel>
-            </p-tabpanels>
-        </p-tabs>
+        <editor class="drawing-source-editor" [sessionId]="d.sessionId"/>
         <div class="editor-actions style-editor-actions">
             <div class="editor-actions-left">
                 <p-button data-testid="drawing-save" label="Save" ariaLabel="Save" icon="pi pi-save" [disabled]="!saveEnabled" (click)="save()"/>
@@ -27,6 +21,7 @@ import {DrawingDocument, DrawingDocumentsService} from './drawing-documents.serv
                 </div>
             </div>
             <div class="editor-actions-right">
+                <p-button data-testid="drawing-format" label="Format" ariaLabel="Format GeoJSON" icon="pi pi-align-left" severity="secondary" [text]="true" [disabled]="busy" (click)="documents.format(d)"/>
                 <p-button label="Objects tray" ariaLabel="Open document in Objects tray" icon="pi pi-list" severity="secondary" [text]="true" (click)="documents.openTray(d.mapId)"/>
                 <p-button label="Center" ariaLabel="Center" icon="pi pi-map-marker" severity="secondary" [text]="true" (click)="documents.center(d)"/>
                 <p-button data-testid="drawing-export" label="Export" ariaLabel="Export" icon="pi pi-file-export" severity="secondary" [text]="true"
@@ -34,10 +29,9 @@ import {DrawingDocument, DrawingDocumentsService} from './drawing-documents.serv
             </div>
         </div>
     }
-`, styles: [`:host{display:flex;flex-direction:column;min-height:0;flex:1}drawing-quick{display:block;height:100%;min-height:0;overflow:hidden}.drawing-notice{flex:0 0 auto;color:var(--p-text-muted-color);padding:.25rem .5rem;font-size:.8rem}`]})
+`, styles: [`:host{display:flex;flex-direction:column;min-height:0;flex:1}.drawing-source-editor{display:flex;flex:1;min-height:0;overflow:hidden}.drawing-notice{flex:0 0 auto;color:var(--p-text-muted-color);padding:.25rem .5rem;font-size:.8rem}`]})
 /** A GeoJSON source editor using the same retained content and action layout as Style Editor. */
 export class DrawingEditorComponent implements EditorDocumentController, OnDestroy {
-    tab = 'quick';
     readonly doc?: DrawingDocument;
     private readonly subscription: Subscription;
     constructor(@Inject(EDITOR_DOCUMENT) public readonly ref: EditorDocumentRef,

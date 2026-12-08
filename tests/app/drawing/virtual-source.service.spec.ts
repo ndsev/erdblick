@@ -491,14 +491,14 @@ describe('Drawing input ownership and implicit sources', () => {
         disposers.push(()=>shell.ngOnDestroy());
         const event=new KeyboardEvent('keydown',{key:'Escape',cancelable:true});shell.key(event);
         expect(event.defaultPrevented).toBe(true);
-        expect(f.tools.editing).toBeUndefined();expect(f.tools.active).toBe(false);expect(f.tools.handles).toEqual([]);
+        expect(f.tools.editing?.readOnly).toBe(true);expect(f.tools.active).toBe(false);expect(f.tools.handles.length).toBeGreaterThan(0);
         expect(doc.draft).toBe(accepted);expect(f.docs.selectedObjectId).toBe(row.id);
         f.input.up(f.view,[3,4]);await f.tools.pause();expect(doc.draft).toBe(accepted);
         await f.tools.editTarget(doc.mapId,row.id); await f.tools.pause();
         const {AppActionRegistry}=await import('../../../app/action/action-registry.service');
         const registry=new AppActionRegistry(f.persistence);registry.registerContributors([f.tools]);
         await registry.execute('viewer_drawing_tool',{action:'done'});
-        expect(f.tools.editing).toBeUndefined();expect(f.docs.dirty(doc)).toBe(true);
+        expect(f.tools.editing?.readOnly).toBe(true);expect(f.docs.dirty(doc)).toBe(true);
     });
 
     it('consumes local picks for read-only selection while leaving remote inspection input alone', async () => {
@@ -654,7 +654,7 @@ describe('Drawing input ownership and implicit sources', () => {
             const event = new KeyboardEvent('keydown',{key,cancelable:true}); shell.key(event);
             expect(event.defaultPrevented).toBe(false);
         }
-        f.tools.start();
+        await f.tools.openSelectedHelpers();
         expect(f.tools.editing?.object.id).toBe(row.id);
         expect(f.tools.handles[0].position.slice(0,2)).toEqual([1,2]);
         expect(f.input.configuration(f.view)?.active).toBe(true);
@@ -1252,7 +1252,10 @@ it('moves a selected vertex by destination click, preserves height, cancels and 
     await f.docs.selectObject(doc.mapId,row.id,path);tools.placeSelectedVertex();expect(tools.placingVertex).toBe(true);
     expect(tools.canDeleteFocusedVertex).toBe(false);
     views.drawingInput!.move(view,[3,4,0]);tools.cancelGesture();expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([1,2,123]);
-    tools.placeSelectedVertex();expect(views.drawingInput!.down(view,[3,4,0])).toBe(true);views.drawingInput!.up(view,[3,4,0]);
+    tools.placeSelectedVertex();views.drawingInput!.move(view,[3,4,0]);
+    // The preview handle follows the pointer and can win hit testing at its destination.
+    expect(views.drawingInput!.down(view,[3,4,0],false,tools.handles.find(handle=>handle.path===path))).toBe(true);
+    views.drawingInput!.up(view,[3,4,0]);
     await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([3,4,123]));
     await vi.waitFor(()=>expect(tools.editing?.object.revision).toBe(f.service.sources.get(doc.mapId)!.summary.revision));
     views.drawingInput!.down(view,[3,4,123],false,tools.handles.find(handle=>handle.path===path));views.drawingInput!.up(view,[3,4,123]);
@@ -1481,8 +1484,10 @@ describe('Shared drawing helpers and native control rows',()=>{
         const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
         const before=doc.draft;await f.tools.editTarget(doc.mapId,'3',{active:false});
         const handle=f.tools.handles[0];expect(handle.path).toBe('/geometry/coordinates/0/0');
+        f.docs.trayVisible=false;f.owners.drawing.trayCollapsed.next(true);
         f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[.03,.03]);f.input.up(f.view,[.03,.03]);
         await vi.waitFor(()=>expect(f.docs.selectedPath).toBe(handle.path));
+        await vi.waitFor(()=>expect(f.docs.trayVisible).toBe(true));expect(f.owners.drawing.trayCollapsed.value).toBe(false);
         expect(doc.draft).toBe(before);expect(f.tools.active).toBe(false);expect(f.tools.helpers.hasOpen).toBe(false);expect(f.tools.editing?.readOnly).toBe(true);
         await f.tools.openSelectedHelpers();await vi.waitFor(()=>expect(f.tools.helpers.helpers[0].rows.length).toBe(1));
         expect(f.tools.active).toBe(true);expect(doc.draft).toBe(before);expect(f.tools.editing?.readOnly).toBe(false);
@@ -1683,6 +1688,44 @@ describe('Shared shape editing feedback',()=>{
         const f=toolFixture(),doc=await f.docs.create('geojson','Map edit',geo('1 2 point'),true,{openEditor:false});
         const open=vi.spyOn(f.workspace,'open'),count=f.docs.documents.size;
         await f.tools.openDocument(doc.mapId);
-        expect(open).not.toHaveBeenCalled();expect(f.docs.documents.size).toBe(count);expect(f.tools.mode).toBe('select');expect(f.tools.active).toBe(true);expect(f.docs.trayVisible).toBe(true);
+        expect(open).not.toHaveBeenCalled();expect(f.docs.documents.size).toBe(count);expect(f.tools.interaction).toBe('select');expect(f.tools.active).toBe(false);expect(f.docs.trayVisible).toBe(true);
     });
+});
+
+it('keeps Select passive, retains incomplete controls, and resumes only the chosen drawing tool',async()=>{
+    const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,false);await f.tools.select('polygon');f.input.click(f.view,[11,48,125]);
+    await f.tools.select('select');expect(f.tools.interaction).toBe('select');
+    expect(f.input.configuration(f.view)?.active).toBe(false);
+    expect(f.input.click(f.view,[12,49,150])).toBe(false);
+    expect(f.docs.activeDocument?.pendingObject?.authoring.points).toEqual([[11,48,125]]);
+    await f.tools.select('polygon');expect(f.tools.interaction).toBe('draw');
+    expect(f.tools.points).toEqual([[11,48,125]]);
+    f.input.click(f.view,[11.001,48,130]);f.input.click(f.view,[11,48.001,140]);
+    await f.tools.select('select');const doc=f.docs.activeDocument!,source=doc.draft;
+    await f.tools.select('polygon');expect(f.tools.points).toEqual([]);expect(doc.draft).toBe(source);
+});
+
+it('normal 3D editing adopts the resolved XYZ independently of creation height and 2D preserves it',async()=>{
+    const f=toolFixture();f.owners.viewSettings.mode2dState.next(0,false);
+    f.tools.placement='height';f.tools.setElevation(200);
+    const doc=await f.docs.create('geojson','XYZ',JSON.stringify({type:'Feature',geometry:{type:'Point',coordinates:[11,48,17]},properties:{}}));
+    await f.tools.editTarget(doc.mapId,'1');expect(f.tools.placement).toBe('height');
+    expect(f.input.configuration(f.view)?.placement).toBe('edit');
+    let handle=f.tools.handles[0];f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[11.001,48.001,31]);await f.input.up(f.view,[11.001,48.001,31]);
+    await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([11.001,48.001,31]));
+    await vi.waitFor(()=>expect(f.tools.handles[0].position[2]).toBe(31));
+    f.owners.viewSettings.mode2dState.next(0,true);
+    handle=f.tools.handles[0];f.input.down(f.view,handle.position,false,handle);f.input.move(f.view,[11.002,48.002,0]);await f.input.up(f.view,[11.002,48.002,0]);
+    await vi.waitFor(()=>expect(JSON.parse(doc.draft).features[0].geometry.coordinates).toEqual([11.002,48.002,31]));
+});
+
+it('formats in the existing worker without rounding integers, saving, or replacing invalid drafts',async()=>{
+    const f=documentFixture(),raw='{"type":"Feature","id":18446744073709551615,"geometry":{"type":"Point","coordinates":[11,48,0]},"properties":{"literal":1.2300e+04}}';
+    const doc=await f.docs.create('geojson','Format',raw);expect(doc.draft).toContain('\n');
+    expect(doc.draft).toContain('18446744073709551615');expect(doc.draft).toContain('1.2300e+04');
+    f.editors.updateSessionSource(doc.sessionId,raw);await f.docs.format(doc);
+    expect(doc.draft).toContain('\n');expect(doc.saved).toBe(false);
+    f.editors.history(doc.sessionId,'undo');expect(doc.draft).toBe(raw);
+    f.editors.updateSessionSource(doc.sessionId,'{"unfinished":');await f.docs.format(doc);
+    expect(doc.draft).toBe('{"unfinished":');
 });

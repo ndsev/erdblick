@@ -1,7 +1,5 @@
 import { DiagnosticsLogService } from "./diagnostics/diagnostics-log.service";
 import {DrawingTrayComponent} from './drawing/drawing-tray.component';
-import {DrawingQuickComponent} from './drawing/drawing-quick.component';
-import {DrawingValueComponent} from './drawing/drawing-value.component';
 import {DrawingEditorComponent} from "./drawing/drawing-editor.component";
 import {DrawingToolbarComponent} from './drawing/drawing-toolbar.component';
 import {DrawingHelpersComponent} from './drawing/drawing-helpers.component';
@@ -264,7 +262,7 @@ export const initializeServices = () => {
 
 @NgModule({
     declarations: [
-        DrawingQuickComponent, DrawingValueComponent, DrawingTrayComponent,
+        DrawingTrayComponent,
         DrawingEditorComponent, DrawingWorkspaceComponent, DrawingToolbarComponent, DrawingHelpersComponent, DrawingControlRowsComponent, DrawingCoordinateFieldsComponent, DrawingLabelFieldComponent,
         EditorWorkspaceComponent,
         EditorSurfaceComponent,

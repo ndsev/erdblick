@@ -28,7 +28,7 @@ export class DrawingSelection {
     get size(): number { return this.entries.size; }
     /** Test membership without treating array paths as object-independent identities. */
     has(target: DrawingTarget): boolean { return this.entries.has(drawingTargetKey(target)); }
-    /** Replace/add/remove/toggle from the same boundary used by map, Quick, tray and automation. */
+    /** Replace/add/remove/toggle from the same boundary used by map, tray and automation. */
     update(target: DrawingTarget, mode: 'replace'|'add'|'remove'|'toggle' = 'replace'): void {
         ++this.version;const key=drawingTargetKey(target);
         if(mode==='replace')this.entries.clear();

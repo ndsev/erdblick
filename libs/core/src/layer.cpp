@@ -1135,20 +1135,19 @@ std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entr
 {
     nlohmann::json result = nlohmann::json::array();
     auto channel = model_->at(channelOrdinal);
-    if (!channel || channel->scope() != mapget::Scope::Feature) return result.dump();
+    if (!channel) return result.dump();
     uint32_t index = 0; size_t count = 0;
     auto fields = channel->featureFields();
     auto heightField = std::ranges::find(fields, "attributes.drawing.heightState");
-    channel->forEachFeatureEntry([&](auto const& entry) {
-        if (index++ != entryOrdinal) return true;
+    // Attribute fields and host fields have independent slots. Height provenance
+    // belongs to the host, just like the renderer's feature expressions.
+    auto append = [&](auto const& collection, auto const& values) {
         bool knownHeight = true;
         if (heightField != fields.end()) {
-            auto values = entry->values();
             auto field = static_cast<size_t>(heightField - fields.begin());
             auto state = values && field < values->size() ? values->at(field)->toJson() : nlohmann::json();
             knownHeight = state.is_array() && state.size() == 1 && state[0] == "present";
         }
-        auto collection = entry->geometry();
         if (collection) collection->forEachGeometry([&](auto const& geometry) {
             auto kind = geometry->geomType();
             if (kind != mapget::GeomType::Points && kind != mapget::GeomType::Line && kind != mapget::GeomType::Polygon && kind != mapget::GeomType::Mesh) return true;
@@ -1162,6 +1161,18 @@ std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entr
             result.push_back({{"points", points}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}, {"mesh",kind==mapget::GeomType::Mesh}});
             return true;
         });
+    };
+    if (channel->scope() == mapget::Scope::Feature) channel->forEachFeatureEntry([&](auto const& entry) {
+        if (index++ != entryOrdinal) return true;
+        append(entry->geometry(), entry->values());
+        return false;
+    });
+    else if (channel->scope() == mapget::Scope::Attribute) channel->forEachAttributeValidityEntry([&](auto const& entry) {
+        if (index++ != entryOrdinal) return true;
+        // Generated labels/markers are presentation, never editable geometry targets.
+        if (entry->featureId() && entry->featureId()->typeId() == "DrawingFeature" &&
+            entry->attributeLayer() == "DrawingDecorations") return false;
+        append(entry->geometry(), entry->hostValues());
         return false;
     });
     return result.dump();

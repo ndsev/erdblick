@@ -257,6 +257,23 @@ describe("GpuTextLayerHost", () => {
             .toEqual(["ScreenSpaceSizeExtension", "CollisionFilterExtension"]);
     });
 
+    it("covers offset anchors only during collision testing, including unboxed decorations", () => {
+        const host = new GpuTextLayerHost({id: "text", data: [], flattenZ: false,
+            scene: {generation: 1, labels: () => [label({flags: GpuLabelFlag.Billboard | GpuLabelFlag.Collision,
+                globalPickIndex: null, pixelOffset: [0, -14], backgroundPadding: [5, 3, 5, 3],
+                backgroundColor: [10, 20, 30, 255], borderWidth: 3})]} as never});
+        const [layer] = host.renderLayers();
+        const props = layer.props as any;
+        expect(props.background).toBe(true);
+        expect(props.pickable).toBe(false);
+        expect(props.getPixelOffset(props.data[0])).toEqual([0, -14]);
+        expect(props.backgroundPadding).toEqual([5, 3, 5, 3]);
+        expect(props.collisionTestProps.padding).toEqual([22, 20, 22, 20]);
+        expect(props.getBackgroundColor(props.data[0])).toEqual([0, 0, 0, 0]);
+        expect(props.getBorderWidth(props.data[0])).toBe(0);
+        expect(props._subLayerProps.background.parameters.depthWriteEnabled).toBe(false);
+    });
+
     it("retains label order below Float32 precision", () => {
         const host = new GpuTextLayerHost({
             id: "text",

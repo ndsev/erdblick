@@ -82,3 +82,16 @@ describe('Drawing state isolation', () => {
         persistence.ngOnDestroy();
     });
 });
+
+it('remembers the single snap preference locally and excludes it from shared state',()=>{
+    const persistence=testPersistence(),{drawing,url}=stateOwners(persistence);
+    drawing.snapGeometry.next(true);
+    const stored=drawing.snapGeometry.serialize(false)!;
+    const restored=testPersistence(),other=stateOwners(restored);
+    other.drawing.snapGeometry.deserialize(stored['drawingSnapGeometry']!);
+    expect(other.drawing.snapGeometry.value).toBe(true);
+    expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingSnapGeometry');
+    expect(JSON.stringify(url.serialize({}))).not.toContain('drawingSnapGeometry');
+    expect(drawing.snapGeometry.configDefault).toBe(false);
+    persistence.ngOnDestroy();restored.ngOnDestroy();
+});

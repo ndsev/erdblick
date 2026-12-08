@@ -1122,6 +1122,7 @@ TEST_CASE("Complete geometry preserves dateline XYZ and polar polygons while con
         auto before = source.source(); source.replace(full.dump());
         CHECK(source.source() == before);
         auto converted = drawingToOrdinary(before);
+        CHECK(converted.find("\n  ")!=std::string::npos);
         CHECK(Json::parse(converted)["features"][0]["geometry"] == geometry);
         source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({{{"type","convert"},{"id",id}}})}}.dump());
         CHECK(Json::parse(source.source())["features"][0]["geometry"] == geometry);
@@ -1161,4 +1162,80 @@ TEST_CASE("Complete export limits do not invalidate compact source", "[drawing][
     CHECK(source.source() == text);
     CHECK(source.exportGeoJson(false) == text);
     CHECK(source.describe() == before);
+}
+
+TEST_CASE("Accepted numeric payloads survive presentation edits and staged cancellation", "[drawing][drawing-reuse]")
+{
+    DrawingSource source("reuse");
+    Json root={{"type","FeatureCollection"},{"features",Json::array()}};
+    for(int i=0;i<8;++i)root["features"].push_back({{"type","Feature"},{"geometry",nullptr},
+        {"erdblick:object",std::to_string(i)},{"properties",Json::object()},
+        {"erdblick:drawing",authored("polyline",{{11,48,20},{11.001,48,40},{11.002,48.001,80},{11.003,48,30}})}});
+    source.replace(root.dump());
+    auto id=Json::parse(source.rows(0,1))[0]["id"];
+    auto metrics=Json::parse(source.object(id))["metrics"];
+    auto ground=Json::parse(source.object(id,"ground"))["metrics"];
+    auto change=[&](Json operations){return Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",operations}}.dump();};
+    auto edits=Json::array({{{"type","set"},{"id",id},{"path","/properties/color"},{"value","#ff0000"}}});
+    source.editObjects(change(edits));
+    auto stats=Json::parse(source.describe())["evaluationStats"];
+    CHECK(stats["evaluatedObjects"]==0);CHECK(stats["reusedObjects"]==8);CHECK(stats["evaluatedSegments"]==0);
+    CHECK(Json::parse(source.object(id,"ground"))["metrics"]==ground);
+    edits={{{"type","set"},{"id",id},{"path","/erdblick:drawing/unit"},{"value","miles"}},
+           {{"type","set"},{"id",id},{"path","/erdblick:drawing/measurements"},{"value",{{"distances",true},{"angles",true},{"ticks",true},{"intervalMeters",25}}}}};
+    source.editObjects(change(edits));
+    stats=Json::parse(source.describe())["evaluationStats"];
+    CHECK(stats["evaluatedObjects"]==0);CHECK(stats["evaluatedSurfaces"]==0);
+    CHECK(Json::parse(source.object(id))["metrics"]["lengthMeters"]==metrics["lengthMeters"]);
+    CHECK(source.model()->at(0)->attributeLayers()->size()>0);
+    edits={{{"type","set"},{"id",id},{"path","/erdblick:drawing/points/1"},{"value",{11.001,48,50}}}};
+    const auto before=source.source();
+    source.stage(Json{{"type","objects"},{"request",Json::parse(change(edits))}}.dump());
+    CHECK(source.source()==before);source.cancelStage();CHECK(source.source()==before);
+    CHECK(Json::parse(source.object(id,"ground"))["metrics"]["lengthMeters"]==ground["lengthMeters"]);
+    source.editObjects(change(edits));stats=Json::parse(source.describe())["evaluationStats"];
+    CHECK(stats["evaluatedObjects"]==1);CHECK(stats["reusedObjects"]==7);
+    CHECK(stats["evaluatedSegments"]==2);CHECK(stats["reusedSegments"]==1);
+    CHECK(Json::parse(source.object(id))["metrics"]["lengthMeters"]!=metrics["lengthMeters"]);
+    CHECK(Json::parse(source.source())["features"][0]["geometry"].is_null());
+}
+
+TEST_CASE("JSON formatting changes whitespace without rounding or rewriting literal tokens", "[drawing][drawing-format]")
+{
+    const std::string input="\xef\xbb\xbf{\"id\":9007199254740993,\"exponent\":1.2300e+04,\"zero\":-0,\"text\":\"caf\\u00e9 \\\" [] {}\",\"empty\":[],\"nested\":{\"values\":[1,2]}}";
+    auto result=Json::parse(drawingFormatJson(input));
+    auto text=result["text"].get<std::string>();
+    CHECK_FALSE(result["formatLimited"].get<bool>());
+    CHECK(text.starts_with("\xef\xbb\xbf{\n  \"id\": 9007199254740993"));
+    CHECK(text.find("1.2300e+04")!=std::string::npos);CHECK(text.find(": -0")!=std::string::npos);
+    CHECK(text.find("caf\\u00e9")!=std::string::npos);CHECK(text.find("\"empty\": []")!=std::string::npos);
+    CHECK(Json::parse(text)==Json::parse(input));
+    CHECK(Json::parse(drawingFormatJson(text))["text"]==text);
+    CHECK_THROWS(drawingFormatJson("{\"unfinished\":"));
+    CHECK_THROWS(drawingFormatJson("{\"duplicate\":1,\"duplicate\":2}"));
+}
+
+TEST_CASE("Enabling measurements reuses an imported polygon's valid surface and retains fill", "[drawing][drawing-reuse]")
+{
+    DrawingSource source("ordinary-surface");
+    source.replace(R"({"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[11,48,100],[11.001,48,110],[11,48.001,120],[11,48,100]]]},"properties":{}})");
+    auto id=Json::parse(source.rows(0,1))[0]["id"].get<std::string>();
+    auto plain=source.model();
+    REQUIRE(plain->at(0)->geom()->numGeometries()>0);
+    auto author=Json{{"version",2},{"kind","ordinary"},{"measurements",{{"area",true},{"perimeter",true}}}};
+    source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({{{"type","author"},{"id",id},{"value",author}}})}}.dump());
+    auto measured=Json::parse(source.object(id));
+    CHECK(measured["metrics"]["areaSquareMeters"].get<double>()>0);
+    CHECK_FALSE(measured["metrics"].contains("warning"));
+    CHECK(Json::parse(source.describe())["evaluationStats"]["evaluatedSegments"]==0);
+    bool mesh=false;
+    source.model()->at(0)->geom()->forEachGeometry([&](auto const& geometry){if(geometry->geomType()==mapget::GeomType::Mesh)mesh=true;return true;});
+    CHECK(mesh);
+}
+
+TEST_CASE("Formatting expansion keeps valid source when indentation would exceed the byte limit", "[drawing][drawing-format]")
+{
+    const std::string source="{\"x\":\""+std::string(32*1024*1024-9,'x')+"\"}";
+    auto result=Json::parse(drawingFormatJson(source));
+    CHECK(result["formatLimited"]==true);CHECK(result["text"]==source);
 }

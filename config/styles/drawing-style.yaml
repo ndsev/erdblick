@@ -29,6 +29,8 @@ rules:
     width: 0
     label-text-expression: attributes.user.label
     label-color: white
+    label-collision: true
+    label-collision-priority: 100
     label-size: 13
     label-font-weight: 600
     label-pixel-offset: [0, -16]
@@ -50,10 +52,16 @@ rules:
     label-text-expression: text
     label-size-expression: fontSize
     label-color-expression: "$feature.attributes.user.color or drawingColor"
+    label-collision: true
+    label-collision-priority: 100
     label-size: 13
     label-font-weight: 600
     label-pixel-offset: [0, -14]
     first-of:
+      - attribute-filter: "role == 'annotation-label'"
+        label-collision-priority: 300
+      - attribute-filter: "role == 'summary-label'"
+        label-collision-priority: 200
       - attribute-filter: "role == 'angle-label'"
         label-pixel-offset: [0, 0]
       - {}
@@ -68,5 +76,7 @@ rules:
     width: 1.5
     label-text-expression: text
     label-color-expression: "$feature.attributes.user.color or drawingColor"
+    label-collision: true
+    label-collision-priority: 50
     label-size: 12
     label-pixel-offset: [0, -12]
