@@ -1544,12 +1544,15 @@ Drawing and measurement authoring share `drawing-shape.cpp` and `DrawingSource`.
 
 Native source acceptance normalizes geographic positions to XYZ, using zero for missing Z while preserving exact foreign property values. Authoring version 2 has no space, plane or interpolation constraint. Two projections share the same path: 2D flattens rendering/CPU hit tests and preserves stored height during horizontal edits. 3D placement supports `height` and `map`; next-height changes never rewrite earlier vertices. Ellipses have one constant height; polygons/lines permit independent vertex heights. Derived computational planes remain internal to surface triangulation/picking.
 
+Accepted authored features store `geometry: null` and existing `erdblick:drawing` controls. `DrawingSource::source()` and `Row.feature` expose that compact representation; `Row.geometry`, metrics and surfaces remain derived native state. Ordinary imports retain their source geometry. Supplied complete geometry is validated against supported controls before compaction. Recovery normalizes valid source, draft and saved baseline before attaching CodeMirror history, preserving invalid raw drafts. `exportGeoJson(true)` materializes standard geometry from accepted rows; the default UI export and `viewer_drawing_read` remain compact. Automation opts in with `completeGeometry`, using one revision-keyed temporary export across chunks. The export checkbox is dialog-local and resets on opening. Neither export choice updates the save baseline. Conversion to ordinary geometry materializes missing boundaries before removing controls.
+
 `drawingViewport.measurementBasis` selects ground or physical measurements per view/filter subscription, independent of source identity and camera pitch. Native rows cache ground metrics/decorations separately from accepted physical samples; camera movement does not reparse or resample source. Object/branch APIs accept a stable view or explicit basis and return it, defaulting to physical without context. Native preview sessions evaluate only the owning view's basis.
 
 `drawing-surface.cpp` owns deterministic Newell/Earcut topology and ECEF area.
-`erdblick:drawing.surface` persists ordered physical samples and connectivity before
-camera simplification/clipping. Source acceptance checks that definition against
-controls. Cached native Mesh geometry subdivides accepted triangles for Mercator
+Ordered physical samples and connectivity remain in derived native state before
+camera simplification/clipping. Source acceptance validates any supplied
+`erdblick:drawing.surface` cache against controls, then removes it from source.
+Cached native Mesh geometry subdivides accepted triangles for Mercator
 presentation; no JavaScript tessellator chooses a different interior. Mesh picking
 refines a bounded rendered hit on its physical triangle directly; camera-navigation
 anchor heuristics and average feature heights must not gate drawing placement.

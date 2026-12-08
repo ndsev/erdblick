@@ -30,7 +30,7 @@ import {DrawingDocument, DrawingDocumentsService} from './drawing-documents.serv
                 <p-button label="Objects tray" ariaLabel="Open document in Objects tray" icon="pi pi-list" severity="secondary" [text]="true" (click)="documents.openTray(d.mapId)"/>
                 <p-button label="Center" ariaLabel="Center" icon="pi pi-map-marker" severity="secondary" [text]="true" (click)="documents.center(d)"/>
                 <p-button data-testid="drawing-export" label="Export" ariaLabel="Export" icon="pi pi-file-export" severity="secondary" [text]="true"
-                    [disabled]="busy || !!d.error" (click)="documents.exportFile(d)"/>
+                    [disabled]="busy || !!d.error" (click)="documents.beginExport(d)"/>
             </div>
         </div>
     }

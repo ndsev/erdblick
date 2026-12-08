@@ -191,17 +191,30 @@ void geometryParts(Json const& geometry, Json& parts, size_t& vertices,
     parts.push_back({{"type", type}, {"coordinates", coordinates}});
 }
 
-/** Visit validated geometry coordinates without interpreting property arrays. */
-void eachPosition(Json const& geometry, std::function<void(Json const&)> const& visit)
+/** Traverse validated multipart geometry uniformly for bounds, positions and materialization. */
+void eachGeometryPart(Json const& geometry, std::function<void(Json const&)> const& visit)
 {
     if (geometry.is_null()) return;
     auto const type = geometry.at("type").get<std::string>();
     if (type == "GeometryCollection") {
-        for (auto const& child : geometry.at("geometries")) eachPosition(child, visit);
-    } else if (type == "Point") visit(geometry.at("coordinates"));
-    else if (type == "LineString") for (auto const& p : geometry.at("coordinates")) visit(p);
-    else if (type == "Polygon")
-        for (auto const& ring : geometry.at("coordinates")) for (auto const& p : ring) visit(p);
+        for (auto const& child : geometry.at("geometries")) eachGeometryPart(child, visit);
+    }
+    else if (type == "MultiPoint" || type == "MultiLineString" || type == "MultiPolygon")
+        for (auto const& coordinates : geometry.at("coordinates"))
+            visit({{"type", type.substr(5)}, {"coordinates", coordinates}});
+    else visit(geometry);
+}
+
+/** Visit validated geometry coordinates without interpreting property arrays. */
+void eachPosition(Json const& geometry, std::function<void(Json const&)> const& visit)
+{
+    eachGeometryPart(geometry, [&](Json const& part) {
+        auto const type = part.at("type").get<std::string>();
+        if (type == "Point") visit(part.at("coordinates"));
+        else if (type == "LineString") for (auto const& p : part.at("coordinates")) visit(p);
+        else if (type == "Polygon")
+            for (auto const& ring : part.at("coordinates")) for (auto const& p : ring) visit(p);
+    });
 }
 
 /** Clip presentation segments, retaining source coordinates and interpolated height. */
@@ -309,6 +322,34 @@ bool recognizedAuthoring(Json const& feature)
     for (auto known : {"point", "annotation", "polyline", "polygon", "ellipse", "ordinary"})
         if (*kind == known) return true;
     return false;
+}
+
+/** Drop only validated, generated drawing data; ordinary and foreign geometry stay authoritative. */
+bool compactDrawingFeature(Json& feature)
+{
+    if (!recognizedAuthoring(feature)) return false;
+    auto& author = feature["erdblick:drawing"];
+    bool changed = author.erase("surface") != 0;
+    if (author.value("kind", "") != "ordinary") {
+        changed = !feature["geometry"].is_null() || changed;
+        feature["geometry"] = nullptr;
+        changed = feature.erase("bbox") != 0 || changed;
+    }
+    return changed;
+}
+
+/** Preserve explicit raw geometry corrections, materializing only compact authored boundaries. */
+void convertDrawingFeature(Json& feature)
+{
+    if (!recognizedAuthoring(feature)) return;
+    auto& author = feature["erdblick:drawing"];
+    if (author.value("kind", "") != "ordinary" && feature["geometry"].is_null())
+        feature["geometry"] = evaluateDrawingShape(author)["geometry"];
+    author["kind"] = "ordinary";
+    author.erase("points");
+    author.erase("curves");
+    author.erase("surface");
+    feature.erase("bbox");
 }
 
 /** Preview, exact fields and pointer edits share closure and linked-height rules. */
@@ -541,10 +582,6 @@ static Json geometryBounds(Visit visit)
     std::function<void(Json const&)> collect = [&](Json const& geometry) {
         if (geometry.is_null()) return;
         auto type = geometry.at("type").get<std::string>();
-        if (type == "GeometryCollection") {
-            for (auto const& part : geometry["geometries"]) collect(part);
-            return;
-        }
         auto path = [&](Json const& points) {
             for (size_t i = 1; i < points.size(); ++i) {
                 double a = points[i - 1][0], b = points[i][0];
@@ -556,7 +593,7 @@ static Json geometryBounds(Visit visit)
         else for (auto const& ring : geometry["coordinates"]) path(ring);
     };
     visit([&](Json const& geometry) {
-        collect(geometry);
+        eachGeometryPart(geometry, collect);
         eachPosition(geometry, [&](Json const& p) {
             double lat = p[1], height = p.size()>2?p[2].get<double>():0;
             minHeight=std::min(minHeight,height);maxHeight=std::max(maxHeight,height);
@@ -598,7 +635,7 @@ static Json drawingPresentation(Json const& geometry, std::vector<mapget::Point>
     });
 }
 
-std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& text) const
+std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& text, std::string* compactSource) const
 {
     auto root = parseJson(text);
     if (!root.is_object()) invalid("GeoJSON", "root must be an object");
@@ -611,8 +648,9 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
     if (!features.is_array() || features.size() > MaxRows) invalid("GeoJSON", "features must be an array of at most 100,000 entries");
     std::vector<Row> result;
     size_t vertices = 0, renderedVertices = 0;
+    bool compacted = false;
     for (size_t index = 0; index < features.size(); ++index) {
-        auto const& feature = features[index];
+        auto& feature = features[index];
         auto path = "/features/" + std::to_string(index);
         if (!feature.is_object() || feature.value("type", "") != "Feature" || !feature.contains("geometry"))
             invalid(path, "expected a Feature with a geometry member");
@@ -622,15 +660,25 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
         validateProperties(props, path + "/properties");
         Json parts = Json::array();
         geometryParts(feature["geometry"], parts, vertices, path + "/geometry");
-        Row row; row.feature = feature;
+        Row row;
         row.generatedJoin = feature.contains(GeneratedMember) && feature[GeneratedMember] == "join";
         row.geometry = parts.empty() ? Json(nullptr) : parts.size() == 1 ? parts.front() :
             Json{{"type", "GeometryCollection"}, {"geometries", std::move(parts)}};
         row.properties = props;
+        auto const authored = recognizedAuthoring(feature) && feature["erdblick:drawing"].value("kind", "") != "ordinary";
+        auto geometryType = feature["geometry"].is_object() ? feature["geometry"].value("type", "") : "";
         if (recognizedAuthoring(feature)) {
             auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature["geometry"]);
-            if (evaluated["geometry"] != feature["geometry"])
+            if (!feature["geometry"].is_null() && evaluated["geometry"] != feature["geometry"])
                 invalid(path, "Sampled geometry differs from its drawing controls. Update the controls, or convert to ordinary geometry before editing coordinates.");
+            if (authored) {
+                // Retain standard geometry in native state, including multipart dateline boundaries.
+                // Flattening and surface outlines belong only to mapget materialization.
+                parts.clear();
+                geometryParts(evaluated["geometry"], parts, renderedVertices, path + "/evaluated");
+                row.geometry = std::move(evaluated["geometry"]);
+                geometryType = row.geometry.value("type", "");
+            }
             row.decorations = evaluated["decorations"]; row.markerPaths = evaluated["markerPaths"]; row.metrics = evaluated["metrics"];
             row.surface=evaluated["surface"];
             row.surfaceMesh=drawingSurfaceMesh(row.surface);
@@ -647,7 +695,8 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
             geometryParts(evaluated["presentationGeometry"],rendered,renderedVertices,path+"/presentation");
             row.geometry=rendered.empty()?Json(nullptr):rendered.size()==1?rendered.front():Json{{"type","GeometryCollection"},{"geometries",std::move(rendered)}};
         }
-        if(!row.surface.is_null())row.geometry=drawingSurfaceOutline(std::move(row.geometry));
+        compacted = compactDrawingFeature(feature) || compacted;
+        row.feature = feature;
         std::string description;
         if (props.is_object()) {
             for (auto key : {"name", "description"}) {
@@ -658,7 +707,6 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
         }
         auto const role = props.is_object() && props.contains("role") && props["role"].is_string()
             ? props["role"].get<std::string>() : "imported";
-        auto const geometryType = feature["geometry"].is_object() ? feature["geometry"].value("type", "") : "";
         row.value = {{"description", description}, {"role", role}, {"geometryType", geometryType}, {"position", nullptr}};
         if (feature.contains("id")) {
             if (!feature["id"].is_string() && !feature["id"].is_number()) invalid(path + "/id", "expected a string or number");
@@ -683,9 +731,15 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
         }
         row.value["visible"] = !feature.value("erdblick:hidden", false);
         row.identity = feature.contains("erdblick:object") && feature["erdblick:object"].is_string() ? "object:" + feature["erdblick:object"].get<std::string>() : feature.contains("id") ? "id:" + feature["id"].dump() :
-            geometryType == "Point" ? "point:" + feature["geometry"].dump() : feature.dump();
+            geometryType == "Point" ? "point:" + row.geometry.dump() : feature.dump();
         row.presentation = drawingPresentation(row.geometry,row.surfaceMesh);
         result.push_back(std::move(row));
+    }
+    if (compacted && compactSource) {
+        if (type == "FeatureCollection") root["features"] = std::move(features);
+        else if (type == "Feature") root = std::move(features.front());
+        root.erase("bbox");
+        *compactSource = root.dump() + "\n";
     }
     return result;
 }
@@ -719,7 +773,6 @@ mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> c
         std::function<void(Json const&)> visible = [&](Json const& g) {
             if (g.is_null()) return;
             auto type = g.at("type").get<std::string>();
-            if (type == "GeometryCollection") { for (auto const& part : g["geometries"]) visible(part); return; }
             bool limited = false;
             eachPosition(g, [&](Json const& p) { limited |= std::abs(p[1].get<double>()) > MercatorLatitude; });
             if (!limited) { displayParts.push_back(g); return; }
@@ -727,7 +780,10 @@ mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> c
                 visibleLineParts(g["coordinates"], displayParts);
             }
         };
-        if (row.value.value("visible", true)) visible(row.geometry);
+        if (row.value.value("visible", true)) {
+            if (row.surface.is_null()) eachGeometryPart(row.geometry, visible);
+            else eachGeometryPart(drawingSurfaceOutline(row.geometry), visible);
+        }
         Json display = displayParts.empty() ? Json(nullptr) : displayParts.size() == 1 ? displayParts[0] :
             Json{{"type", "GeometryCollection"}, {"geometries", displayParts}};
         features.push_back({{"type", "Feature"}, {"typeId", FeatureType}, {"record", row.id},
@@ -791,7 +847,7 @@ std::string DrawingSource::install(std::string const& text, std::vector<uint64_t
     if (text.size() > MaxBytes) invalid("File", "maximum supported input is 32 MiB");
     static_cast<void>(Json(text).dump()); // Reject invalid UTF-8 before publishing a model.
     auto canonical = canonicalDrawingSource(text);
-    auto candidate = parseGeoJson(canonical);
+    auto candidate = parseGeoJson(canonical, &canonical);
     std::map<std::string, std::vector<uint64_t>> previous;
     std::map<std::string, size_t> counts;
     for (auto const& row : rows_) previous[row.identity].push_back(row.id);
@@ -948,6 +1004,22 @@ std::string DrawingSource::preview(std::string const& text)
 
 std::string DrawingSource::source() const { return source_; }
 
+std::string DrawingSource::exportGeoJson(bool completeGeometry) const
+{
+    if (!completeGeometry) return source_;
+    auto root = parseJson(source_);
+    auto const type = root.value("type", "");
+    for (size_t i = 0; i < rows_.size(); ++i) {
+        auto const& row = rows_[i];
+        if (!recognizedAuthoring(row.feature) || row.feature["erdblick:drawing"].value("kind", "") == "ordinary") continue;
+        auto& feature = type == "FeatureCollection" ? root["features"][i] : root;
+        feature["geometry"] = row.geometry;
+    }
+    auto text = root.dump() + "\n";
+    if (text.size() > MaxBytes) invalid("Export", "complete geometry exceeds 32 MiB; export compact drawing controls instead");
+    return text;
+}
+
 std::string DrawingSource::checkpoint() const
 {
     Json ids = Json::array();
@@ -981,7 +1053,7 @@ std::string DrawingSource::restore(std::string const& text, std::string const& c
         ids.push_back(id);
     }
     // Check the row count before installation; failed recovery must publish nothing.
-    auto const count = parseGeoJson(text).size();
+    auto const count = featureCollection(text)["features"].size();
     if (ids.size() != count) invalid("Recovery", "record count does not match checkpoint");
     std::map<std::string, uint64_t> restored;
     auto knownObjects = state.value("objects", Json::object());
@@ -1109,8 +1181,8 @@ std::string DrawingSource::branch(std::string const& text) const
         if (basis != "ground" && basis != "physical") invalid("Read", "Unknown measurement basis");
         auto const& basisMetrics = basis == "ground" ? groundPresentation(*found)["metrics"] : found->metrics;
         auto feature = Json{{"type", "Feature"}, {"properties", Json::object()},
-            {"geometry", found->feature["geometry"].is_null() ? Json(nullptr) :
-                Json{{"type", found->feature["geometry"].value("type", "")}}}};
+            {"geometry", found->value.value("geometryType", "").empty() ? Json(nullptr) :
+                Json{{"type", found->value["geometryType"]}}}};
         for (auto const* key : {"name", "description", "color"})
             if (found->properties.is_object() && found->properties.contains(key) &&
                 found->properties[key].is_string() && found->properties[key].get_ref<std::string const&>().size() <= 4096)
@@ -1181,15 +1253,11 @@ std::string DrawingSource::branch(std::string const& text) const
 std::string drawingToOrdinary(std::string const& text)
 {
     auto root = featureCollection(text);
-    for (auto& feature : root["features"]) {
-        if (recognizedAuthoring(feature)) {
-            auto& author = feature["erdblick:drawing"];
-            author["kind"] = "ordinary";
-            author.erase("points");
-            author.erase("curves");
-        }
-    }
-    return root.dump() + "\n";
+    for (auto& feature : root["features"]) convertDrawingFeature(feature);
+    root.erase("bbox");
+    auto result = root.dump() + "\n";
+    if (result.size() > MaxBytes) invalid("Convert", "complete geometry exceeds 32 MiB");
+    return result;
 }
 
 std::string DrawingSource::editObjects(std::string const& text)
@@ -1210,10 +1278,7 @@ std::string DrawingSource::editObjects(std::string const& text)
             auto feature = operation.at("feature");
             if (operation.contains("strokeToleranceMeters"))
                 feature["erdblick:drawing"] = filterDrawingStroke(feature.at("erdblick:drawing"), operation.at("strokeToleranceMeters"));
-            if (recognizedAuthoring(feature)) {
-                auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature.value("geometry", Json(nullptr)));
-                feature["geometry"] = evaluated["geometry"]; feature["erdblick:drawing"] = evaluated["authoring"];
-            }
+            if (recognizedAuthoring(feature)) compactDrawingFeature(feature);
             if (!feature.contains("erdblick:object"))
                 feature["erdblick:object"] = metadata_.mapId_ + ":" + std::to_string(insertedId);
             root["features"].push_back(feature); ids.push_back(insertedId++); continue;
@@ -1225,9 +1290,7 @@ std::string DrawingSource::editObjects(std::string const& text)
         if (type == "delete") { root["features"].erase(index); ids.erase(found); continue; }
         auto& feature = root["features"][index];
         if (type == "convert") {
-            auto display = feature.value("erdblick:drawing", Json::object());
-            feature["erdblick:drawing"] = {{"version", 2}, {"kind", "ordinary"},
-                {"unit", display.value("unit", "meters")}, {"measurements", display.value("measurements", Json::object())}};
+            convertDrawingFeature(feature);
         } else if (type == "author") {
             if (feature.contains("erdblick:drawing") && !recognizedAuthoring(feature))
                 invalid("Edit", "Unrecognized drawing metadata. Remove it explicitly in Advanced before enabling authoring or measurements.");
@@ -1290,8 +1353,7 @@ std::string DrawingSource::editObjects(std::string const& text)
         } else invalid("Edit", "unknown object operation");
         feature.erase("bbox");
         if (recognizedAuthoring(feature) && !operation.value("preserveGeometry", false)) {
-            auto evaluated = evaluateDrawingShape(feature["erdblick:drawing"], feature["geometry"]);
-            feature["geometry"] = evaluated["geometry"]; feature["erdblick:drawing"] = evaluated["authoring"];
+            compactDrawingFeature(feature);
         }
     }
     root.erase("bbox");

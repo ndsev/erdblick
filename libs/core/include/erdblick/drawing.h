@@ -44,6 +44,8 @@ public:
     std::string describe() const;
     /** Return accepted file text, never mapget's GeoJSON export representation. */
     std::string source() const;
+    /** Export compact controls, or materialize standard geometry from accepted native rows. */
+    std::string exportGeoJson(bool completeGeometry) const;
     /** Retain session identities and the allocation watermark across a worker restart. */
     std::string checkpoint() const;
     /** Restore accepted text and identities into a fresh owner. */
@@ -111,7 +113,7 @@ private:
     /** Move a validated transaction into the accepted owner at its single commit point. */
     std::string publish(Prepared candidate);
     /** Adapt standard GeoJSON into inert properties and mapget-supported geometry components. */
-    std::vector<Row> parseGeoJson(std::string const& text) const;
+    std::vector<Row> parseGeoJson(std::string const& text, std::string* compactSource = nullptr) const;
     /** Build and commit a candidate, with optional known row identities for structured edits. */
     std::string install(std::string const& text, std::vector<uint64_t> const& identities = {}, bool preservePreviousIds = false);
     /** Materialize sanitized geometry and ordinary property trees in a fresh destination model. */

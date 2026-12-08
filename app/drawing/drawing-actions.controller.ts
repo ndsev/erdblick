@@ -49,16 +49,25 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
             doc(input.mapId);const request={id:input.objectId,path:input.path,revision:input.revision,offset:input.offset,count:input.count,targetPath:input.targetPath,measurementBasis:owner.measurementBasis(input.viewId,input.measurementBasis)};
             return {branch:input.controls?await owner.sources.controls(input.mapId,request):await owner.sources.branch(input.mapId,request)};
         });
-    actions.registerAction({name:'viewer_drawing_read',description:'Read a bounded UTF-16 source chunk (accepted GeoJSON or one object and metrics). Continue with nextOffset and the same revision. Source reads are lossless and can be used for export.',mutation:false,
-        inputSchema:z.strictObject({mapId:id,objectId:id.optional(),offset:revision.default(0),length:z.number().int().min(1).max(16000).default(16000),portable:z.boolean().default(false),viewId:id.optional(),measurementBasis:z.enum(['ground','physical']).optional(),revision:revision.optional()}),
-        outputSchema:z.object({revision,text:z.string(),nextOffset:revision.nullable(),total:revision})}, async input => {
+    actions.registerAction({name:'viewer_drawing_read',description:'Read a bounded UTF-16 chunk of compact accepted GeoJSON or one object and metrics. For a full-document export to other GeoJSON apps, set completeGeometry=true. Continue with nextOffset and the same revision; exports do not change saved data.',mutation:false,
+        inputSchema:z.strictObject({mapId:id,objectId:id.optional(),offset:revision.default(0),length:z.number().int().min(1).max(16000).default(16000),completeGeometry:z.boolean().default(false),viewId:id.optional(),measurementBasis:z.enum(['ground','physical']).optional(),revision:revision.optional()}),
+        outputSchema:z.object({revision,text:z.string(),nextOffset:revision.nullable(),total:revision})}, async (input, signal) => {
             const d=doc(input.mapId), current=owner.sources.sources.get(d.mapId)!.summary.revision;
             if(input.revision!==undefined&&input.revision!==current)throw new Error('Stale document revision.');
-            const source=input.objectId?JSON.stringify(await owner.sources.object(d.mapId,input.objectId,owner.measurementBasis(input.viewId,input.measurementBasis))):input.portable?await owner.portableSource(d):owner.sources.sources.get(d.mapId)!.text;
+            if(input.objectId&&input.completeGeometry)rejectAction('Complete geometry export requires a document read without objectId.','invalid_arguments','document_required');
+            const cancel=()=>owner.sources.releaseExport(d.mapId);
+            signal?.addEventListener('abort',cancel,{once:true});
+            let source:string;
+            try {
+                signal?.throwIfAborted();
+                source=input.objectId?JSON.stringify(await owner.sources.object(d.mapId,input.objectId,owner.measurementBasis(input.viewId,input.measurementBasis))):await owner.exportSource(d,input.completeGeometry);
+                signal?.throwIfAborted();
+            } finally { signal?.removeEventListener('abort',cancel); }
             if (owner.sources.sources.get(d.mapId)!.summary.revision !== current) throw new Error('Document changed during read; retry.');
             // Do not split a surrogate pair. Offsets count UTF-16 code units, like JavaScript source edits.
             if (input.offset > source.length || (input.offset > 0 && /[\uD800-\uDBFF]/.test(source[input.offset-1]) && /[\uDC00-\uDFFF]/.test(source[input.offset] ?? ''))) rejectAction('Offset must be a source boundary returned by nextOffset.', 'invalid_arguments', 'invalid_offset');
             let end=Math.min(source.length,input.offset+input.length);if(end<source.length&&/[\uD800-\uDBFF]/.test(source[end-1])) { if(end===input.offset+1) ++end; else --end; }
+            if(input.completeGeometry&&end===source.length)owner.sources.releaseExport(d.mapId);
             return {revision:current,text:source.slice(input.offset,end),nextOffset:end<source.length?end:null,total:source.length};
         });
     actions.registerAction({name:'viewer_drawing_edit',description:'Atomic revision-checked object edits: insert/delete, properties, vertices, curve handles, visibility, measurements and annotations. One batch is one undo step in the active document; background edits save directly without a retained history.',mutation:true,

@@ -49,6 +49,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     private readonly refs = new Map<FilterSubscriptionRef, LocalFilterState>();
     private serial = 0;
     private readonly mutations = new Map<string, Promise<unknown>>();
+    private exportSnapshot?: {source: VirtualDrawingSource; revision: number; text: Promise<string>};
 
     /** Keep catalog and local acquisition ownership separate from the remote transport. */
     constructor(private readonly maps: MapDataService) {}
@@ -138,6 +139,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
             reply = await this.execute({type: 'commit', mapId: operation.mapId, filters: filters.map(filter => filter.request)});
         }
         if (this.sources.get(operation.mapId) !== source) throw new Error("Local document was removed.");
+        this.releaseExport(source.mapId);
         if (reply.summary) {
             const changed=source.summary.missingColorCount!==reply.summary.missingColorCount;
             source.summary = reply.summary;
@@ -212,6 +214,33 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         return (await this.execute({type: 'ordinary', text})).text!;
     }
 
+    /** Normalize saved baselines in the same native boundary, without publishing another datasource. */
+    async normalize(text: string): Promise<string> {
+        return (await this.execute({type: 'normalize', text})).text!;
+    }
+
+    /** Reuse one bounded complete export across chunk reads; compact reads need no worker work. */
+    async exportSource(mapId: string, completeGeometry = false): Promise<string> {
+        const source = this.sources.get(mapId);
+        if (!source) throw new Error('Local document was removed.');
+        if (!completeGeometry) return source.text;
+        const revision = source.summary.revision;
+        if (this.exportSnapshot?.source === source && this.exportSnapshot.revision === revision) return this.exportSnapshot.text;
+        const text = this.execute({type: 'export', mapId, revision, completeGeometry}).then(reply => {
+            if (this.sources.get(mapId) !== source || source.summary.revision !== revision || reply.revision !== revision)
+                throw new Error('Document changed during export; retry.');
+            return reply.text!;
+        });
+        const snapshot = this.exportSnapshot = {source, revision, text};
+        try { return await text; }
+        catch (error) { if (this.exportSnapshot === snapshot) this.exportSnapshot = undefined; throw error; }
+    }
+
+    /** Release temporary export text on cancellation, mutation, removal or worker retirement. */
+    releaseExport(mapId?: string): void {
+        if (!mapId || this.exportSnapshot?.source.mapId === mapId) this.exportSnapshot = undefined;
+    }
+
     async rows(mapId: string, offset: number, count: number): Promise<DrawingRow[]> {
         const source = this.sources.get(mapId);
         if (!source) return [];
@@ -222,6 +251,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     async remove(mapId: string): Promise<void> {
         const source = this.sources.get(mapId);
         if (!source) return;
+        this.releaseExport(mapId);
         this.sources.delete(mapId);
         for (const [ref, state] of this.refs) if (state.mapId === mapId) ref.release();
         this.maps.removeVirtualSource(mapId);
@@ -361,6 +391,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
 
     /** Restore accepted text into a fresh parser incarnation; old dictionaries and subsets are retired first. */
     private async restoreWorker(preview = false): Promise<void> {
+        if (!preview) this.releaseExport();
         const worker = preview ? this.preview : this.worker;
         const retained = [...this.sources.values()].filter(source => source.preview === preview);
         for (const source of retained) this.maps.removeVirtualSource(source.mapId, true);
@@ -387,6 +418,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     /** Retire workers and refs with the Angular owner. */
     ngOnDestroy(): void {
         this.destroyed = true;
+        this.releaseExport();
         for (const ref of this.refs.keys()) ref.release();
         this.worker.destroy();
         this.preview.destroy();

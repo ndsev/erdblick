@@ -50,6 +50,7 @@ export type DrawingMutation =
 export type DrawingOperation =
     | DrawingMutation
     | {type: "ordinary"; text: string}
+    | {type: "normalize"; text: string}
     | {type: "convert-coordinates"; text: string}
     | {type: "create"; mapId: string; text: string; checkpoint?: string; transient?: boolean}
     | {type: "preview"; mapId: string; text: string; filters?: Record<string, unknown>[]}
@@ -60,6 +61,7 @@ export type DrawingOperation =
     | {type: "object"; mapId: string; id: string; measurementBasis?: DrawingMeasurementBasis}
     | {type: "branch"; mapId: string; request: {id: string; identity?: string; path?: string; offset?: number; count?: number; revision?: number; editing?: boolean; controls?: boolean; targetPath?: string; measurementBasis?: DrawingMeasurementBasis}}
     | {type: "rows"; mapId: string; offset: number; count: number}
+    | {type: "export"; mapId: string; revision: number; completeGeometry: boolean}
     | {type: "filter"; mapId: string; request: Record<string, unknown>}
     | {type: "snapshot"; mapId: string; ids: string[]}
     | {type: "remove"; mapId: string};

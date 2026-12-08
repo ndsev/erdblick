@@ -73,9 +73,9 @@ test('creates a warped polygon without plane setup and retains its surface throu
     await expect.poll(async()=>(await firstObject(page)).metrics.areaSquareMeters).toBeGreaterThan(0);
     const object=await firstObject(page),author=object.feature['erdblick:drawing'];
     expect(author.plane).toBeUndefined();expect(author.points.map((v:number[])=>v[2])).toEqual([125,125,155,125]);
-    expect(author.surface.triangles.length).toBeGreaterThan(0);
+    expect(author.surface).toBeUndefined();expect(object.feature.geometry).toBeNull();
     await page.reload();await waitForAppReady(page);
-    await expect.poll(async()=>(await firstObject(page)).feature['erdblick:drawing'].surface).toEqual(author.surface);
+    await expect.poll(async()=>(await firstObject(page)).feature['erdblick:drawing']).toEqual(author);
     expect((await firstObject(page)).metrics.areaSquareMeters).toBe(object.metrics.areaSquareMeters);
 });
 
@@ -112,7 +112,8 @@ test('acquires an interior mesh height and keeps chosen-height placement authori
         await height(page,z);await page.mouse.click(p.x+x,p.y+y);
     }
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
-    const surface=(await firstObject(page)).feature['erdblick:drawing'].surface;
+    const authoring=(await firstObject(page)).feature['erdblick:drawing'];
+    const surface=await page.evaluate(authoring=>JSON.parse(window.ebDebug!.coreLib().drawingEvaluate(JSON.stringify({authoring}))).surface,authoring);
     await toolbar.getByTestId('drawing-tool-point').click();
     await toolbar.getByTestId('drawing-placement').click();await page.getByRole('button',{name:'Map geometry',exact:true}).click();await page.keyboard.press('Escape');
     await page.mouse.click(p.x+145,p.y+95);

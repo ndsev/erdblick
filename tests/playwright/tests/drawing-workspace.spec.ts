@@ -182,6 +182,13 @@ test('uses drawing actions through real remote MCP and the document WebMCP adapt
     const strokeRead=await client.call('viewer_drawing_read',{clientId,mapId,objectId:strokeId});
     expect(JSON.parse(strokeRead.structuredContent.text).feature['erdblick:drawing'].points.length).toBeLessThan(10);
     const read=await client.call('viewer_drawing_read',{clientId,mapId});expect(read.structuredContent.text).toContain('Document adapter');
+    expect(JSON.parse(read.structuredContent.text).features[1].geometry).toBeNull();
+    const exported=await client.call('viewer_drawing_read',{clientId,mapId,completeGeometry:true});
+    expect(exported.isError).not.toBe(true);expect(exported.structuredContent.nextOffset).toBeNull();
+    expect(JSON.parse(exported.structuredContent.text).features[1].geometry.type).toBe('LineString');
+    const documentExport=await page.evaluate(async(mapId)=>(window as any).drawingDocumentTools.viewer_drawing_read.execute({mapId,completeGeometry:true},{signal:new AbortController().signal}),mapId);
+    expect(documentExport.text).toBe(exported.structuredContent.text);
+    expect((await client.call('viewer_drawing_read',{clientId,mapId})).structuredContent.text).toBe(read.structuredContent.text);
     const stale=await client.call('viewer_drawing_workspace',{clientId,action:'save',target:captured.structuredContent.activeTarget,name:'Stale save'});
     expect(stale.isError).toBe(true);
     const current=await client.call('viewer_drawing_list',{clientId});

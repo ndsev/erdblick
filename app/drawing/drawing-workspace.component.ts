@@ -13,6 +13,23 @@ import {MapViewState} from '../mapview/mapview.state';
         <input type="file" multiple accept=".geojson,.json,.txt,.csv,.coordinates" (change)="choose($event)" aria-label="Choose drawing file"/>
     </app-dialog>
     @if (documents.restoring) { <div class="drawing-storage-status" data-testid="drawing-storage-status" aria-live="polite">Restoring saved drawings…</div> }
+    <app-dialog [visible]="!!documents.exportTarget" [modal]="true" header="Export GeoJSON" [closable]="true"
+        [closeOnEscape]="true" (visibleChange)="!$event && documents.cancelExport()">
+        <form (submit)="exportDrawing($event)" class="drawing-save-form" data-testid="drawing-export-form">
+            <label for="drawing-export-name">Filename</label>
+            <input pInputText id="drawing-export-name" name="filename" [(ngModel)]="documents.exportName" maxlength="256" required [disabled]="documents.exporting"/>
+            <div class="drawing-export-option">
+                <p-checkbox inputId="drawing-export-complete" name="completeGeometry" [binary]="true" [(ngModel)]="documents.exportCompleteGeometry"
+                    [disabled]="documents.exporting" [pt]="{input: {'aria-describedby': 'drawing-export-hint'}}"/>
+                <label for="drawing-export-complete">Include complete geodesic shapes</label>
+            </div>
+            <small id="drawing-export-hint">Leave unchecked for erdblick; enable for other GeoJSON apps.</small>
+            <div class="drawing-dialog-actions">
+                <p-button type="submit" data-testid="drawing-export-confirm" label="Export" [loading]="documents.exporting" [disabled]="documents.exporting || !documents.exportName.trim()"/>
+                <p-button label="Cancel" severity="secondary" (onClick)="documents.cancelExport()"/>
+            </div>
+        </form>
+    </app-dialog>
     <app-dialog [visible]="!!documents.dialog" [modal]="true" [header]="documents.saveDialog ? 'Save document' : 'Unsaved drawing'"
         [closable]="!documents.workspaceBusy" [closeOnEscape]="!documents.workspaceBusy" (visibleChange)="!$event && documents.cancelSave()">
         @if (documents.saveDialog) {
@@ -38,7 +55,7 @@ import {MapViewState} from '../mapview/mapview.state';
     <drawing-toolbar/>
     <drawing-helpers/>
 `, styles: [`.drawing-save-form{display:flex;flex-direction:column;gap:.75rem;max-width:32rem}.drawing-save-form fieldset{display:flex;flex-direction:column;gap:.75rem;border:1px solid var(--p-content-border-color);border-radius:6px}.drawing-save-form fieldset label{display:flex;align-items:center;gap:.5rem}.drawing-dialog-actions{display:flex;gap:.5rem;flex-wrap:wrap}.drawing-error{position:fixed;bottom:2rem;left:50%;transform:translateX(-50%);z-index:10000;background:var(--p-content-background,#fff);padding:1rem;box-shadow:0 2px 12px #0006}
-.drawing-storage-status{position:fixed;bottom:.5rem;left:.5rem;max-width:min(36rem,90vw);max-height:30vh;overflow:auto;z-index:10000;background:var(--p-content-background,#fff);padding:0 .75rem;box-shadow:0 2px 12px #0006}`]})
+.drawing-export-option{display:flex;align-items:center;gap:.5rem}.drawing-storage-status{position:fixed;bottom:.5rem;left:.5rem;max-width:min(36rem,90vw);max-height:30vh;overflow:auto;z-index:10000;background:var(--p-content-background,#fff);padding:0 .75rem;box-shadow:0 2px 12px #0006}`]})
 /** Full-UI file import, drag/drop, and floating measurement surfaces. */
 export class DrawingWorkspaceComponent implements OnDestroy {
     private readonly subscriptions = new Subscription();
@@ -50,6 +67,8 @@ export class DrawingWorkspaceComponent implements OnDestroy {
         this.subscriptions.add(tools.changed.subscribe(() => cdr.markForCheck()));
     }
     deleting = false;
+    /** Keep native form submission inside the captured export dialog. */
+    exportDrawing(event: Event): void { event.preventDefault(); void this.documents.confirmExport(); }
     /** Save the captured form target; close only after a successful durable commit. */
     async save(event?: Event): Promise<void> { event?.preventDefault(); try {const close=this.documents.closeAfterSave; if(await this.documents.confirmSave()) {this.documents.closeAfterSave=false;if(close)await this.tools.close();}}catch(error){this.documents.notify('save',String(error));} }
     /** Existing documents save in place; only unnamed work needs the naming form. */

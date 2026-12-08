@@ -10,6 +10,13 @@ export class DrawingRuntime {
     execute(operation: DrawingOperation): DrawingReply {
         if (operation.type === "ordinary") return {text: coreLib.drawingToOrdinary(operation.text)};
         if (operation.type === "convert-coordinates") return {text: coreLib.drawingCoordinatesToGeoJson(operation.text)};
+        if (operation.type === 'normalize') {
+            const native = new coreLib.DrawingSource('drawing-normalize');
+            try {
+                native.replace(operation.text);
+                return {text: (operation.text.startsWith('\ufeff') ? '\ufeff' : '') + native.source()};
+            } finally { native.delete(); }
+        }
         const mapId = operation.mapId;
         if (operation.type === "remove") {
             this.sources.get(mapId)?.native.delete();
@@ -36,6 +43,10 @@ export class DrawingRuntime {
         const entry = this.sources.get(mapId);
         if (!entry) throw new Error("This local document is no longer available.");
         const native = entry.native;
+        if (operation.type === 'export') {
+            if (operation.revision !== entry.revision) throw new Error('Document changed during export; retry.');
+            return {text: (entry.bom ? '\ufeff' : '') + native.exportGeoJson(operation.completeGeometry), revision: entry.revision};
+        }
         if (operation.type === 'preview') {
             if (!entry.transient) throw new Error('Preview updates require a transient drawing source.');
             const reply: DrawingReply = JSON.parse(native.preview(operation.text));

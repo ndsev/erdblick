@@ -38,15 +38,17 @@ TEST_CASE("Free polygon source round trips surface controls and native mesh iden
     DrawingSource source("free-surface");
     source.editObjects(Json{{"revision",1},{"operations",Json::array({{{"type","insert"},{"feature",{{"type","Feature"},{"geometry",nullptr},{"properties",Json::object()},{"erdblick:drawing",controls}}}}})}}.dump());
     auto root=Json::parse(source.source()),saved=root["features"][0]["erdblick:drawing"];
-    CHECK(saved["points"]==controls["points"]);REQUIRE(saved["surface"]["reason"]=="");
+    CHECK(saved["points"]==controls["points"]);CHECK_FALSE(saved.contains("surface"));
+    CHECK(root["features"][0]["geometry"].is_null());
     auto id=Json::parse(source.rows(0,1))[0]["id"].get<std::string>();
     auto metrics=Json::parse(source.object(id))["metrics"];
     CHECK(metrics["areaSquareMeters"].is_number());
     bool mesh=false;source.model()->at(0)->geom()->forEachGeometry([&](auto const& geometry){mesh|=geometry->geomType()==mapget::GeomType::Mesh;return true;});
     CHECK(mesh);
     auto text=source.source();source.replace(text);
-    CHECK(Json::parse(source.source())["features"][0]["erdblick:drawing"]["surface"]==saved["surface"]);
+    CHECK_FALSE(Json::parse(source.source())["features"][0]["erdblick:drawing"].contains("surface"));
     CHECK(Json::parse(source.object(id))["metrics"]==metrics);
+    root["features"][0]["erdblick:drawing"]["surface"]=evaluateDrawingShape(controls)["surface"];
     root["features"][0]["erdblick:drawing"]["surface"]["triangles"][0]=100000;
     CHECK_THROWS(source.replace(root.dump()));CHECK(source.source()==text);
 }

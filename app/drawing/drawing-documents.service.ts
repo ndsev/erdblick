@@ -58,6 +58,11 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     saveDocumentId = '';
     saveName = '';
     lastSaveError = '';
+    exportTarget?: DrawingDocumentTarget;
+    exportName = '';
+    exportCompleteGeometry = false;
+    exporting = false;
+    private exportAbort?: AbortController;
     private readonly messages = new Map<string, {text: string; ref?: InfoMessageRef}>();
     readonly messageActions: Record<string, (() => void | Promise<void>) | undefined> = {};
     readonly documents = new Map<string, DrawingDocument>();
@@ -142,7 +147,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             for (const record of stored.documents) {
                 try {
                     const doc = await this.install(record);
-                    if (doc.draft !== record.source) await this.validate(doc);
+                    await this.validate(doc);
                 } catch (error) {
                     this.restoreErrors.push('Could not restore “' + record.name + '”: ' + this.message(error) + '. Its browser copy was retained.');
                 }
@@ -189,8 +194,11 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         this.changed.next();
     }
 
-    /** Export uses the same canonical source as the editor; there is no cross-file membership. */
-    async portableSource(doc: DrawingDocument): Promise<string> { return doc.draft; }
+    /** UI and automation share accepted native export projection without modifying the source. */
+    async exportSource(doc: DrawingDocument, completeGeometry = false): Promise<string> {
+        if (this.documents.get(doc.mapId) !== doc) throw new Error('Local document was removed.');
+        return this.sources.exportSource(doc.mapId, completeGeometry);
+    }
 
     /** Convert coordinate input once, then use the same GeoJSON document/session path. */
     async create(kind: DrawingFileKind, name = 'Untitled.geojson',
@@ -216,7 +224,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             }
         }
         if(saved && kind==='geojson' && this.sources.sources.get(mapId)?.text!==text)
-            this.info?.showInfo('Missing GeoJSON heights were set to 0 m (reference ground).', {scope:'drawing-import',dedupeKey:mapId});
+            this.info?.showInfo('Imported GeoJSON was normalized for local editing.', {scope:'drawing-import',dedupeKey:mapId});
         if (options.openEditor !== false) {
             try { await this.open(mapId); }
             catch(error){await this.remove(mapId,false);throw error;}
@@ -232,9 +240,18 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     private async install(record: StoredDrawingDocument, stopInput?: () => Promise<void>, signal?: AbortSignal): Promise<DrawingDocument> {
         const {mapId, name, source, saved} = record;
         await this.sources.create(mapId, source, name, false, signal, true, !!record.implicit && !saved);
-        let editingText: {draft: string; baseline: string} | undefined = record.draft !== undefined || record.baseline !== undefined
-            ? {draft: record.draft ?? source, baseline: record.baseline ?? source} : undefined;
         const currentSource = () => this.sources.sources.get(mapId)?.text ?? '';
+        let editingText: {draft: string; baseline: string} | undefined;
+        try {
+            if (record.draft !== undefined || record.baseline !== undefined) {
+                const baseline = record.baseline === undefined || record.baseline === source ? currentSource() : await this.sources.normalize(record.baseline);
+                // Invalid raw text is recovery data, not a candidate for lossy cleanup.
+                const draft = record.draft === undefined || record.draft === source ? currentSource() :
+                    await this.sources.normalize(record.draft).catch(() => record.draft!);
+                editingText = {draft, baseline};
+            }
+            signal?.throwIfAborted();
+        } catch (error) { await this.sources.remove(mapId); throw error; }
         const doc: DrawingDocument = {mapId, name, sessionId: mapId,
             get draft() { return editingText?.draft ?? currentSource(); },
             set draft(value: string) { editingText ??= {draft: currentSource(), baseline: currentSource()}; editingText.draft = value; },
@@ -398,21 +415,70 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         } finally { doc.saving = false; resume?.(); this.changed.next(); }
     }
 
-    /** Export is an explicit download and does not mark the editor's local draft saved. */
-    async exportFile(doc: DrawingDocument): Promise<void> {
-        if (doc.saving) return;
-        doc.saving = true; this.changed.next();
+    /** Capture the chosen document; the complete-geometry option belongs to this dialog only. */
+    beginExport(doc: DrawingDocument): void {
+        this.cancelExport();
+        this.exportTarget = this.captureTarget(doc.mapId);
+        this.exportName = this.geoJsonName(doc.name);
+        this.exportCompleteGeometry = false;
+        this.changed.next();
+    }
+
+    /** Closing or cancelling an export prevents late worker results from starting a download. */
+    cancelExport(): void {
+        this.exportAbort?.abort();
+        this.exportAbort = undefined;
+        if (this.exportTarget) this.sources.releaseExport(this.exportTarget.mapId);
+        this.exportTarget = undefined; this.exporting = false;
+        this.changed.next();
+    }
+
+    /** Confirm one captured export, retaining the form if validation or generation fails. */
+    async confirmExport(): Promise<void> {
+        if (!this.exportTarget || this.exporting || !this.exportName.trim()) return;
+        const abort = this.exportAbort = new AbortController();
+        this.exporting = true; this.changed.next();
         try {
+            const doc = this.assertTarget(this.exportTarget);
+            if (await this.exportFile(doc, this.exportCompleteGeometry, this.exportName.trim(), abort.signal) && this.exportAbort === abort)
+                this.cancelExport();
+        } catch (error) { if (!abort.signal.aborted) this.notify('export', this.message(error)); }
+        finally {
+            if (this.exportAbort === abort) {
+                this.exporting = false;
+                // Our own helper application/normalization may have advanced the captured revision.
+                if (this.exportTarget) this.exportTarget = this.captureTarget(this.exportTarget.mapId);
+                this.changed.next();
+            }
+        }
+    }
+
+    /** Export downloads an accepted copy, never changing the document's name or save baseline. */
+    async exportFile(doc: DrawingDocument, completeGeometry = false, filename = doc.name, signal?: AbortSignal): Promise<boolean> {
+        if (doc.saving) return false;
+        let resume: (() => void) | undefined;
+        try {
+            signal?.throwIfAborted();
+            await this.fieldEditor?.apply(doc.mapId);
+            resume = await doc.quiesceInput?.();
             await doc.mutation;
-            const revision = doc.revision, text = doc.draft;
+            signal?.throwIfAborted();
+            if (doc.pendingObject) throw new Error('Finish or clear the incomplete object before exporting.');
+            doc.saving = true; this.changed.next();
             await this.validate(doc);
-            if (doc.error || revision !== doc.revision) return;
-            const url = URL.createObjectURL(new Blob([await this.portableSource(doc)], {type: 'application/geo+json;charset=utf-8'}));
-            const link = document.createElement('a'); link.href = url; link.download = doc.name; link.click();
+            if (doc.error || doc.draft !== this.sources.sources.get(doc.mapId)?.text) return false;
+            const target = this.captureTarget(doc.mapId)!;
+            const text = await this.exportSource(doc, completeGeometry);
+            signal?.throwIfAborted(); this.assertTarget(target);
+            const url = URL.createObjectURL(new Blob([text], {type: 'application/geo+json;charset=utf-8'}));
+            const link = document.createElement('a'); link.href = url; link.download = this.geoJsonName(filename); link.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
-            doc.notice = 'Exported ' + doc.name;
-        } catch (error) { doc.notice = this.message(error); this.notify(doc.mapId + ':export', doc.notice); }
-        finally { doc.saving = false; this.changed.next(); }
+            doc.notice = 'Exported ' + link.download;
+            return true;
+        } catch (error) {
+            if (!signal?.aborted) { doc.notice = this.message(error); this.notify(doc.mapId + ':export', doc.notice); }
+            return false;
+        } finally { this.sources.releaseExport(doc.mapId); doc.saving = false; resume?.(); this.changed.next(); }
     }
 
     /** Discard restores map data as well as the visible editor buffer. */
@@ -765,6 +831,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     private message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
     /** Session shutdown releases editor observers; the provider owns native teardown. */
     ngOnDestroy(): void {
+        this.cancelExport();
         this.cancelSave(); this.flushPersistence();
         this.subscriptions.unsubscribe();
         for (const doc of this.documents.values()) { clearTimeout(doc.timer); clearTimeout(doc.storageTimer); doc.subscription.unsubscribe(); }

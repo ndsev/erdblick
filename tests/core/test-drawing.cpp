@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 #include <fstream>
 #include <numbers>
 #include "erdblick/drawing.h"
@@ -696,7 +697,7 @@ TEST_CASE("Constant-height ellipse retains its center and raw conversion preserv
     for(auto const& p:shape["geometry"]["coordinates"][0])CHECK(p[2]==100);
     author["points"][1][2]=110;CHECK_THROWS(evaluateDrawingShape(author));
     DrawingSource source("convert-draft");insertObject(source,authored("polyline",{{0,0},{1,1}}));
-    auto root=Json::parse(source.source());root["features"][0]["geometry"]["coordinates"][0][0]=.1;
+    auto root=Json::parse(source.exportGeoJson(true));root["features"][0]["geometry"]["coordinates"][0][0]=.1;
     root["features"][0]["id"]=uint64_t{9007199254740993};
     auto converted=drawingToOrdinary(root.dump());
     CHECK_NOTHROW(source.replace(converted));
@@ -1036,4 +1037,128 @@ TEST_CASE("Simultaneous viewport subscriptions select independent labels without
     INFO(ground);INFO(physical);
     CHECK(ground.find("Total 0.00 m")!=std::string::npos);CHECK(physical.find("Total 100.00 m")!=std::string::npos);
     CHECK(filtered("ground")==ground);CHECK(filtered("physical")==physical);CHECK(source.source()==before);
+}
+
+TEST_CASE("World-scale drawings persist only controls and full exports reimport compactly", "[drawing][drawing-export]")
+{
+    Json regional = Json::array(), pen = Json::array();
+    for (int i = 0; i < 19; ++i) regional.push_back({10 + i * .001, 48 + (i % 3) * .001, i * 2});
+    for (int i = 0; i < 10; ++i) pen.push_back({11 + i * .0001, 48 + (i % 2) * .0001, 0});
+    Json authors = {authored("point", {{0,0,4}}), authored("annotation", {{1,1,100}}),
+        authored("polygon", {{10,48,1},{10.001,48,3},{10,48.001,9}}),
+        authored("ellipse", {{10,40,9},{10.001,40.001,9}}),
+        authored("polyline", {{11,48,100},{130,55,300},{-80,20,0},{-60,-30,20}}),
+        authored("polyline", regional), authored("polyline", {{0,0,0},{.002,0,10},{.002,.002,20}}),
+        authored("polyline", pen)};
+    authors[1]["text"] = "Survey label";
+    authors[6]["curves"] = {{"0", {{.0005,.001,4},{.0015,.001,8}}}};
+    Json features = Json::array();
+    for (size_t i = 0; i < authors.size(); ++i)
+        features.push_back({{"type","Feature"},{"geometry",nullptr},{"id",uint64_t{9007199254740993}+i},
+            {"erdblick:object","object-"+std::to_string(i)},{"erdblick:drawing",authors[i]},
+            {"properties",{{"name","Object "+std::to_string(i)},{"color","#20a6d2"}}}});
+    DrawingSource source("compact-world");
+    source.replace(Json{{"type","FeatureCollection"},{"foreign",uint64_t{18446744073709551615ULL}},{"features",features}}.dump());
+    auto compact = source.source(), summary = source.describe(), checkpoint = source.checkpoint();
+    REQUIRE(compact.size() < 10 * 1024);
+    CHECK(source.exportGeoJson(false) == compact);
+    auto rows = Json::parse(source.rows(0,100));
+    REQUIRE(rows.size() == 8);
+    CHECK(rows[4]["vertexCount"].get<size_t>() > 10000);
+    CHECK(rows[2]["geometryType"] == "Polygon");
+    Json measurements = Json::array();
+    for (auto const& row : rows) {
+        auto id = row["id"].get<std::string>();
+        measurements.push_back({Json::parse(source.object(id))["metrics"], Json::parse(source.object(id,"ground"))["metrics"]});
+    }
+    auto full = source.exportGeoJson(true);
+    CHECK(full.size() > 100 * compact.size());
+    auto exported = Json::parse(full);
+    for (size_t i = 0; i < authors.size(); ++i) {
+        auto const& feature = exported["features"][i];
+        CHECK(feature["geometry"].is_object());
+        CHECK(feature["erdblick:drawing"] == authors[i]);
+        CHECK_FALSE(feature["erdblick:drawing"].contains("surface"));
+    }
+    CHECK(source.source() == compact); CHECK(source.describe() == summary); CHECK(source.checkpoint() == checkpoint);
+    source.replace(full);
+    CHECK(Json::parse(source.source()) == Json::parse(compact));
+    for (size_t i = 0; i < rows.size(); ++i) {
+        auto id = rows[i]["id"].get<std::string>();
+        CHECK(Json::parse(source.object(id))["metrics"] == measurements[i][0]);
+        CHECK(Json::parse(source.object(id,"ground"))["metrics"] == measurements[i][1]);
+    }
+    auto id = rows[4]["id"];
+    source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({
+        {{"type","set"},{"id",id},{"path","/properties/name"},{"value","Renamed"}}})}}.dump());
+    CHECK(source.source().size() < 10 * 1024);
+    DrawingSource recovery("compact-world"); recovery.restore(source.source(),source.checkpoint());
+    CHECK(recovery.source() == source.source());
+    auto mismatched = exported; mismatched["features"][0]["geometry"]["coordinates"][2] = 999;
+    CHECK_THROWS(source.replace(mismatched.dump()));
+}
+
+TEST_CASE("Complete geometry preserves dateline XYZ and polar polygons while conversion stays explicit", "[drawing][drawing-export]")
+{
+    for (auto const& author : Json::array({authored("polyline", {{179.9,10,30},{-179.9,10.1,130}}),
+        authored("polygon", {{179.9,10,30},{-179.9,10,60},{-179.9,10.1,90}}),
+        authored("polygon", {{0,89,10},{120,89,20},{-120,89,30}}),
+        authored("polygon", {{0,-89,10},{-120,-89,20},{120,-89,30}})})) {
+        DrawingSource source("compact-geography"); auto id = insertObject(source,author);
+        auto full = Json::parse(source.exportGeoJson(true));
+        auto const& geometry = full["features"][0]["geometry"];
+        CHECK(geometry == evaluateDrawingShape(author)["geometry"]);
+        auto bounds = Json::parse(source.describe())["bounds"];
+        REQUIRE(bounds.is_array());
+        CHECK(Json::parse(source.object(id))["presentation"]["bounds"].is_array());
+        if (std::abs(author["points"][0][1].get<double>()) < 85)
+            CHECK(bounds[2].get<double>() - bounds[0].get<double>() < 1);
+        auto positions = [&](auto&& self, Json const& value) -> void {
+            if (!value.is_array()) return;
+            if (!value.empty() && value[0].is_number()) { CHECK(value.size() == 3); return; }
+            for (auto const& child : value) self(self,child);
+        };
+        positions(positions,geometry["coordinates"]);
+        auto before = source.source(); source.replace(full.dump());
+        CHECK(source.source() == before);
+        auto converted = drawingToOrdinary(before);
+        CHECK(Json::parse(converted)["features"][0]["geometry"] == geometry);
+        source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},{"operations",Json::array({{{"type","convert"},{"id",id}}})}}.dump());
+        CHECK(Json::parse(source.source())["features"][0]["geometry"] == geometry);
+        source.replace(before); CHECK(source.source() == before);
+    }
+}
+
+TEST_CASE("Full export without controls remains ordinary geometry and foreign extensions survive", "[drawing][drawing-export]")
+{
+    DrawingSource source("compact-import");
+    insertObject(source,authored("polyline", {{0,0,10},{.1,.1,20}}));
+    auto full = Json::parse(source.exportGeoJson(true));
+    full["features"][0].erase("erdblick:drawing");
+    full["features"][0]["foreign"] = {{"points",{1,2,3}},{"surface","keep"}};
+    auto ordinary = full["features"][0];
+    auto unknown = ordinary; unknown["erdblick:drawing"] = {{"version",999},{"kind","polyline"},{"surface","foreign"}};
+    full["features"].push_back(unknown);
+    full["features"].push_back({{"type","Feature"},{"geometry",nullptr},{"properties",nullptr}});
+    source.replace(full.dump());
+    CHECK(Json::parse(source.source()) == full);
+    CHECK(Json::parse(source.exportGeoJson(true)) == full);
+    CHECK(Json::parse(source.rows(0,3))[0]["vertexCount"].get<size_t>() > 2);
+}
+
+TEST_CASE("Complete export limits do not invalidate compact source", "[drawing][drawing-export]")
+{
+    // Foreign root data occupies the byte budget without requiring a million-point fixture.
+    Json feature = {{"type","Feature"},{"properties",nullptr},{"geometry",nullptr},
+        {"erdblick:drawing",authored("polyline",{{0,0,0},{1,1,100}})}};
+    Json root = {{"type","FeatureCollection"},{"features",{feature}},
+        {"foreign",std::string(32U * 1024U * 1024U - 1024U, 'x')}};
+    auto text = root.dump();
+    REQUIRE(text.size() < 32U * 1024U * 1024U);
+    DrawingSource source("export-limit"); source.replace(text);
+    auto before = source.describe();
+    CHECK_THROWS_WITH(source.exportGeoJson(true), "Export: complete geometry exceeds 32 MiB; export compact drawing controls instead");
+    CHECK(source.source() == text);
+    CHECK(source.exportGeoJson(false) == text);
+    CHECK(source.describe() == before);
 }

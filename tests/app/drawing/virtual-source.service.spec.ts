@@ -153,6 +153,89 @@ function documentFixture() {
     return {docs, editors, service, workspace, owners, persistence, maps};
 }
 
+/** A supported full export with real native geometry, including the former generated surface cache. */
+function expandedDrawing(name = 'Survey'): string {
+    const authoring = {version:2,kind:'polygon',points:[[0,0,10],[.01,0,30],[0,.01,50]],measurements:{area:true}};
+    const shape = JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring})));
+    return JSON.stringify({type:'FeatureCollection',features:[{type:'Feature',geometry:shape.geometry,
+        properties:{name,color:'#20a6d2'},'erdblick:object':'survey-object','erdblick:drawing':shape.authoring}]});
+}
+
+describe('Compact drawing persistence and export', () => {
+    it('keeps source, history and saves compact while sharing a read-only complete export', async () => {
+        const f = documentFixture(), doc = await f.docs.create('geojson','Survey',expandedDrawing(),true);
+        const original = doc.draft, baseline = doc.baseline, target = f.docs.captureTarget(doc.mapId);
+        expect(original.length).toBeLessThan(1024);
+        expect(JSON.parse(original).features[0].geometry).toBeNull();
+        expect(JSON.parse(original).features[0]['erdblick:drawing'].surface).toBeUndefined();
+        const worker = vi.mocked(DrawingWorkerClient.prototype.request);
+        const before = worker.mock.calls.filter(([op]) => op.type === 'export').length;
+        const [full, repeated] = await Promise.all([f.docs.exportSource(doc,true),f.docs.exportSource(doc,true)]);
+        expect(full).toBe(repeated);
+        expect(worker.mock.calls.filter(([op]) => op.type === 'export')).toHaveLength(before+1);
+        expect(JSON.parse(full).features[0].geometry.type).toBe('Polygon');
+        expect(JSON.parse(full).features[0]['erdblick:drawing'].surface).toBeUndefined();
+        expect(doc.draft).toBe(original);expect(doc.baseline).toBe(baseline);
+        expect(f.docs.captureTarget(doc.mapId)).toEqual(target);expect(f.docs.dirty(doc)).toBe(false);
+        expect(f.docs.canHistory('undo')).toBe(false);
+        const row = (await f.service.rows(doc.mapId,0,1))[0], metrics = (await f.service.object(doc.mapId,row.id)).metrics;
+        await f.docs.objectEdit(doc,[{type:'set',id:row.id,path:'/properties/name',value:'Renamed'}]);
+        await f.docs.exportSource(doc,true);
+        expect(worker.mock.calls.filter(([op]) => op.type === 'export')).toHaveLength(before+2);
+        await f.docs.history('undo');expect(doc.draft).toBe(original);
+        await f.docs.history('redo');expect(JSON.parse(doc.draft).features[0].properties.name).toBe('Renamed');
+        expect(JSON.parse(doc.draft).features[0].geometry).toBeNull();
+        expect(await f.docs.save(doc)).toBe(true);
+        const stored = JSON.parse(localStorage.getItem('drawingDocumentData:'+doc.mapId)!);
+        expect(stored.source).toBe(doc.draft);expect(stored.draft).toBeUndefined();expect(stored.baseline).toBeUndefined();
+        const reopened = await f.docs.create('geojson','Reopened',full,true,{openEditor:false});
+        expect(JSON.parse(reopened.draft).features[0].geometry).toBeNull();
+        const reopenedRow = (await f.service.rows(reopened.mapId,0,1))[0];
+        expect((await f.service.object(reopened.mapId,reopenedRow.id)).metrics).toEqual(metrics);
+        await f.docs.objectEdit(doc,[{type:'convert',id:row.id}]);
+        expect(JSON.parse(doc.draft).features[0].geometry.type).toBe('Polygon');
+        await f.docs.history('undo');expect(JSON.parse(doc.draft).features[0].geometry).toBeNull();
+    });
+
+    it.each(['clean','dirty','invalid'])('normalizes %s recovery and its baseline before attaching history', async state => {
+        const mapId = 'drawing-'+crypto.randomUUID(), storage = new DrawingStorageService();
+        const full = expandedDrawing(), draft = state === 'invalid' ? '{"unfinished":' : state === 'dirty' ? expandedDrawing('Edited') : undefined;
+        storage.save({schemaVersion:3,mapId,name:'Recovery',saved:true,source:full,...(draft === undefined ? {} : {draft,baseline:full})});
+        const f = documentFixture();await f.docs.restore();
+        const doc = f.docs.documents.get(mapId)!;
+        expect(doc).toBeDefined();expect(doc.baseline.length).toBeLessThan(1024);
+        expect(f.docs.dirty(doc)).toBe(state !== 'clean');expect(f.docs.canHistory('undo')).toBe(false);
+        const record = JSON.parse(localStorage.getItem('drawingDocumentData:'+mapId)!);
+        expect(JSON.parse(record.source).features[0].geometry).toBeNull();
+        expect(record.baseline?.length ?? 0).toBeLessThan(1024);
+        if (state === 'invalid') { expect(doc.draft).toBe(draft);expect(record.draft).toBe(draft);expect(doc.error).not.toBe(''); }
+        else { expect(doc.draft.length).toBeLessThan(1024);expect(doc.error).toBe(''); }
+    });
+
+    it('resets the export option, rejects stale targets and suppresses cancelled downloads', async () => {
+        const f = documentFixture(), doc = await f.docs.create('geojson','Survey',expandedDrawing(),true);
+        const download = vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(() => undefined);
+        f.docs.beginExport(doc);expect(f.docs.exportCompleteGeometry).toBe(false);
+        f.docs.exportCompleteGeometry = true;
+        let finish!: (value:string) => void;
+        const exported = vi.spyOn(f.service,'exportSource').mockImplementation(() => new Promise(resolve => {finish=resolve;}));
+        const pending = f.docs.confirmExport();await vi.waitFor(() => expect(exported).toHaveBeenCalledOnce());
+        f.docs.cancelExport();finish(expandedDrawing());await pending;
+        expect(download).not.toHaveBeenCalled();expect(doc.saving).toBe(false);expect(f.docs.dirty(doc)).toBe(false);
+        exported.mockRestore();
+        f.docs.beginExport(doc);expect(f.docs.exportCompleteGeometry).toBe(false);
+        const row = (await f.service.rows(doc.mapId,0,1))[0];
+        await f.docs.objectEdit(doc,[{type:'set',id:row.id,path:'/properties/name',value:'Changed'}]);
+        const notify = vi.spyOn(f.docs,'notify');await f.docs.confirmExport();
+        expect(download).not.toHaveBeenCalled();expect(notify).toHaveBeenCalledWith('export',expect.stringContaining('Stale document'));
+        f.docs.cancelExport();f.docs.beginExport(doc);f.docs.exportCompleteGeometry=true;
+        const failure = vi.spyOn(f.service,'exportSource').mockRejectedValueOnce(new Error('Complete geometry exceeds export limits'));
+        await f.docs.confirmExport();expect(f.docs.exportTarget).toBeDefined();expect(download).not.toHaveBeenCalled();
+        failure.mockRestore();f.docs.exportCompleteGeometry=false;await f.docs.confirmExport();
+        expect(download).toHaveBeenCalledOnce();expect(f.docs.exportTarget).toBeUndefined();expect(f.docs.dirty(doc)).toBe(true);
+    });
+});
+
 describe('Drawing usability follow-up',()=>{
     it('does not turn retained placement controls into a cursor tail while editing helpers',async()=>{
         const f=toolFixture();await f.tools.newDocument();f.input.click(f.view,[0,0]);f.input.click(f.view,[.001,0]);await f.tools.pause();
@@ -815,7 +898,8 @@ describe('Measurement GeoJSON documents', () => {
         expect(geojson.type).toBe('FeatureCollection');
         expect(geojson.features).toHaveLength(1);
         expect(geojson.features[0]['erdblick:drawing'].measurements.distances).toBe(true);
-        expect(geojson.features[0].geometry.type).toBe('MultiLineString');
+        expect(geojson.features[0].geometry).toBeNull();
+        expect((await first.service.rows(doc.mapId,0,1))[0].geometryType).toBe('MultiLineString');
         expect(first.service.sources.has(doc.mapId)).toBe(true);
         const second = documentFixture(); await second.docs.restore();
         expect(second.docs.documents.get(doc.mapId)?.draft).toBe(doc.draft);
@@ -957,7 +1041,8 @@ describe('Drawing tool geometry', () => {
         expect(docs.documents.size).toBe(1);
         const pen = [...docs.documents.values()][0];
         expect(JSON.parse(pen.draft).features).toHaveLength(3);
-        expect(JSON.parse(pen.draft).features[2].geometry.type).toBe('LineString');
+        expect(JSON.parse(pen.draft).features[2].geometry).toBeNull();
+        expect((await service.rows(pen.mapId,0,3))[2].geometryType).toBe('LineString');
     });
 });
 
@@ -1205,7 +1290,8 @@ it('edits one vertex height provisionally and continues the same free 3D polygon
     views.drawingInput!.click(view,[11,48.001,140]);await tools.pause();
     const feature=JSON.parse(doc.draft).features[0];
     expect(feature['erdblick:objectId']).toBe(id);expect(feature['erdblick:drawing'].points).toHaveLength(4);
-    expect(feature['erdblick:drawing'].surface.triangles.length).toBeGreaterThan(0);
+    expect(feature['erdblick:drawing'].surface).toBeUndefined();
+    expect(JSON.parse(coreLib.drawingEvaluate(JSON.stringify({authoring:feature['erdblick:drawing']}))).surface.triangles.length).toBeGreaterThan(0);
     expect(tools.areaSquareMeters).toBeGreaterThan(0);
     expect(await f.docs.save(f.docs.activeDocument!)).toBe(true);
     expect(f.service.sources.get(doc.mapId)?.hidden).toBe(false);

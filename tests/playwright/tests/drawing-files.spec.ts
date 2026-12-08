@@ -212,6 +212,7 @@ test('saves converted GeoJSON locally and downloads only through Export', async 
     expect(downloads).toEqual([]);
     const downloadPromise = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
+    await page.getByTestId('drawing-export-confirm').click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe('dropped.geojson');
     const saved = JSON.parse(await readFile((await download.path())!, 'utf8'));
@@ -506,8 +507,9 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
         expect(collection.features.every((feature: {properties: {color: string}}) => feature.properties.color === pickedColor)).toBe(true);
     }
     const features = JSON.parse(results[0].source).features;
-    expect(features.filter((f: any) => f.geometry.type === 'Polygon')).toHaveLength(3);
-    expect(features.some((f: any) => f['erdblick:drawing'].kind === 'polyline' && f.geometry.type === 'LineString')).toBe(true);
+    expect(features.every((f: any) => f.geometry === null)).toBe(true);
+    expect(features.filter((f: any) => ['polygon','ellipse'].includes(f['erdblick:drawing'].kind))).toHaveLength(3);
+    expect(features.some((f: any) => f['erdblick:drawing'].kind === 'polyline')).toBe(true);
     expect(renderErrors).toEqual([]);
     await page.reload(); await waitForAppReady(page);
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(1);
