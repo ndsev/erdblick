@@ -132,8 +132,9 @@ On desktop, the panel grows to accommodate wider control rows and can also be re
 !!! note "Map grouping is controlled by map IDs"
     Slash-separated `mapId` values create group nodes in the layer tree. For example, `NDS.Live/Europe` places `Europe` under the parent group `NDS.Live`.
 
-Filtering for a style or layer keeps its owning ancestors visible, so the
-result still has enough context to operate safely:
+The **Filter maps, layers, and options** field stays at the bottom of the panel
+while the map tree scrolls. Filtering for a style or layer keeps its owning
+ancestors visible, so the result still has enough context to operate safely:
 
 ![Maps and Layers filtered to the Grid traffic layer](screenshots/02-maps-filter-traffic.png)
 
@@ -218,7 +219,7 @@ For the feature workflow, continue with the [Feature Inspection Guide](erdblick-
 
 ## Search, Jump, and History
 
-`Ctrl+K` focuses the search panel. It combines:
+`Ctrl+K` focuses the search panel and brings it above other panels. It combines:
 
 - jump actions for coordinates, tiles, feature IDs, and SourceData
 - feature search using Simfil expressions

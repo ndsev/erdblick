@@ -96,22 +96,6 @@ const MAP_FILTER_DELAY_MS = 300;
             <p-button class="close-maps-button" icon="pi pi-times" severity="secondary" (click)="closeMapsPanel()"
                       (mousedown)="$event.stopPropagation()"/>
             <ng-container *ngIf="mapTreeView$ | async as mapTreeView">
-            <div class="map-filter" data-testid="map-filter">
-                <p-iconfield class="input-container">
-                    <p-inputicon class="pi pi-filter"/>
-                    <input class="filter-input" data-testid="map-filter-input" type="text" pInputText
-                           placeholder="Filter maps, layers, and options"
-                           aria-label="Filter maps, layers, and options"
-                           [ngModel]="mapFilterText"
-                           (ngModelChange)="updateMapFilter($event)"
-                           (keydown.escape)="clearMapFilter(); $event.stopPropagation()"/>
-                    @if (mapFilterText) {
-                        <i onEnterClick class="pi pi-times clear-icon" data-testid="map-filter-clear"
-                           role="button" tabindex="0" aria-label="Clear map filter"
-                           (click)="clearMapFilter()"></i>
-                    }
-                </p-iconfield>
-            </div>
             <p-accordion data-testid="map-tabs" [(value)]="mapAccordionValue" [multiple]="true">
                 @for (index of viewIndices; track index) {
                     <p-accordion-panel class="map-tab" [value]="index" [attr.data-testid]="getMapTabTestId(index)">
@@ -614,6 +598,22 @@ const MAP_FILTER_DELAY_MS = 300;
                         </span>
                 </p-button>
             }
+            <div class="map-filter" data-testid="map-filter">
+                <p-iconfield class="input-container">
+                    <p-inputicon class="pi pi-filter"/>
+                    <input class="filter-input" data-testid="map-filter-input" type="text" pInputText
+                           placeholder="Filter maps, layers, and options"
+                           aria-label="Filter maps, layers, and options"
+                           [ngModel]="mapFilterText"
+                           (ngModelChange)="updateMapFilter($event)"
+                           (keydown.escape)="clearMapFilter(); $event.stopPropagation()"/>
+                    @if (mapFilterText) {
+                        <i onEnterClick class="pi pi-times clear-icon" data-testid="map-filter-clear"
+                           role="button" tabindex="0" aria-label="Clear map filter"
+                           (click)="clearMapFilter()"></i>
+                    }
+                </p-iconfield>
+            </div>
             </ng-container>
         </app-dialog>
         <p-menu #menu [model]="toggleMenuItems" [popup]="true" [baseZIndex]="1000"
