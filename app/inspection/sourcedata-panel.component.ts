@@ -223,7 +223,8 @@ export class SourceDataPanelComponent implements OnDestroy, RetainedTileExpiryOw
                 this.tileStream.updateRetainedTileExpiry(
                     this, partitionKey(partition), this.valueEpoch, error.expiresAtMs);
             }
-            const message = `${error}`;
+            const message = error instanceof Error ? error.message : String(error);
+            console.error("Could not load source-data inspection.", error);
             if (renewal && this.treeData.length) {
                 this.staleErrorMessage = message;
                 this.error.emit(message);

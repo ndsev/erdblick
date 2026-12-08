@@ -308,7 +308,7 @@ describe("ViewLayerController", () => {
         controller.lastInteractionViewportSignature = "unchanged";
         controller.interactionViewportSignature = () => "unchanged";
         controller.occupancyChanged = {next: vi.fn()};
-        controller.diagnostics = {notifyChanged: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn(), notifyTileChanged: vi.fn()};
         controller.renderService = {pointCloudPolicy: {enabled: true}};
 
         controller.reconcile();
@@ -326,7 +326,7 @@ describe("ViewLayerController", () => {
         controller.disposed = false;
         controller.sceneHandle = null;
         controller.occupancyChanged = {next: vi.fn()};
-        controller.diagnostics = {notifyChanged: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn(), notifyTileChanged: vi.fn()};
         controller.renderService = {pointCloudPolicy: {enabled: true}};
         controller.pendingVisualizationRenders = new Set();
         controller.localInteractionVisualizationsWithOverlays = new Set();
@@ -557,7 +557,7 @@ describe("ViewLayerController", () => {
         controller.styledLayers = new Map();
         controller.applyLocalInteractionOverlays = vi.fn();
         controller.scheduleInteractionPresenceReconcile = vi.fn();
-        controller.diagnostics = {notifyChanged: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn(), notifyTileChanged: vi.fn()};
         controller.renderService = {pointCloudPolicy: {enabled: true}};
         controller.releaseRegularFallbackWhenReady = vi.fn();
 
@@ -758,7 +758,7 @@ describe("ViewLayerController", () => {
             .toHaveBeenCalledWith(target);
     });
 
-    it("keeps exact fallback eligible across visibility and level changes", () => {
+    it("keeps hidden sublayer fallback inside its visible map", () => {
         const controller = Object.create(
             ViewLayerController.prototype
         ) as any;
@@ -776,9 +776,11 @@ describe("ViewLayerController", () => {
         controller.mapInfo = {
             mapgetLayer: vi.fn(() => mapgetLayer),
             maps: {
+                maps: new Map([[mapgetLayer.mapId, {visible: [true, false]}]]),
                 getMapLayerVisibility: vi.fn(() => false)
             }
         };
+        controller.styledLayers = new Map();
         controller.viewState = {
             getEffectiveMapLayerLevel: vi.fn(() => 12)
         };
@@ -791,6 +793,10 @@ describe("ViewLayerController", () => {
             .not.toHaveBeenCalled();
         expect(controller.viewState.getEffectiveMapLayerLevel)
             .not.toHaveBeenCalled();
+        controller.viewIndex = 1;
+        expect(controller.resolveInteractionTargetLayer({mapTileKey: "tile", featureId: "Lane.545379780.75"})).toBeNull();
+        controller.styledLayers.set("search", {layer: {identity: {presentationKind: "search", mapId: mapgetLayer.mapId, layerId: "Lane"}}});
+        expect(controller.resolveInteractionTargetLayer({mapTileKey: "tile", featureId: "Lane.545379780.75"})).not.toBeNull();
     });
 
     it("reuses immutable interaction planning across hover targets", () => {

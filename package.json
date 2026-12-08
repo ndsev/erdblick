@@ -1,6 +1,6 @@
 {
   "name": "erdblick",
-  "version": "2026.5.0",
+  "version": "2026.6.0",
   "scripts": {
     "ng": "ng",
     "generate:viewer-actions": "node tools/build-viewer-actions.mjs",
@@ -50,6 +50,7 @@
     "@fontsource-variable/inter": "^5.2.8",
     "@fontsource/inter": "^5.2.8",
     "@loaders.gl/textures": "file:vendor/loaders-gl/loaders.gl-textures-4.4.5-erdblick-no-texture-compressor.tgz",
+    "@loaders.gl/wms": "4.4.4",
     "@ndsev/ndslive-math": "^1.0.0",
     "@primeng/themes": "^21.0.4",
     "codemirror": "^6.0.2",

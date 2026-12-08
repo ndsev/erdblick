@@ -186,9 +186,9 @@ export class AppComponent implements AfterViewInit, OnDestroy {
         this.detachDialogDragEndListener?.();
     }
 
-    /** Keeps dialogs and the omnibar wrapper in a deterministic z-order based on focus clicks. */
+    /** Keeps mouse and keyboard activation in the same dialog/omnibar stacking order. */
     private bindDialogFocusStacking() {
-        const handler = (event: MouseEvent) => {
+        const handler = (event: Event) => {
             const target = event.target as HTMLElement | null;
             if (!target) {
                 return;
@@ -218,8 +218,10 @@ export class AppComponent implements AfterViewInit, OnDestroy {
             }
         };
         document.addEventListener('mousedown', handler, true);
+        document.addEventListener('focusin', handler, true);
         this.detachDialogFocusListener = () => {
             document.removeEventListener('mousedown', handler, true);
+            document.removeEventListener('focusin', handler, true);
         };
     }
 

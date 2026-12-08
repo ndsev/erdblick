@@ -7,6 +7,9 @@ Inspection is the fastest way to understand a selected feature in erdblick. Each
 Click a panel title to lock its selection while exploring another feature.
 The unlocked panel shows the transient selection and is reused on the next click.
 Selection colors connect each inspection to its geometry on the map.
+In split view, a selection highlights views displaying its map or an associated
+search result. Equal feature IDs from different maps remain separate selections,
+with each inspector's color applied to its own geometry.
 
 <!-- mcp:
 title: "Select and inspect features"
@@ -49,6 +52,11 @@ When you keep several locked panels around, use consistent colors and titles so 
 
 While selection data is still pending, the dock opens an immediate loading
 shell instead of leaving the workspace without feedback.
+If a restored selection's map is absent, its docked or floating inspector stays
+open with `Could not open selection: map XYZ is currently not available.`
+Its saved identity is retained so it can resolve when the map returns. You can
+still close the inspector. A datasource that is still initializing keeps the
+loading state; transport, schema and missing-layer failures show their own cause.
 
 
 <!-- mcp:

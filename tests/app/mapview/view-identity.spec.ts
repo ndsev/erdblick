@@ -337,7 +337,7 @@ describe('logical view identity', () => {
         let finish!: (features: FeatureWrapper[]) => void;
         const inspection = new InspectionSelectionService(registry, { loadFeatures: () => new Promise(resolve => finish = resolve) } as never,
             views, { registerShortcut() { } } as never, messages as never, { run: (callback: () => void) => callback() } as never,
-            owners.inspectionState, owners.viewSettings);
+            owners.inspectionState, owners.viewSettings, owners.data);
         vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, targetHeight: 200, viewingDistance: 100 });
         const moves: unknown[] = [];
         views.moveToWgs84PositionTopic.subscribe(move => moves.push(move));
@@ -366,7 +366,7 @@ describe('logical view identity', () => {
         const wrapper = { featureTile: { tileId: 1, mapName: 'Map', layerName: 'Lane' } } as FeatureWrapper;
         const inspection = new InspectionSelectionService(registry, { loadFeatures: async () => [wrapper] } as never,
             views, { registerShortcut() { } } as never, messages as never, { run: (callback: () => void) => callback() } as never,
-            owners.inspectionState, owners.viewSettings);
+            owners.inspectionState, owners.viewSettings, owners.data);
         vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, targetHeight: 200, viewingDistance: 100 });
         const targets: number[] = [];
         views.moveToWgs84PositionTopic.subscribe(move => targets.push(move.targetView));

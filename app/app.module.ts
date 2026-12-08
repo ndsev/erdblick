@@ -1,3 +1,4 @@
+import { DiagnosticsLogService } from "./diagnostics/diagnostics-log.service";
 import {environment} from "./environments/environment";
 import { provideHttpClient, withFetch } from "@angular/common/http";
 import { inject, Injector, NgModule, provideAppInitializer } from "@angular/core";
@@ -187,6 +188,7 @@ const updateGlobalSpinner = (message: string) => {
 
 /** App initializer that loads config and then brings up the WASM core, styles, map data, and search state in order. */
 export const initializeServices = () => {
+    inject(DiagnosticsLogService).initialize();
     registerApplication(inject(Injector));
     const configService = inject(AppConfigService);
     const stateService = inject(AppStateService);

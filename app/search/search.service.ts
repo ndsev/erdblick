@@ -139,6 +139,7 @@ export class SearchService implements AppActionContributor {
     readonly progress: BehaviorSubject<FeatureSearchSession | null> = new BehaviorSubject<FeatureSearchSession | null>(null);
     readonly exportDialogRequest = new BehaviorSubject<FeatureSearchExportDialogRequest | null>(null);
     diagnosticsMessageLimit: number = 25;
+    private readonly loggedExecutionDiagnostics = new WeakMap<SearchResults, Set<string>>();
 
     private readonly searchSessions: RuntimeSearchSession[] = [];
     private locationMarkerGraphicUrl: string | null = null;
@@ -1399,7 +1400,7 @@ export class SearchService implements AppActionContributor {
                         );
                     } catch (error) {
                         const session = this.getInternalSession(definition.id);
-                        session?.results.errors.add(
+                        this.reportSearchError(session,
                             error instanceof Error ? error.message : String(error)
                         );
                         // Keep a complete previous presentation alive when an
@@ -1457,7 +1458,7 @@ export class SearchService implements AppActionContributor {
             message => {
                 const session = this.getInternalSession(definition.id);
                 if (session) {
-                    session.results.errors.add(message);
+                    this.reportSearchError(session, message);
                     this.progress.next(session);
                 }
             });
@@ -1574,6 +1575,7 @@ export class SearchService implements AppActionContributor {
     private clearSessionResultData(session: RuntimeSearchSession): void {
         this.pendingResultDataRebuildSessionIds.delete(session.id);
         session.results.clear();
+        this.loggedExecutionDiagnostics.delete(session.results);
     }
 
     /** Starts a fresh server progress run for a new query or mapget refresh. */
@@ -1582,6 +1584,8 @@ export class SearchService implements AppActionContributor {
         session.refresh = refresh;
         session.paused = session.definition.paused;
         session.results.beginRun(session.runId, session.paused);
+        session.results.errors.clear();
+        this.loggedExecutionDiagnostics.delete(session.results);
         session.startTime = Date.now();
         session.endTime = 0;
         session.timeElapsed = this.formatTime(0);
@@ -1730,6 +1734,7 @@ export class SearchService implements AppActionContributor {
             if (selected.length > 1) {
                 preparation.status = "needs-choice";
                 preparation.error = "Choose exactly one interpretation. Combined interpretations are not supported.";
+                this.reportSearchError(session, preparation.error);
                 this.progress.next(session);
                 return;
             }
@@ -1740,7 +1745,10 @@ export class SearchService implements AppActionContributor {
             const meaning = selectedId ? interpretations.get(selectedId) : undefined;
             if (!meaning) {
                 preparation.status = "needs-choice";
-                if (selected.length) preparation.error = "The saved interpretation is no longer declared. Choose an interpretation again.";
+                if (selected.length) {
+                    preparation.error = "The saved interpretation is no longer declared. Choose an interpretation again.";
+                    this.reportSearchError(session, preparation.error);
+                }
                 this.progress.next(session);
                 return;
             }
@@ -1843,6 +1851,7 @@ export class SearchService implements AppActionContributor {
             if (analysis.signature !== this.searchScopeAnalysisSignature(session.definition) || session.preparation !== preparation) return;
             preparation.status = analysis.waitingForSchema ? "waiting-for-schema" : "invalid";
             preparation.error = String(error);
+            if (!analysis.waitingForSchema) this.reportSearchError(session, preparation.error);
             session.schemaAnalysis = {...session.schemaAnalysis, status: analysis.waitingForSchema ? "pending" : "error", error: String(error)};
             this.progress.next(session);
         }
@@ -1971,15 +1980,32 @@ export class SearchService implements AppActionContributor {
         return `search_${Date.now()}_${++this.searchRunCounter}`;
     }
 
-    /**
-     * Aggregates all raw diagnostics blobs for the completed search that is still current in the UI.
-     */
+    /** Record an operational error once per run, independently of its UI lifetime. */
+    private reportSearchError(session: RuntimeSearchSession | undefined, message: string): void {
+        if (!session || session.results.errors.has(message)) return;
+        session.results.errors.add(message);
+        console.error(`Search '${session.id}': ${message}`);
+    }
+
+    /** Record warnings once per run, including searches without a rendered destination. */
+    private reportSearchWarning(session: RuntimeSearchSession, key: string, message: string): void {
+        const previous = this.loggedExecutionDiagnostics.get(session.results) ?? new Set<string>();
+        this.loggedExecutionDiagnostics.set(session.results, previous);
+        if (previous.has(key)) return;
+        previous.add(key);
+        console.warn(`Search '${session.id}': ${message}`);
+    }
+
+    /** Aggregate diagnostics for the current completed search, retaining all warnings in Logs. */
     private updateDiagnosticsForCompletedSearch(session: RuntimeSearchSession): void {
         const messages = coreLib.simfilGetDiagnostics(
             session.definition.query,
             Array.from(session.results.diagnosticsBlobs)
         );
         const executionMessages = Array.isArray(messages) ? messages : [];
+        for (const message of executionMessages) {
+            this.reportSearchWarning(session, JSON.stringify(message), message.message);
+        }
         session.results.diagnostics = executionMessages.slice(0, this.diagnosticsMessageLimit);
         this.progress.next(session);
     }
@@ -2105,7 +2131,7 @@ export class SearchService implements AppActionContributor {
             return;
         }
         if (event.type === "error") {
-            session.results.errors.add(event.message);
+            this.reportSearchError(session, event.message);
             this.progress.next(session);
             return;
         }
@@ -2135,6 +2161,9 @@ export class SearchService implements AppActionContributor {
         }
 
         const state = event.state;
+        if (state.error) this.reportSearchError(session, state.error);
+        for (const warning of state.warnings) this.reportSearchWarning(session,
+            JSON.stringify([state.mapTileKey, state.valueVersion, warning]), warning);
         const subsetBlob = state.subsetBlob;
         if (!subsetBlob) {
             return;
@@ -2144,7 +2173,7 @@ export class SearchService implements AppActionContributor {
             subsetBlob
         );
         if (!subset) {
-            session.results.errors.add(
+            this.reportSearchError(session,
                 `Failed to decode search subset '${state.mapTileKey}'.`
             );
             this.progress.next(session);
@@ -2175,7 +2204,7 @@ export class SearchService implements AppActionContributor {
         const resultCount = Math.max(0, Math.floor(Number(schema.entryCount ?? 0)));
         const spatialTileId = this.searchSpatialTileId(presentation, state);
         if (spatialTileId === null) {
-            session.results.errors.add(
+            this.reportSearchError(session,
                 `Search object '${state.mapTileKey}' has no discovery tile.`
             );
             this.progress.next(session);
@@ -2253,7 +2282,7 @@ export class SearchService implements AppActionContributor {
             subsetBlob
         );
         if (!subset) {
-            session.results.errors.add(
+            this.reportSearchError(session,
                 `Failed to decode search subset '${task.sourceTileKey}'.`
             );
             this.progress.next(session);
@@ -2344,7 +2373,7 @@ export class SearchService implements AppActionContributor {
             return;
         }
         if (status.error) {
-            session.results.errors.add(status.error);
+            this.reportSearchError(session, status.error);
         }
         const terminal =
             status.state === "Success" ||

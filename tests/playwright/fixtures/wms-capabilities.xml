@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<WMT_MS_Capabilities version="1.1.1"><Service><Name>WMS</Name><Title>Fixture</Title></Service>
+<Capability><Request><GetMap><Format>image/png</Format></GetMap></Request>
+<Layer><Name>BASEMAP</Name><Title>Fixture background</Title><SRS>EPSG:3857</SRS>
+<LatLonBoundingBox minx="-180" miny="-85" maxx="180" maxy="85"/></Layer></Capability></WMT_MS_Capabilities>

@@ -1264,8 +1264,25 @@ Rendering never depends on that complete inspection tile.
 
 ## Diagnostics and grid occupancy
 
+`DiagnosticsLogService` owns the bounded history shared by Logs, export and
+diagnostic badges. Initialize it before domain registration and config loading;
+performance sampling remains in `DiagnosticsDatasource`. Its console bridge and
+browser failure listeners preserve normal reporting and are removed on teardown.
+Contexts are detached and safely serialized, including errors and cycles.
+
+Every `InfoMessageService.show*` call records its occurrence before presentation
+suppression, toast deduplication or overflow. Changed message content records an
+update; unchanged refreshes and dismissal do not. Pass an error through the
+notification's `cause` option instead of also calling `console.error` for that
+same event. Source failures are recorded on catalogue transitions, and search
+errors/warnings are recorded by the search owner even without a rendered view.
+
 `ViewLayerDiagnosticsService` is a read-through registry of current
 presentations. It owns no subset/history cache.
+Tile warnings and errors are observed at value, render and terminal-request
+events, before snapshot sampling; movement, diagnostic pause and tile retirement
+cannot discard them. Deduplication follows the value or request generation so
+changed failures and later recurrences remain visible. Snapshot reads are pure.
 
 - Source `info()` statistics are inherited by `TileSubsetLayer` and
   deduplicated per source `MapTileKey`.

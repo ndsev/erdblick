@@ -171,9 +171,8 @@ export class MapStyleService implements AppActionContributor {
             this.removeActiveStyleEntry(importedStyleId);
             this.state.removeStyleVisibility(importedStyleId);
             this.importedStylesCount = Math.max(0, this.importedStylesCount - 1);
-            console.error("Could not persist imported style.", error);
             this.infoMessageService.showError(
-                `Could not save “${importedStyleId}” in browser storage. No style was created.`
+                `Could not save “${importedStyleId}” in browser storage. No style was created.`, {cause: error}
             );
             return undefined;
         }

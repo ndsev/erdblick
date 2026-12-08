@@ -78,6 +78,9 @@ export interface InspectionPanelModel<FeatureRepresentation> {
     loading?: boolean;
     /** Exact vertex selections whose original source partition could no longer be opened. */
     unavailablePoints?: string[];
+
+    /** Runtime-only failed resolution; saved identities remain in InspectionState. */
+    resolutionFailure?: {message: string; targets: TileFeatureId[]; catalogSignature: string};
 }
 
 /** Transient expansion state for one mounted inspection tree. */

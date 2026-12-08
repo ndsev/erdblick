@@ -40,13 +40,13 @@ function createDock(bridgeFirst: boolean) {
     });
     const bridge = new InspectionSelectionService(
         persistence,
-        { loadFeatures: () => loaded } as never,
+        { loadFeatures: () => loaded, parseMapPartitionKeySafe: () => ["Map", "Layer", {kind: "tile", id: 1}] } as never,
         {} as never,
         { registerShortcut: vi.fn() } as never,
         { showWarning: vi.fn() } as never,
         { run: (callback: () => unknown) => callback() } as never,
         owners.inspectionState,
-        owners.viewSettings
+        owners.viewSettings, owners.data
     );
     if (bridgeFirst) bridge.initialize();
 
@@ -115,7 +115,7 @@ describe("inspection dock lifetime", () => {
         expect(dock.container().dockedPanels[0].locked).toBe(true);
     });
 
-    it.each(["empty", "failed"])("collapses a terminal %s load while retaining durable selection", async outcome => {
+    it.each(["empty", "failed"])("keeps failures visible and collapses empty loads while retaining durable selection", async outcome => {
         const dock = createDock(true);
         const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
         dock.inspectionState.setSelection([target]);
@@ -126,9 +126,10 @@ describe("inspection dock lifetime", () => {
         await flushLoads();
 
         expect(dock.inspectionState.state.selection).toHaveLength(1);
-        expect(dock.bridge.selectionIdsTopic.value).toEqual([]);
-        expect(dock.container().dockedPanels).toEqual([]);
-        expect(dock.layout.state.isDockOpen).toBe(false);
+        expect(dock.bridge.selectionIdsTopic.value.flatMap(panel => panel.features)).toEqual([]);
+        expect(dock.container().dockedPanels).toHaveLength(outcome === "failed" ? 1 : 0);
+        expect(dock.layout.state.isDockOpen).toBe(outcome === "failed");
+        if (outcome === "failed") expect(dock.container().dockedPanels[0].resolutionFailure?.message).toBe("Feature unavailable");
         expect(errors).toHaveBeenCalledTimes(outcome === "failed" ? 1 : 0);
     });
 
