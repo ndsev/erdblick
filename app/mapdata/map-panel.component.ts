@@ -504,6 +504,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                              (focusin)="activateStyleOptionGroup(node, index)"
                                              (focusout)="deactivateStyleOptionGroup($event, node, index)">
                                         <span class="checkbox-entry oblique"
+                                              [pTooltip]="node.info.description" tooltipPosition="bottom" tooltipEvent="both"
                                               [ngClass]="{'disabled': !mapService.maps.getMapLayerVisibility(index, node.mapId, node.layerId)}">
                                             @if (node.type === 'Bool') {
                                             <p-checkbox
