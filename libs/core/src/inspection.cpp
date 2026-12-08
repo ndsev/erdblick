@@ -2327,7 +2327,7 @@ JsValue InspectionConverter::convertString(const std::string_view& f)
     auto translation = translatedFieldNames_.find(f);
     if (translation != translatedFieldNames_.end())
         return translation->second;
-    auto [newTrans, _] = translatedFieldNames_.emplace(f, JsValue(std::string(f)));
+    auto [newTrans, _] = translatedFieldNames_.emplace(std::string(f), JsValue(std::string(f)));
     return newTrans->second;
 }
 

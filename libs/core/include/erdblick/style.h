@@ -1,5 +1,7 @@
 #pragma once
 
+#include "string-hash.h"
+
 #include <cstdint>
 #include "buffer.h"
 #include "rule.h"
@@ -221,34 +223,6 @@ private:
     /** Cached rule-index tables for one concrete feature type. */
     struct RuleIndexCacheEntry {
         std::array<std::array<RuleIndexList, kLodCount>, kHighlightModeCount> byModeAndLod{};
-    };
-
-    /** Heterogeneous hash for the feature-type cache. */
-    struct TransparentStringHash {
-        using is_transparent = void;
-        size_t operator()(std::string_view value) const noexcept {
-            return std::hash<std::string_view>{}(value);
-        }
-        size_t operator()(std::string const& value) const noexcept {
-            return std::hash<std::string_view>{}(value);
-        }
-    };
-
-    /** Heterogeneous equality predicate for the feature-type cache. */
-    struct TransparentStringEqual {
-        using is_transparent = void;
-        bool operator()(std::string const& lhs, std::string const& rhs) const noexcept {
-            return lhs == rhs;
-        }
-        bool operator()(std::string_view lhs, std::string_view rhs) const noexcept {
-            return lhs == rhs;
-        }
-        bool operator()(std::string const& lhs, std::string_view rhs) const noexcept {
-            return std::string_view(lhs) == rhs;
-        }
-        bool operator()(std::string_view lhs, std::string const& rhs) const noexcept {
-            return lhs == std::string_view(rhs);
-        }
     };
 
     std::vector<FeatureStyleRule> rules_;

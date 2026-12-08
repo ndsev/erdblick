@@ -7,6 +7,7 @@
 #include <string_view>
 #include <unordered_map>
 #include "interop/js-object.h"
+#include "string-hash.h"
 #include "mapget/model/feature.h"
 #include "mapget/model/shapepoint.h"
 #include "sfl/small_vector.hpp"
@@ -340,7 +341,9 @@ public:
     std::vector<InspectionNode*> stack_ = {&root_};
     InspectionNode* current_ = &root_;
     std::shared_ptr<simfil::StringPool> stringPool_;
-    std::unordered_map<std::string_view, JsValue> translatedFieldNames_;
+    // Callers also pass temporary formatted feature IDs and JSON strings. Own cached
+    // names so formatting the next row cannot alter the key of a previous one.
+    std::unordered_map<std::string, JsValue, TransparentStringHash, std::equal_to<>> translatedFieldNames_;
     std::unordered_map<std::string_view, RelationTypeState> relationsByType_;
     mapget::TileFeatureLayer* tile_ = nullptr;
 };
