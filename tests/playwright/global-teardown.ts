@@ -123,48 +123,43 @@ function normalizeSourceMappedFilePath(repoRoot: string, sourcePath: string): st
     return null;
 }
 
-async function buildSourceMappedJsCoverage(
+async function mergeSourceMappedJsCoverage(
     repoRoot: string,
-    entries: V8JSCoverageEntry[]
-): Promise<CoverageMap | null> {
-    const coverageMap = createCoverageMap({});
-
-    for (const entry of entries) {
-        const scriptPath = resolveCoverageAssetPath(repoRoot, entry.url);
-        if (!scriptPath) {
-            continue;
-        }
-
-        const sourceMapPath = `${scriptPath}.map`;
-        if (!fs.existsSync(sourceMapPath)) {
-            continue;
-        }
-
-        const compiledSource = entry.source || entry.text || fs.readFileSync(scriptPath, 'utf8');
-        const sourceMap = JSON.parse(fs.readFileSync(sourceMapPath, 'utf8'));
-        const converter = v8ToIstanbul(scriptPath, 0, {
-            source: compiledSource,
-            sourceMap: { sourcemap: sourceMap }
-        });
-
-        await converter.load();
-        converter.applyCoverage(entry.functions || []);
-        const convertedCoverage = converter.toIstanbul();
-        for (const [convertedPath, fileCoverage] of Object.entries(convertedCoverage)) {
-            const normalizedPath = normalizeSourceMappedFilePath(repoRoot, convertedPath);
-            if (!normalizedPath) {
-                continue;
-            }
-            coverageMap.merge({
-                [normalizedPath]: {
-                    ...fileCoverage,
-                    path: normalizedPath
-                }
-            });
-        }
+    entry: V8JSCoverageEntry,
+    coverageMap: CoverageMap
+): Promise<void> {
+    const scriptPath = resolveCoverageAssetPath(repoRoot, entry.url);
+    if (!scriptPath) {
+        return;
     }
 
-    return coverageMap.files().length ? coverageMap : null;
+    const sourceMapPath = `${scriptPath}.map`;
+    if (!fs.existsSync(sourceMapPath)) {
+        return;
+    }
+
+    const compiledSource = entry.source || entry.text || fs.readFileSync(scriptPath, 'utf8');
+    const sourceMap = JSON.parse(fs.readFileSync(sourceMapPath, 'utf8'));
+    const converter = v8ToIstanbul(scriptPath, 0, {
+        source: compiledSource,
+        sourceMap: { sourcemap: sourceMap }
+    });
+
+    await converter.load();
+    converter.applyCoverage(entry.functions || []);
+    const convertedCoverage = converter.toIstanbul();
+    for (const [convertedPath, fileCoverage] of Object.entries(convertedCoverage)) {
+        const normalizedPath = normalizeSourceMappedFilePath(repoRoot, convertedPath);
+        if (!normalizedPath) {
+            continue;
+        }
+        coverageMap.merge({
+            [normalizedPath]: {
+                ...fileCoverage,
+                path: normalizedPath
+            }
+        });
+    }
 }
 
 function writeSourceMappedJsHtmlReport(covDir: string, coverageMap: CoverageMap): string {
@@ -430,26 +425,23 @@ function writeV8CoverageHtmlReport(summary: Summary, covDir: string): void {
  *
  * @param filePath Path to the NDJSON file.
  */
-async function loadNdjson<T>(filePath: string): Promise<T[]> {
+async function* readNdjson<T>(filePath: string): AsyncGenerator<T> {
     if (!fs.existsSync(filePath)) {
-        // No coverage file for this kind; treat as empty.
-        return [];
+        return;
     }
 
     // One QHD browser suite can collect more source text than V8 permits in a
     // single string. A line holds one script or stylesheet coverage record.
-    const records: T[] = [];
     const input = fs.createReadStream(filePath, {encoding: 'utf8'});
     const lines = createInterface({input, crlfDelay: Infinity});
     try {
         for await (const line of lines) {
-            if (line.trim()) records.push(JSON.parse(line) as T);
+            if (line.trim()) yield JSON.parse(line) as T;
         }
     } finally {
         lines.close();
         input.destroy();
     }
-    return records;
 }
 
 /**
@@ -459,17 +451,19 @@ async function loadNdjson<T>(filePath: string): Promise<T[]> {
  *
  * @param entries Raw V8 JS coverage entries emitted by Chromium.
  */
-function computeJsStats(entries: V8JSCoverageEntry[]): {
-    totalBytes: number;
-    usedBytes: number;
-    pct: number;
-    byScript: Record<string, CoverageStats>;
-} {
+async function collectJsCoverage(
+    entries: AsyncIterable<V8JSCoverageEntry>,
+    repoRoot: string,
+    sourceMapped: CoverageMap
+): Promise<{stats: Summary['js']; entryCount: number}> {
+    let entryCount = 0;
     let totalBytes = 0;
     let usedBytes = 0;
     const byScript: Record<string, CoverageStats> = {};
 
-    for (const entry of entries) {
+    for await (const entry of entries) {
+        entryCount++;
+        await mergeSourceMappedJsCoverage(repoRoot, entry, sourceMapped);
         // Prefer the original source text when available.
         const source = (entry && (entry.source || entry.text)) || '';
         const len = source.length;
@@ -541,24 +535,22 @@ function computeJsStats(entries: V8JSCoverageEntry[]): {
     }
 
     return {
-        totalBytes,
-        usedBytes,
-        pct: totalBytes ? (usedBytes * 100) / totalBytes : 0,
-        byScript
+        stats: {totalBytes, usedBytes, pct: totalBytes ? (usedBytes * 100) / totalBytes : 0, byScript},
+        entryCount
     };
 }
 
-function computeCssStats(entries: V8CSSCoverageEntry[]): {
-    totalBytes: number;
-    usedBytes: number;
-    pct: number;
-    byStylesheet: Record<string, CoverageStats>;
-} {
+async function collectCssCoverage(entries: AsyncIterable<V8CSSCoverageEntry>): Promise<{
+    stats: Summary['css'];
+    entryCount: number;
+}> {
+    let entryCount = 0;
     let totalBytes = 0;
     let usedBytes = 0;
     const byStylesheet: Record<string, CoverageStats> = {};
 
-    for (const entry of entries) {
+    for await (const entry of entries) {
+        entryCount++;
         // CSS coverage only exposes `text` and ranges.
         const text = (entry && entry.text) || '';
         const len = text.length;
@@ -609,10 +601,8 @@ function computeCssStats(entries: V8CSSCoverageEntry[]): {
     }
 
     return {
-        totalBytes,
-        usedBytes,
-        pct: totalBytes ? (usedBytes * 100) / totalBytes : 0,
-        byStylesheet
+        stats: {totalBytes, usedBytes, pct: totalBytes ? (usedBytes * 100) / totalBytes : 0, byStylesheet},
+        entryCount
     };
 }
 
@@ -629,20 +619,16 @@ async function writeV8CoverageSummary(): Promise<void> {
         ? path.resolve(process.env['EB_PLAYWRIGHT_COVERAGE_DIR'])
         : path.join(repoRoot, 'coverage', 'playwright');
 
-    const jsEntries = await loadNdjson<V8JSCoverageEntry>(
-        path.join(covDir, 'v8-js-coverage.ndjson')
+    // Process each observation before reading its successor. A run can append
+    // gigabytes of repeated bundle source even when the final report is small.
+    const sourceMappedCoverage = createCoverageMap({});
+    const {stats: js, entryCount: jsCount} = await collectJsCoverage(
+        readNdjson<V8JSCoverageEntry>(path.join(covDir, 'v8-js-coverage.ndjson')), repoRoot, sourceMappedCoverage
     );
-    const cssEntries = await loadNdjson<V8CSSCoverageEntry>(
-        path.join(covDir, 'v8-css-coverage.ndjson')
+    const {stats: css, entryCount: cssCount} = await collectCssCoverage(
+        readNdjson<V8CSSCoverageEntry>(path.join(covDir, 'v8-css-coverage.ndjson'))
     );
-
-    // If no coverage was collected at all, do not emit a summary.
-    if (!jsEntries.length && !cssEntries.length) {
-        return;
-    }
-
-    const js = computeJsStats(jsEntries);
-    const css = computeCssStats(cssEntries);
+    if (!jsCount && !cssCount) return;
 
     const combinedTotal = js.totalBytes + css.totalBytes;
     const combinedUsed = js.usedBytes + css.usedBytes;
@@ -657,8 +643,7 @@ async function writeV8CoverageSummary(): Promise<void> {
         }
     };
 
-    const sourceMappedCoverage = await buildSourceMappedJsCoverage(repoRoot, jsEntries);
-    if (sourceMappedCoverage) {
+    if (sourceMappedCoverage.files().length) {
         summary.sourceMappedJs = {
             generated: true,
             reportPath: writeSourceMappedJsHtmlReport(covDir, sourceMappedCoverage),
