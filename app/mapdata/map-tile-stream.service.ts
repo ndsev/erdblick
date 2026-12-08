@@ -39,6 +39,7 @@ import { MapDataService } from "./mapdata.service";
 import type { MapgetLayer } from "./mapget-layer.model";
 import {
     parseMapPartitionKey,
+    parseMapPartitionKeyOrNull,
     parsePartition,
     partitionJson,
     partitionKey,
@@ -1233,11 +1234,7 @@ export class MapTileStreamService implements OnDestroy {
     parseMapPartitionKeySafe(
         key: string
     ): [string, string, PartitionId] | null {
-        try {
-            return parseMapPartitionKey(coreLib, key);
-        } catch (_error) {
-            return null;
-        }
+        return parseMapPartitionKeyOrNull(coreLib, key);
     }
 
     get tilePipelinePaused(): boolean {
