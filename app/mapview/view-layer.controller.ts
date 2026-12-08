@@ -973,6 +973,7 @@ export class ViewLayerController {
             panels: this.inspection.selectionIdsTopic.getValue(),
             hovered: this.inspection.hoverIdsTopic.getValue(),
             styles: orderedStyles,
+            modes: coreLib.HighlightMode,
             remoteHoverAllowed: this.inspection.remoteHoverHighlightAllowed,
             plans: this.stylePlans,
             targetLayer: target => this.resolveInteractionTargetLayer(target),

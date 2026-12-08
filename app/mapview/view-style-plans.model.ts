@@ -6,7 +6,7 @@
 import type {FeatureLayerStyle, HighlightMode} from "../../build/libs/core/erdblick-core";
 import type {MapgetLayer} from "../mapdata/mapget-layer.model";
 import type {StyleFilterPlan} from "../mapdata/styled-mapget-layer.model";
-import type {ErdblickStyle} from "../mapstyle/mapstyle.model";
+import type {ErdblickStyle, FeatureStyleOptionWithStringType} from "../mapstyle/mapstyle.model";
 import {sipHash64Hex} from "../utils/hash.util";
 import {resolveDeckInteractionEffect, type DeckInteractionEffect} from "./deck/deck-interaction-effect.util";
 import {geometryDisplayPlan, type GeometryDisplaySelector} from "./geometry-display.model";
@@ -169,15 +169,16 @@ export function filterPlanSignature(plan: StyleFilterPlan): string {
  * when another style or level of detail previously left tiles waiting for a replacement.
  */
 export function regularReplacementSlot(
-    mapgetLayer: MapgetLayer,
-    style: ErdblickStyle,
+    mapgetLayer: Pick<MapgetLayer, "key">,
+    style: {id: string; options: readonly Pick<FeatureStyleOptionWithStringType, "id" | "restrictsPointRulesToSelection">[]},
     bindings?: Readonly<Record<string, unknown>>
 ): string {
     let slot = `${mapgetLayer.key}/regular/${style.id}`;
     if (bindings) {
         for (const option of style.options) {
-            if (option.restrictsPointRulesToSelection && bindings[option.id] === true)
+            if (option.restrictsPointRulesToSelection && bindings[option.id] === true) {
                 slot += `/selected/${encodeURIComponent(option.id)}`;
+            }
         }
     }
     return slot;

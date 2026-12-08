@@ -1,7 +1,6 @@
-import type {HighlightMode} from "../../build/libs/core/erdblick-core";
+import type {HighlightMode, MainModule} from "../../build/libs/core/erdblick-core";
 import {tileFeatureInteractionTargetsEqual} from "../inspection/feature-identity.model";
 import type {HoveredFeature, InspectionPanelModel, TileFeatureId} from "../inspection/inspection.model";
-import {coreLib} from "../integrations/wasm.adapter";
 import type {MapgetLayer} from "../mapdata/mapget-layer.model";
 import type {PartitionId} from "../mapdata/partition.model";
 import type {StyleFilterPlan} from "../mapdata/styled-mapget-layer.model";
@@ -61,6 +60,7 @@ interface ViewInteractionInputs {
     panels: readonly InspectionPanelModel<TileFeatureId>[];
     hovered: readonly HoveredFeature[];
     styles: readonly ErdblickStyle[];
+    modes: MainModule["HighlightMode"];
     remoteHoverAllowed: boolean;
     plans: ViewStylePlans;
     targetLayer: (target: TileFeatureId) => TargetLayer | null;
@@ -74,7 +74,7 @@ interface ViewInteractionInputs {
  * styles are shared by every panel inspecting the same feature. A directly
  * hovered vertex already has a yellow square and needs no feature hover wash.
  */
-function interactionGroups({panels, hovered}: ViewInteractionInputs): InteractionGroup[] {
+function interactionGroups({panels, hovered, modes}: ViewInteractionInputs): InteractionGroup[] {
     const selected = panels.flatMap(panel => panel.features);
     return [
         ...panels.map(panel => ({
@@ -82,11 +82,11 @@ function interactionGroups({panels, hovered}: ViewInteractionInputs): Interactio
             id: String(panel.id),
             color: panel.color,
             features: panel.features,
-            mode: coreLib.HighlightMode.SELECTION_HIGHLIGHT
+            mode: modes.SELECTION_HIGHLIGHT
         })),
-        {kind: "selected-feature", id: "hosts", features: selected, mode: coreLib.HighlightMode.NO_HIGHLIGHT},
+        {kind: "selected-feature", id: "hosts", features: selected, mode: modes.NO_HIGHLIGHT},
         {
-            kind: "hover", id: "current", mode: coreLib.HighlightMode.HOVER_HIGHLIGHT,
+            kind: "hover", id: "current", mode: modes.HOVER_HIGHLIGHT,
             features: hovered[0]?.vertexPosition ? [] : hovered.filter(target =>
                 !selected.some(feature => tileFeatureInteractionTargetsEqual(target, feature)))
         }
