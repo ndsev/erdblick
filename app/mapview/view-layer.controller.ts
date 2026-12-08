@@ -1,4 +1,4 @@
-import type {HighlightMode} from "../../build/libs/core/erdblick-core";
+import {planViewInteractions} from "./view-interaction-plan.model";
 import {type GeometryDisplaySelector} from "./geometry-display.model";
 import {createGeometryDisplayStyle} from "./geometry-display.presentation";
 import {GPU_BUFFER_EXHAUSTED_NOTICE} from "./gpu-buffer-notice.model";
@@ -10,7 +10,7 @@ import type { InfoMessageService } from "../diagnostics/info.service";
 import type {
     InspectionSelectionService
 } from "../inspection/inspection-selection.service";
-import type { InspectionPanelModel, TileFeatureId } from "../inspection/inspection.model";
+import type { TileFeatureId } from "../inspection/inspection.model";
 import { coreLib } from "../integrations/wasm.adapter";
 import type { FilterTileState } from "../mapdata/filter-tile-state.model";
 import type { HoverDetailService } from "../mapdata/hover-detail.service";
@@ -27,8 +27,7 @@ import { StyledMapgetLayer } from "../mapdata/styled-mapget-layer.presentation";
 import { type StyleFilterPlan, type StyledMapgetLayerEvent } from "../mapdata/styled-mapget-layer.model";
 import type { SearchService } from "../search/search.service";
 import { MAX_STYLE_LOD } from "../mapstyle/style-lod.model";
-import { parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
-import { sipHash64Hex } from "../utils/hash.util";
+import { parseFeatureInspectionTarget } from "../inspection/feature-identity.model";
 import type {
     StyleValidationReportService
 } from "../mapstyle/style-validation-report.service";
@@ -37,7 +36,7 @@ import type { ErdblickStyle } from "../mapstyle/mapstyle.model";
 import type { GpuSceneSnapshot } from "./deck/gpu-scene.visualization";
 import { GpuMaterialBufferExhaustedError } from "./deck/gpu-primitive-store.util";
 import { tileCoordinateOrigin } from "./deck/tile-coordinate-origin.util";
-import { INTERACTION_STYLE_ORDER_BASE, VIEW_VERTEX_STYLE_ORDER } from "./deck/tile-subset-interaction.model";
+import { VIEW_VERTEX_STYLE_ORDER } from "./deck/tile-subset-interaction.model";
 import {
     TileSubsetLayerRenderService
 } from "./deck/tile-subset-layer-render.service";
@@ -45,13 +44,7 @@ import {
     TileSubsetLayerVisualization,
     type TileSubsetInteractionOverlay
 } from "./deck/tile-subset-layer.visualization";
-import {
-    hasAuthoredInteractionHighlight,
-    interactionTargetKey,
-    planRemoteInteractionHighlights,
-    planSelectedFeaturePoints,
-    stylePlanForCoverage
-} from "./interaction-highlight-plan.util";
+import {stylePlanForCoverage} from "./interaction-highlight-plan.util";
 import {
     MapViewService,
     ViewRecalculationReason
@@ -976,262 +969,21 @@ export class ViewLayerController {
      * Whole-feature relation rules remain additive.
      */
     private reconcileHighlightLayers(orderedStyles: readonly ErdblickStyle[]): void {
-        const hovered = this.inspection.hoverIdsTopic.getValue();
-        const selectedTargets = this.inspection.selectionIdsTopic.getValue()
-            .flatMap(panel => panel.features);
-        const groups: Array<{
-            kind: "selection" | "hover" | "selected-feature";
-            id: string;
-            color?: string;
-            features: TileFeatureId[];
-            mode: HighlightMode;
-        }> = [
-                ...this.inspection.selectionIdsTopic.getValue().map(
-                    (panel: InspectionPanelModel<TileFeatureId>) => ({
-                        kind: "selection" as const,
-                        id: String(panel.id),
-                        color: panel.color,
-                        features: panel.features,
-                        mode: coreLib.HighlightMode.SELECTION_HIGHLIGHT
-                    })
-                ),
-                {
-                    // Several panels may inspect different vertices of the same host.
-                    // They share one set of ordinary, independently pickable point glyphs.
-                    kind: "selected-feature",
-                    id: "hosts",
-                    features: selectedTargets,
-                    mode: coreLib.HighlightMode.NO_HIGHLIGHT
-                },
-                {
-                    kind: "hover",
-                    id: "current",
-                    // The primary original vertex already has a crisp square. A tint on the
-                    // same glyph or a feature behind it would add a second hover indication.
-                    features: hovered[0]?.vertexPosition ? [] : hovered.filter(
-                        hovered => !selectedTargets.some(selected =>
-                            tileFeatureInteractionTargetsEqual(
-                                hovered,
-                                selected))),
-                    mode: coreLib.HighlightMode.HOVER_HIGHLIGHT
-                }
-            ];
-        const desired = new Map<string, {
-            mapgetLayer: MapgetLayer;
-            style: ErdblickStyle;
-            mode: HighlightMode;
-            presentationKind: "selection" | "hover" | "selected-feature";
-            presentationId: string;
-            options: Record<string, boolean | number | string>;
-            plan: StyleFilterPlan;
-            partitions: PartitionId[];
-            roots: Array<{ partition: PartitionId; featureId: string }>;
-            pointSourceId?: string;
-            styleOrder: number;
-            plannedLod: number;
-        }>();
-        const localOverlaysByLayer = new Map<
-            string,
-            Map<string, TileSubsetInteractionOverlay>
-        >();
-
-        for (const group of groups) {
-            const byLayer = new Map<string, {
-                mapgetLayer: MapgetLayer;
-                features: Array<TileFeatureId & { partition: PartitionId }>;
-            }>();
-            for (const feature of group.features) {
-                const resolved = this.resolveInteractionTargetLayer(feature);
-                if (!resolved) {
-                    continue;
-                }
-                const { mapgetLayer, partition } = resolved;
-                let entry = byLayer.get(mapgetLayer.key);
-                if (!entry) {
-                    entry = { mapgetLayer, features: [] };
-                    byLayer.set(mapgetLayer.key, entry);
-                }
-                if (!entry.features.some(candidate =>
-                    candidate.mapTileKey === feature.mapTileKey &&
-                    candidate.featureId === feature.featureId
-                )) {
-                    entry.features.push({ ...feature, partition });
-                }
+        const {desired, localOverlaysByLayer} = planViewInteractions({
+            panels: this.inspection.selectionIdsTopic.getValue(),
+            hovered: this.inspection.hoverIdsTopic.getValue(),
+            styles: orderedStyles,
+            remoteHoverAllowed: this.inspection.remoteHoverHighlightAllowed,
+            plans: this.stylePlans,
+            targetLayer: target => this.resolveInteractionTargetLayer(target),
+            hasLocalTarget: (layer, target) => this.hasLocalInteractionTarget(layer, target),
+            bindings: (layer, style) => this.styleBindings(layer, style),
+            styleLod: (layer, partition, style) => {
+                const level = partition.kind === "tile" ? Number(coreLib.getTileLevel(partition.id)) :
+                    this.viewState.getEffectiveMapLayerLevel(this.viewIndex, layer.mapId, layer.layerId);
+                return this.viewState.styleLod(this.viewIndex, level, style.featureLayerStyle);
             }
-
-            for (const { mapgetLayer, features } of byLayer.values()) {
-                for (let styleIndex = 0;
-                    styleIndex < orderedStyles.length;
-                    ++styleIndex) {
-                    const style = orderedStyles[styleIndex];
-                    const selectedHost = group.kind === "selected-feature";
-                    // Most styles have no selected-host rules. Skip their WASM plans,
-                    // option hashes and presence scans on ordinary selection changes.
-                    if (selectedHost && !style.options.some(option => option.restrictsPointRulesToSelection)) continue;
-                    if (!this.stylePlans.hasInteractionLayerAffinity(
-                        style,
-                        mapgetLayer.layerId
-                    )) {
-                        continue;
-                    }
-                    const bindings = this.styleBindings(mapgetLayer, style);
-                    if (selectedHost && !style.options.some(option =>
-                        option.restrictsPointRulesToSelection && bindings[option.id] === true)) continue;
-                    const options = group.color ? {...bindings, selectableFeatureHighlightColor: group.color} : bindings;
-                    const remoteAllowed = group.kind !== "hover" ||
-                        this.inspection.remoteHoverHighlightAllowed;
-                    const targetLevel = features[0].partition.kind === "tile"
-                        ? Number(coreLib.getTileLevel(
-                            features[0].partition.id
-                        ))
-                        : this.viewState.getEffectiveMapLayerLevel(
-                            this.viewIndex,
-                            mapgetLayer.mapId,
-                            mapgetLayer.layerId
-                        );
-                    // Selection work is bounded by the chosen hosts. Even with many tiles
-                    // on screen, use the detail level at which individual vertices are drawn.
-                    const plannedLod = selectedHost ? MAX_STYLE_LOD : this.viewState.styleLod(
-                        this.viewIndex,
-                        targetLevel,
-                        style.featureLayerStyle
-                    );
-                    const optionsSignature = sipHash64Hex(
-                        JSON.stringify(options)
-                    );
-                    const effect = selectedHost ? null : this.stylePlans.interactionEffect(
-                        style,
-                        group.mode,
-                        options,
-                        optionsSignature
-                    );
-                    const localTargetKeys = new Set(
-                        effect
-                            ? features
-                                .filter(feature =>
-                                    this.hasLocalInteractionTarget(
-                                        mapgetLayer,
-                                        feature
-                                    ))
-                                .map(interactionTargetKey)
-                            : []
-                    );
-                    let rawPlan: StyleFilterPlan | null = null;
-                    let remotePlans: ReturnType<
-                        typeof planRemoteInteractionHighlights
-                    > = [];
-                    if (remoteAllowed) {
-                        rawPlan = this.stylePlans.interactionFilterPlan(
-                            style,
-                            mapgetLayer,
-                            group.mode,
-                            plannedLod
-                        );
-                        if (rawPlan) {
-                            remotePlans = selectedHost
-                                ? planSelectedFeaturePoints(stylePlanForCoverage(rawPlan, options, "selected-feature"),
-                                    features, mapgetLayer.sourceId)
-                                : planRemoteInteractionHighlights(rawPlan, features, {localTargetKeys});
-                        }
-                    }
-                    if (effect) {
-                        const overlayId = [
-                            group.kind,
-                            group.id,
-                            style.id,
-                            styleVersion(style),
-                            optionsSignature
-                        ].join(":");
-                        let byId = localOverlaysByLayer.get(mapgetLayer.key);
-                        if (!byId) {
-                            byId = new Map();
-                            localOverlaysByLayer.set(mapgetLayer.key, byId);
-                        }
-                        for (const feature of features) {
-                            // An exact target already materialized by a regular
-                            // or search presentation uses the local compositor.
-                            // Authored geometry is the fallback only while that
-                            // target is absent from the retained scene. Relation
-                            // rules on a whole feature remain additive and do
-                            // not replace this local host-feature highlight.
-                            if (rawPlan &&
-                                hasAuthoredInteractionHighlight(
-                                    rawPlan,
-                                    feature
-                                ) &&
-                                !localTargetKeys.has(
-                                    interactionTargetKey(feature)
-                                )) {
-                                continue;
-                            }
-                            const existing = byId.get(overlayId);
-                            if (existing) {
-                                if (!existing.targets.some(target =>
-                                    interactionTargetKey(target) ===
-                                    interactionTargetKey(feature))) {
-                                    byId.set(overlayId, {
-                                        ...existing,
-                                        targets: [...existing.targets, feature]
-                                    });
-                                }
-                            }
-                            else {
-                                byId.set(overlayId, {
-                                    id: overlayId,
-                                    targets: [feature],
-                                    effect,
-                                    order: styleIndex +
-                                        (group.kind === "hover"
-                                            ? INTERACTION_STYLE_ORDER_BASE + 1_000
-                                            : INTERACTION_STYLE_ORDER_BASE)
-                                });
-                            }
-                        }
-                    }
-                    // StyledMapgetLayer plans are immutable. Presence changes
-                    // must therefore replace the remote owner even when the
-                    // interaction targets and style options did not change.
-                    for (const remotePlan of remotePlans) {
-                        if (remotePlan.sourceId !== undefined && remotePlan.sourceId !== mapgetLayer.sourceId) continue;
-                        const identitySignature = sipHash64Hex(JSON.stringify({
-                            filterPlan: remotePlan.plan,
-                            partitions: remotePlan.partitions,
-                            roots: remotePlan.roots,
-                            sourceId: remotePlan.sourceId,
-                            options
-                        }));
-                        const presentationId = [
-                            group.id,
-                            style.id,
-                            styleVersion(style),
-                            identitySignature
-                        ].join(":");
-                        const key = [
-                            mapgetLayer.key,
-                            group.kind,
-                            presentationId
-                        ].join("/");
-                        desired.set(key, {
-                            mapgetLayer,
-                            style,
-                            mode: group.mode,
-                            presentationKind: group.kind,
-                            presentationId,
-                            options,
-                            plan: remotePlan.plan,
-                            partitions: remotePlan.partitions,
-                            roots: remotePlan.roots,
-                            pointSourceId: remotePlan.sourceId,
-                            styleOrder: styleIndex +
-                                (group.kind === "hover"
-                                    ? INTERACTION_STYLE_ORDER_BASE + 1_000
-                                    : INTERACTION_STYLE_ORDER_BASE),
-                            plannedLod
-                        });
-                    }
-                }
-            }
-        }
+        });
 
         for (const [key, owned] of [...this.styledLayers]) {
             const kind = owned.layer.identity.presentationKind;
