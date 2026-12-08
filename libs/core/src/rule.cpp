@@ -943,26 +943,28 @@ bool FeatureStyleRule::forEachMatchingRule(
             return false;
         }
     }
-    // Attribute rows carry their names as metadata. Point-series rows have
-    // already passed the top-level selectors. Only a narrower child needs
-    // its occurrence's name or layer projected into the subset.
-    auto matchesAttribute = [&](auto const& regex, auto const& actual,
-                                std::string const& expression, bool bound) {
-        if (!regex || bound) return true;
-        if (actual) return std::regex_match(actual->begin(), actual->end(), *regex);
-        if (!context.pointSeriesRule) return false;
-        auto value = entryEvalFun.evaluate(expression);
-        if (!value.isa(simfil::ValueType::String)) return false;
-        auto const text = value.as<simfil::ValueType::String>();
-        return std::regex_match(text.begin(), text.end(), *regex);
+    // mapget has already applied the top-level point-series rule's two regexes.
+    // A child inheriting either selector can trust that match. A different child
+    // selector needs the occurrence name ($name) or its attribute layer ($layer).
+    auto const* channelRule = context.pointSeriesChannelRule;
+    auto matchesOccurrence = [&](auto const& pattern, auto const& rowName,
+                                 std::string const& projectedField, bool matchedByChannel) {
+        if (!pattern || matchedByChannel)
+            return true;
+        if (rowName)
+            return std::regex_match(rowName->begin(), rowName->end(), *pattern);
+        if (!channelRule)
+            return false;
+        auto value = entryEvalFun.evaluate(projectedField);
+        if (!value.isa(simfil::ValueType::String))
+            return false;
+        auto const text = value.stringView();
+        return std::regex_match(text.begin(), text.end(), *pattern);
     };
-    static const std::string nameField = "$name";
-    static const std::string layerField = "$layer";
-    auto const* binding = context.pointSeriesRule;
-    if (!matchesAttribute(attributeType_, context.attributeName, nameField,
-                          binding && attributeTypePattern_ == binding->attributeTypePattern_) ||
-        !matchesAttribute(attributeLayerType_, context.attributeLayer, layerField,
-                          binding && attributeLayerTypePattern_ == binding->attributeLayerTypePattern_)) {
+    if (!matchesOccurrence(attributeType_, context.attributeName, "$name",
+                           channelRule && attributeTypePattern_ == channelRule->attributeTypePattern_) ||
+        !matchesOccurrence(attributeLayerType_, context.attributeLayer, "$layer",
+                           channelRule && attributeLayerTypePattern_ == channelRule->attributeLayerTypePattern_)) {
         return false;
     }
     if (attributeValidityGeometry_ &&

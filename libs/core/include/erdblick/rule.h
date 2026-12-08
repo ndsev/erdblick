@@ -187,9 +187,10 @@ public:
         // and optional name participate in selecting the matching branch.
         std::optional<mapget::GeomType> sourceGeometryType;
         std::optional<std::string_view> sourceGeometryName;
-        /** mapget has already matched this rule's point-series binding. A child
-         * can narrow its attribute selectors against the projected occurrence. */
-        FeatureStyleRule const* pointSeriesRule = nullptr;
+        /** Top-level rule that supplied the request channel's attribute-name and
+         * layer regexes. Every decoded sample passed both. Children can further
+         * restrict those samples using the projected occurrence name and layer. */
+        FeatureStyleRule const* pointSeriesChannelRule = nullptr;
     };
 
     /**

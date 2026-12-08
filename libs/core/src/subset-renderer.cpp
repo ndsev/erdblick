@@ -1559,7 +1559,7 @@ void TileSubsetLayerRenderer::renderShapePoint(
         .featureType = featureId->typeId(),
         .sourceGeometryType = entry->sourceGeometryType(),
         .sourceGeometryName = geometryName,
-        .pointSeriesRule = binding.rules.front()->scope() == FeatureStyleRule::ShapePointAttribute
+        .pointSeriesChannelRule = binding.rules.front()->scope() == FeatureStyleRule::ShapePointAttribute
             ? binding.rules.front() : nullptr,
     };
     ProjectedEvalState hostState;

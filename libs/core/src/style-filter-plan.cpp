@@ -307,12 +307,12 @@ void collectFeatureTree(
  * Their colours, labels and other presentation fields use the terminal entry.
  */
 void collectEntryTree(FeatureStyleRule const& rule, ExpressionCollection& result,
-                      FeatureStyleRule const* pointSeriesRule = nullptr)
+                      FeatureStyleRule const* pointSeriesChannelRule = nullptr)
 {
-    if (pointSeriesRule) {
-        if (rule.attributeTypePattern() && rule.attributeTypePattern() != pointSeriesRule->attributeTypePattern())
+    if (pointSeriesChannelRule) {
+        if (rule.attributeTypePattern() && rule.attributeTypePattern() != pointSeriesChannelRule->attributeTypePattern())
             result.entry.append("$name");
-        if (rule.attributeLayerTypePattern() && rule.attributeLayerTypePattern() != pointSeriesRule->attributeLayerTypePattern())
+        if (rule.attributeLayerTypePattern() && rule.attributeLayerTypePattern() != pointSeriesChannelRule->attributeLayerTypePattern())
             result.entry.append("$layer");
     }
     for (auto const& [property, expression] : rule.expressionUses()) {
@@ -323,7 +323,7 @@ void collectEntryTree(FeatureStyleRule const& rule, ExpressionCollection& result
             false);
     }
     for (auto const& child : rule.subRules()) {
-        collectEntryTree(child, result, pointSeriesRule);
+        collectEntryTree(child, result, pointSeriesChannelRule);
     }
 }
 
