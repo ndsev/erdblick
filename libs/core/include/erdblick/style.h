@@ -239,7 +239,7 @@ private:
     std::optional<std::array<uint32_t, kLodCount - 1U>> lodThresholds_;
     uint32_t highlightModeMask_ = 0;
     std::array<std::optional<InteractionEffect>, 2> interactionEffects_{};
-    mutable std::unordered_map<std::string, RuleIndexCacheEntry, TransparentStringHash, TransparentStringEqual>
+    mutable std::unordered_map<std::string, RuleIndexCacheEntry, TransparentStringHash, std::equal_to<>>
         ruleIndicesByTypeCache_;
 };
 

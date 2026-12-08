@@ -82,8 +82,8 @@ rules:
     REQUIRE(parsed.isValid());
     CHECK(parsed.rules().size() == 3);
     REQUIRE(parsed.options().size() == 2);
-    CHECK(parsed.options().front().selectsFeatures_);
-    CHECK_FALSE(parsed.options().back().selectsFeatures_);
+    CHECK(parsed.options().front().restrictsPointRulesToSelection_);
+    CHECK_FALSE(parsed.options().back().restrictsPointRulesToSelection_);
     auto plan = planStyleFilter(parsed, *plannerLayerInfo(), FeatureStyleRule::NoHighlight, 7);
     REQUIRE(plan.valid);
     REQUIRE(plan.channels.size() == 3);
