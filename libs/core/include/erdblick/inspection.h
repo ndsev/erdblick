@@ -71,9 +71,10 @@ public:
         JsValue direction_;
         std::string geoJsonPath_;
         std::string nodeId_;
-        /** Only original Geometry coordinates can open a vertex. Synthetic validity points have no selector. */
+        /** The Geometry tree opens a vertex by its original geometry ordinal and vertex index.
+         * A point derived from an attribute validity has no such pair. */
         std::optional<std::pair<uint32_t, uint32_t>> shapePoint_;
-        /** Present on a decoded attribute value under its original vertex. */
+        /** Lets a picked arrow focus this occurrence, field and candidate under its original vertex. */
         std::optional<JsValue> sampleLocator_;
         /** Only these direct vertex children contribute a coordinate or a decoded reading to its summary. */
         enum class PointField : uint8_t { None, Coordinate, Measurement };

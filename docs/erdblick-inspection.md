@@ -72,7 +72,7 @@ The **selected lane** has a **120 km/h speed-limit attribute (2)**.
 The surrounding tree keeps identifiers, basic attributes, attribute layers,
 relations, and geometry together.
 
-The tree view mirrors the internal inspection model rather than a flattened table:
+The inspection tree groups fields by the feature schema. Use it to:
 
 - **Expand/collapse** sections according to the feature schema.
 - **Filter** by key or value without leaving the panel.
@@ -110,6 +110,45 @@ its resolved parent categories, including `Food` and `Top level`:
 
 ![Resolved multi-level NDS.Classic POI category hierarchy](screenshots/36-classic-poi-hierarchy.png)
 
+### Inspecting a vertex
+
+In **Maps & Styles**, turn on **Vertices** for a view that shows a Road or Lane.
+Click a square to open that vertex in **Geometry**. You can also select the
+feature, expand the named line under **Geometry**, and click a vertex number.
+This works with vertex display or the attribute style switched off. The panel
+header identifies the location, for example **geometry ADAS, vertex 3**.
+For an unnamed geometry it shows the geometry index. Hover over the geometry
+row to see all its vertices as filled squares. Hover over one vertex to see a
+single yellow square at its position.
+
+A collapsed vertex shows longitude, latitude and height first, followed by the
+attributes the datasource assigns at that vertex. Click a value bubble to reveal
+its field. For example, expand **curvature** to see the decoded value and unit.
+The badge names the owning attribute. The panel displays up to eight decimal
+places. Searches and GeoJSON exports use the original values. Feature-wide
+attributes such as road names are under **Attribute Layers**.
+
+If your layer offers a **Curvature/Slope** preset, its arrows point into the bend.
+A capped bar means measured zero curvature. A plain bar appears when slope is
+shown and curvature is missing or switched off. At a lane fork, one endpoint
+can have a curvature reading for each connecting lane. Click an arrow to focus
+its reading, even if another arrow has the same value. Expand that row to see
+`continuation` when the datasource identifies the connecting lane.
+
+Use **Open source record** on a reading to find its raw field in the owning
+attribute. When two attribute occurrences cover the vertex, each reading links
+to its own occurrence. For an interpolated speed of **70 km/h** halfway between **80** and
+**60 km/h**, the shortcut opens the preceding **80 km/h** sample. Expand the
+reading to see both contributors, their weights and their individual links.
+If the datasource supplies no resolvable record path, the shortcut opens the
+owning attribute.
+
+Point geometries share a preview of up to 256 coordinates per selected feature
+across its point-cloud clusters. A truncated geometry shows both its full count
+and its preview count. Use **Vertex index** to inspect a point beyond the
+preview. Lines, polygons and meshes list all their vertices. Exporting feature
+GeoJSON includes the full coordinates of every geometry.
+
 <!-- mcp:
 title: "Attribute validity inspection"
 keywords: ["validity", "COMPLETE", "range", "transition", "highlight", "attribute"]
@@ -129,12 +168,11 @@ already-suffixed identity supplied with mapTileKey is returned unchanged. The re
 loading inspection panel and does not certify that an arbitrary supplied index exists or that
 validity geometry has finished rendering.
 
-Hover an attribute to highlight its validities, or hover a validity row to highlight
-just that entry. If a property contains a validity reference, hovering the property
-highlights the referenced location. Hover its enclosing list to highlight the set
-of locations referenced inside that list, without including unreferenced assignment geometry
-or locations from another list. Two references to different entries remain
-distinct even if their positions coincide. A field name or tag alone is not a reference.
+Hover an attribute to highlight its validities, or hover a validity row to
+highlight that entry. A property with a typed validity reference highlights the
+location it identifies. Hovering its enclosing list highlights the entries
+referenced by that list. Two entries can have distinct references at the same
+position.
 
 The property retains its raw fields. A reference to an explicit point also shows
 its original coordinates and any SourceData link on the point geometry. The
@@ -144,9 +182,8 @@ follow the contributors back to their raw records.
 
 `COMPLETE` means the attribute applies to the complete referenced geometry or feature scope.
 
-Validity details can include a semantic geometry name when a validity refers
-to a particular geometry such as `centerline` or `boundary`. Geometry names
-describe the source model; they do not encode presentation fidelity.
+When a validity applies to a named geometry such as `centerline` or `boundary`,
+its details show that name. Open the corresponding geometry to inspect its vertices.
 
 Search result selections can point at the same validity targets. When a feature-search result was produced in attribute scope, selecting the result focuses the owning feature and highlights the matched attribute or validity when that target is available.
 
@@ -159,12 +196,10 @@ the inspection tree.
 
 ### Inspection data boundary
 
-Map rendering keeps only immutable filter subsets. When a panel needs the
-complete feature, erdblick requests that canonical ID through mapget's
-feature-restricted `/tiles` path. Cross-tile relation endpoints may first be
-resolved with `/locate`, then fetched from their owning tile. The complete
-feature wrapper is released with the inspection; it is never inserted into a
-viewport tile cache.
+Opening a panel loads the complete feature, including properties its map style
+leaves out. Following a relation can load a feature from another tile. Closing
+the last panel for that feature releases its inspection data. The
+[developer guide](erdblick-dev-guide.md#inspection) describes the requests.
 
 <!-- mcp:
 title: "Search from an inspected value"
@@ -244,43 +279,16 @@ If you jump from a feature node into SourceData, erdblick keeps the map/tile/lay
 
 Inspection is also a useful handoff tool:
 
-- **URL state** – open panels, lock state, sizes, colors, and SourceData selections are encoded in the URL and mirrored into local state.
+- **URL state** – a shared link restores panels, lock state, sizes, colors and SourceData selections. A picked curvature arrow reopens at its original vertex. Select the reading there from the current data. See [Sharing links](erdblick-url.md#sharing-links).
 - **Clipboard actions** – copy key/value pairs, search paths, or full GeoJSON snippets from the context menu.
 - **GeoJSON export** – export the current inspected selection as a GeoJSON FeatureCollection.
 - **Browser history** – the browser’s Back and Forward buttons walk through previous inspection layouts.
-
-Expand **Geometry** to see the original vertices. Each vertex shows **longitude**,
-**latitude** and **height** first, followed by its measurements. Click a bubble
-to reveal its field. The panel displays numbers with up to eight decimal places.
-GeoJSON exports and searches use the original values.
-
-Selecting a vertex shows its geometry name and vertex index in the panel header,
-for example **geometry ADAS, vertex 3**. An unnamed geometry uses its index.
-
-The badge on a measurement row names the owning attribute. **Open source record**
-jumps to the original array value that produced the reading. For an interpolated
-reading it opens the preceding sample along the profile. Click the vertex number
-and expand the measurement to see both samples, their weights and individual
-links. For example, a midpoint of **70 km/h** between **80** and **60 km/h**
-links directly to the **80 km/h** entry. Overlapping readings each link to their
-own occurrence. Ordinary attributes such as road names stay under **Attribute Layers**.
-
-Point geometries share a preview budget of 256 coordinates per selected feature,
-including features with several point-cloud clusters. A truncated geometry shows
-its full point count and how many coordinates are previewed. Lines, polygons and
-meshes list all their vertices. Use **Vertex index** to inspect a point outside
-the preview. Full feature GeoJSON is generated
-when you choose an export action; it includes all coordinates, including those
-omitted from the inspection preview.
 
 ## Tips
 
 - Use the color picker to encode meaning, for example "reference" vs. "candidate".
 - If panel state looks inconsistent, clear stored viewer properties and search history from Preferences.
 - Combine inspection with split view: keep a locked reference in one pane and continue exploring in the other.
-
-Between locked panels, dock/undock support, validity-aware hovering, and SourceData handoff, the inspection UI is intended to support serious debugging work without leaving the browser.
-
 
 ### Incoming relations
 

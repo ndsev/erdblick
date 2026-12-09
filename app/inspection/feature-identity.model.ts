@@ -12,7 +12,10 @@ const count = indexSchema;
 const maxSourceOrdinal = 0xffffffff;
 const sourceOrdinal = indexSchema.max(maxSourceOrdinal);
 
-/** Source ordinals distinguish even two equal readings from the same attribute. */
+/**
+ * The renderer and inspection tree share this locator within one vertex.
+ * The candidate index distinguishes equal readings of the same field on one occurrence.
+ */
 const sampleLocatorSchema = z.strictObject({
     attributeIndex: sourceOrdinal,
     fieldName: z.string().min(1),
@@ -286,7 +289,10 @@ export function stripShapePointSample(featureId: string): string {
         ? formatFeatureInspectionTarget({...target, sampleLocator: undefined}) : featureId;
 }
 
-/** Reopen the original vertex on the current source, even if several of its readings were selected. */
+/**
+ * Several selected readings on the same vertex share one saved panel entry.
+ * Keep the partition key so coincident vertices in different tiles reopen independently.
+ */
 export function persistedInspectionFeatures(features: TileFeatureId[]): TileFeatureId[] {
     if (!features.some(feature => feature.featureId.includes(":sample#"))) return features;
     const distinct = new Map<string, TileFeatureId>();

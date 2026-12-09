@@ -998,7 +998,7 @@ Keep the viewer open, inspect `/mcp` or the client's tool list in a fresh sessio
 and run the [control smoke test](#discover-and-verify-a-control). A saved entry
 alone does not establish successful model calls. Local-loopback addresses must
 be reachable from the agent's environment. For a container, VM or hosted service,
-use the [hosted authentication setup](../../mapget/docs/mapget-mcp.md#hosted-authentication)
+use the [hosted authentication setup](https://github.com/ndsev/mapget/blob/938a23dcc4868c614f243414e8fe3c996e1c1ecf/docs/mapget-mcp.md#hosted-authentication)
 and its configured public endpoint. Linux client evidence and user-reported
 Desktop/IDE smokes do not establish native Windows/macOS acceptance; the latter
 recipes are documentation-checked and covered by formatting tests.
@@ -1025,6 +1025,22 @@ Workers:
 3. return bounded GPU packet fragments plus the GLTF bridge;
 4. return exact `(channel ordinal, typed-entry ordinal)` pick refs;
 5. report attachment demand, issues, and timing.
+
+### WMS backgrounds
+
+When a 2D view selects a WMS background, `DeckBackground` configures a
+loaders.gl `WMSImageSource` with the service URL, layer names, WMS parameters
+and request headers. Deck's experimental `WMSLayer` checks its input with
+`instanceof ImageSource`. The loaders.gl 4.4 WMS source extends
+`DataSource` and implements the required methods. `DeckWmsImageSource` extends the runtime
+`ImageSource` imported from `@loaders.gl/wms` and delegates `getMetadata`
+and `getImage` to the configured source. This keeps capabilities parsing,
+authentication and image decoding in loaders.gl.
+
+When updating either dependency, run `tests/playwright/tests/wms-background.spec.ts`.
+It verifies that the map paints the returned image, a pan requests new bounds,
+the configured headers reach the service, and a switch to 3D and back restores
+the imagery.
 
 ### Native record storage and packet encoding
 
@@ -1260,7 +1276,23 @@ Inspection then:
 4. exposes temporary `InspectionFeatureTile` wrappers;
 5. releases complete feature data when no panel needs it.
 
-Rendering never depends on that complete inspection tile.
+Viewport rendering keeps its immutable filter subsets. The inspection panel
+owns the complete feature for as long as it needs to display it.
+
+A shape-point pick identifies the source partition, datasource, host feature,
+geometry ordinal and original vertex index. A `shapepoint-attribute` row also
+carries a `sampleLocator` with `attributeIndex`, `fieldName` and
+`candidateIndex`. The renderer groups tangent strokes at the same vertex so
+they can be picked separately. The inspection tree matches the picked locator
+to its value row. Two equal curvature readings can therefore open different
+source records. An interpolated reading has one locator and can link to both
+of its contributors.
+
+When saving a panel, `persistedInspectionFeatures()` strips the reading locator.
+Several selected readings on one vertex in one source partition become one URL
+entry. On restore, inspection opens that vertex and reads its current attributes.
+The [inspection walkthrough](erdblick-inspection.md#inspecting-a-vertex) shows
+the two entry points on the map and in the Geometry tree.
 
 ## Diagnostics and grid occupancy
 
@@ -1491,8 +1523,8 @@ removed with abort signals; outstanding owned work is cancelled on app teardown.
 
 The browser bridge accepts JSON and finite SSE MCP responses, limits request and
 response sizes, checks response IDs, and passes cancellation to `fetch`. The server
-rechecks permissions on every call. See [mapget's browser endpoint](../../mapget/docs/mapget-mcp.md#browser-native-webmcp)
-for reverse-proxy and permission configuration.
+rechecks permissions on every call. For reverse-proxy and permission configuration,
+see [mapget's browser endpoint](https://github.com/ndsev/mapget/blob/938a23dcc4868c614f243414e8fe3c996e1c1ecf/docs/mapget-mcp.md#browser-native-webmcp).
 
 Run the browser-native regression with an installed WebMCP-capable Chrome:
 

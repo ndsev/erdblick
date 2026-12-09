@@ -127,7 +127,18 @@ Use the **Maps & Layers** panel to:
 - choose background imagery, its opacity, and the solid map colour for each view
 - add the right-hand split view for side-by-side comparison
 
-Each view header groups four display buttons. Use **Vertices**, **Digitization direction**, **Background**, and **Tile Grid** to toggle each setting independently. The chevron at the end opens **Map display settings**, where **Off**, **XYZ**, and **NDS** select the grid in one row. The background colour sits beside imagery opacity and stays available when imagery is off. Imagery credits appear on the map. **More settings** opens General Preferences.
+The four buttons in each view header control its **Vertices**, **Digitization
+direction**, **Background** and **Tile Grid**. Turn on **Vertices** to see
+square handles on the geometries drawn in that view. Click a square to
+[inspect its coordinates and attributes](erdblick-inspection.md#inspecting-a-vertex).
+Turn on **Digitization direction** to add forward arrows to styled lines.
+An arrow specified by the stylesheet keeps its configured direction or visibility.
+
+Open the chevron for **Map display settings**. Turn off **Show occluded vertices**
+to hide handles behind other geometry. Choose **Off**, **XYZ** or **NDS** for
+the grid. The background colour beside imagery opacity also applies when imagery
+is off. Imagery credits appear on the map. **More settings** opens General
+Preferences.
 
 On desktop, the panel grows to accommodate wider control rows and can also be resized. Its width is capped by the viewport; horizontal scrolling is retained only as the narrow-screen or exceptionally-wide-content fallback.
 

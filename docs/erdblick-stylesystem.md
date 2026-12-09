@@ -312,15 +312,15 @@ Compatible rules can share a channel, whose `style-rules` indices retain their
 independent presentation behavior. Channels carry the geometry and projected scalar
 expressions needed to evaluate their rule trees.
 
-The planner separates:
+Mapget compiles each expression against the schema for the row it reads:
 
-- `featureFilter`: root-feature admission;
-- `entryFilter`: attribute/relation terminal admission;
-- `featureFields`: expressions evaluated on the feature;
-- `entryFields`: expressions evaluated on the terminal context.
+- `featureFilter` selects host features.
+- `entryFilter` selects attributes, relations, original vertices or individual point-series readings within a host, according to the rule's scope.
+- `featureFields` projects values from the host feature.
+- `entryFields` projects values from the selected entry.
 
-Mapget schema-compiles all four lists in their real contexts. Styles do not use
-search-query normalization.
+Use the SIMFIL expression you want to evaluate. The query rewrites offered by
+Feature Search apply only to searches.
 
 <!-- mcp:
 keywords: [feature scope, attribute scope, relation scope, shapepoint, shapepoint-attribute, attribute-point-series-field, vertex, curvature, slope]
@@ -336,8 +336,8 @@ hint: "Use shapepoint to draw or label original vertices of a named source geome
 - `shapepoint` for each original vertex of the selected source geometry.
 - `shapepoint-attribute` for each reading of a schema-declared point-series field at an original vertex.
 
-Nested `first-of`/`all-of` rules may not change scope. A single channel never
-mixes feature and attribute terminal rows.
+Nested `first-of` and `all-of` branches inherit the top-level scope. Each
+channel therefore returns one kind of row.
 
 A top-level relation rule may not contain `first-of` or `all-of`; its
 `relation-source-style` and `relation-target-style` are feature-style trees and
@@ -345,9 +345,11 @@ may use branches.
 
 ### Styling and inspecting a shape point
 
-On an NDS.Live lane with one curvature reading per vertex, the following rule colors each vertex of the ADAS line by
-signed curvature in inverse metres. A separate series supplies the slope label
-in percent. A missing curvature uses the grey fallback. Zero is a measurement.
+Use `scope: shapepoint` for one marker or label per original vertex. This
+NDS.Live Lane rule colors the ADAS line's vertices by signed curvature in
+inverse metres and labels slope in percent. It expects one curvature reading
+per vertex. A measured zero uses the pale middle stop. Missing curvature uses
+the grey fallback.
 
 ```yaml
 name: Lane curvature and slope
@@ -377,38 +379,37 @@ Within an occurrence, `$validities` identifies the matching assignments and
 `$samples.<field>.*` exposes individual readings and their contributors when
 several alternatives apply.
 
-Pick the marker or its label, or open **Geometry** in feature inspection and
-click the vertex number. Each measurement appears under its schema field name.
-Expand it to see the decoded value, unit, source codes and interpolation weights.
-**Open source record** on a contributor jumps to its original field. Geometry
-inspection works with the style switched off. A saved selection opens the same
-geometry and vertex indices on the current feature from that datasource.
+Picking the marker or its label opens the original vertex. To inspect it
+with the style switched off, select the vertex number under **Geometry**.
+The [vertex inspection guide](erdblick-inspection.md#inspecting-a-vertex)
+shows how to follow a reading to its original records and interpolation weights.
 
-To limit a point rule to features under inspection, set `selected-feature-option`
-to the ID of a Boolean stylesheet option. When it is on, the viewer requests
-the selected hosts in their source partitions and applies the rule at full
-detail. Selecting a vertex or one of its readings draws the eligible points
-along the same feature. Closing its inspection releases that coverage.
-When the switch is off, the rule follows the usual viewport and LOD.
+#### Selection highlights and point-rule coverage
 
-Use `mode: selection` to paint a selection highlight, such as the outline around
-a clicked lane. Use `selected-feature-option` on an ordinary point rule to draw
-all the curvature arrows for that inspected lane. The same arrows can return to
-every visible lane when the option is switched off.
+Use `mode: selection` to style a selection highlight, such as the outline
+of a clicked lane. To draw curvature arrows along the **whole inspected lane**,
+use an ordinary point rule and set `selected-feature-option` to the ID of
+a Boolean stylesheet option. This switch controls which features supply
+vertices to that rule.
 
-For example, a rule with `selected-feature-option: selectedOnly` and
-`filter: showCurvature or selectedOnly` can be used in both places. A preset
-that enables curvature everywhere sets `showCurvature` to true and
-`selectedOnly` to false. Omit `selectedOnly` from other presets to preserve
-the user's choice.
+| Option | Where the rule draws |
+| --- | --- |
+| On | The viewer requests the inspected features in their source partitions at full detail. Selecting a feature, a vertex or one of its readings covers all eligible points on that feature. Closing its last inspection releases that coverage. |
+| Off | The rule uses the visible layers' viewport and level of detail. Its filter still decides which features qualify. |
+
+For a rule with `selected-feature-option: selectedOnly` and
+`filter: showCurvature or selectedOnly`, a preset that shows curvature
+throughout the viewport sets `showCurvature` to true and `selectedOnly` to
+false. If both options are false, the filter hides the arrows. Presets that
+omit `selectedOnly` preserve the user's choice.
 
 ### Drawing and picking individual readings
 
-A lane endpoint can carry one curvature for each incoming or outgoing lane.
-The SIMFIL expression `$attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature`
+At a fork, use `scope: shapepoint-attribute` to draw a separate, pickable arrow
+for each curvature reading at the lane endpoint. The SIMFIL expression `$attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature`
 yields those decoded values in source order, including equal values and zero.
-A color or length needs one value per drawn primitive. Use
-`scope: shapepoint-attribute` to draw and pick each reading independently.
+Each drawing expression needs one value per primitive. In this scope,
+`$sample.value` gives the current arrow its own reading.
 
 ```yaml
 name: Lane endpoint curvature
@@ -440,12 +441,11 @@ owning `$attribute`, and the ordinary vertex context such as `$heading` and
 `$attributes`. `$name` and `$layer` identify the occurrence. `$fieldName`
 and `$candidateIndex` identify its reading within that occurrence.
 
-Sibling tangents are spaced along the line on screen. Clicking one opens its
-field in **Geometry** at the original vertex, even when two arrows represent
-the same number. Expand the field to see its continuation when the source
-supplies one. Each contributor links to the original record. An interpolated
-reading has one selectable glyph and retains both contributing records and
-weights. A share link reopens the vertex on the current datasource revision.
+Tangents at the same vertex are spaced along the line on screen so each can be
+picked. Clicking one focuses its reading under **Geometry**, including its
+continuation when the datasource supplies one. An interpolated reading draws
+one glyph with links to both contributing records and their weights. A shared
+link reopens the vertex and reads its current attributes.
 
 ### Drawing a stroke relative to the geometry
 
@@ -1198,10 +1198,10 @@ The renderer consumes explicit `GeometryCollection` values. Validity-required
 rules receive effective validity geometry; a one-element collection is still
 a collection.
 
-Tagged property positions and declared measurement markers use this same
-attribute scope and public validity indices. They locate values, not extra
-vertices of the host geometry. A tag neither widens assignment coverage nor
-turns on a `shapepoint` rule.
+Use attribute scope and the public validity index to draw a tagged property
+position or a marker derived from a declared point series. For example, a speed
+sample can lie between two vertices. To style the speed evaluated at the
+original vertices, use a point rule.
 
 Feature-transition validities additionally preserve their from/to feature
 IDs, connected ends, and a pivot index. Their one line contains the real
