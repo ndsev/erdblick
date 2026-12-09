@@ -156,20 +156,45 @@ export class ViewportRequestWindow {
                 group.outputs.get(key)?.token === token));
     }
 
-    /** Used during backoff to withdraw obsolete demand without opening another nonempty window. */
-    hasLiveOverlap(snapshot = this.applied?.snapshot): boolean {
+    /** Count admitted outputs still awaiting installation, including payloads already queued by mapget. */
+    pendingInWindow(snapshot = this.applied?.snapshot): number {
+        let pending = 0;
         for (const group of snapshot?.groups ?? []) {
             if (group.ref.generation !== group.generation) continue;
             for (const [key, output] of group.outputs) {
-                if (group.ref.pendingToken(key) === output.token) return true;
+                if (group.ref.pendingToken(key) === output.token) ++pending;
             }
         }
-        return false;
+        return pending;
+    }
+
+    /**
+     * Decide when installations warrant another replacement for an unchanged viewport.
+     * Use the size that fit on the wire, since definitions and roots can fill the byte
+     * budget before the partition limit. The final window can drain without restating it.
+     */
+    refillTiming(): "wait" | "quiet" | "now" {
+        const snapshot = this.applied?.snapshot;
+        if (this.offered || !snapshot?.count) return "wait";
+        const remaining = this.pendingInWindow(snapshot);
+        if (remaining === 0) return "now";
+
+        const settled = snapshot.count - remaining;
+        if (settled < Math.ceil(snapshot.count / 8)) return "wait";
+        let totalPending = 0;
+        for (const ref of snapshot.owners.keys()) {
+            totalPending += ref.pendingPartitionCount;
+            if (totalPending > remaining) {
+                return settled >= Math.ceil(snapshot.count / 2) ? "now" : "quiet";
+            }
+        }
+        return "wait";
     }
 
     /** Withdrawal is unconditional, even when a now-obsolete offer has not yet been acknowledged. */
     canWithdrawOffer(): boolean {
-        return !!this.offered?.snapshot.count && !this.hasLiveOverlap(this.offered.snapshot) && !this.hasLiveOverlap();
+        return !!this.offered?.snapshot.count &&
+            this.pendingInWindow(this.offered.snapshot) === 0 && this.pendingInWindow() === 0;
     }
 
     /**

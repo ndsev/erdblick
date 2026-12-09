@@ -579,14 +579,9 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
         };
     }
 
-    /** Sends an arbitrary JSON-compatible request body, mostly for tests and auxiliary calls. */
+    /** Send one complete logical request in a single WebSocket message. */
     sendRequest(body: object | string) {
         const payload = typeof body === "string" ? body : JSON.stringify(body);
-        return this.sendSerializedRequests([payload]);
-    }
-
-    /** Sends one or more pre-serialized request payloads and resets completion tracking. */
-    private sendSerializedRequests(payloads: string[]) {
         const generation = this.connectionGeneration;
         this.awaitingCompletion = true;
         this.lastStatusPayload = null;
@@ -599,9 +594,7 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
                 if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
                     throw new Error("WebSocket is not open.");
                 }
-                for (const payload of payloads) {
-                    this.socket.send(payload);
-                }
+                this.socket.send(payload);
             })
             .catch(err => {
                 if (generation === this.connectionGeneration) {
@@ -648,7 +641,7 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
         this.latestRequestedRequestId = id;
         this.lastTilesRequestBody = body;
         try {
-            this.sendSerializedRequests([payload]);
+            this.sendRequest(payload);
             await this.waitForSend();
             return generation === this.connectionGeneration ? "sent" : "failed";
         } catch (error) {

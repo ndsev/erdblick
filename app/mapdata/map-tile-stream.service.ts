@@ -134,9 +134,8 @@ export class MapTileStreamService implements OnDestroy {
     private partitionLimit = Infinity;
     private omitOffsets = false;
     private updateTimer: ReturnType<typeof setTimeout> | null = null;
-    private acknowledgementTimer: ReturnType<typeof setTimeout> | null = null;
-    private acknowledgementPending = false;
-    private acknowledgementBurstStartedAt = 0;
+    private refillTimer: ReturnType<typeof setTimeout> | null = null;
+    private refillStartedAt?: number;
     private updatePending = false;
     private updateInProgress = false;
     private updateRequestedWhilePaused = false;
@@ -185,8 +184,8 @@ export class MapTileStreamService implements OnDestroy {
         }
     );
     private readonly updateDebounceMs = 25;
-    private readonly acknowledgementQuietMs = 100;
-    private readonly acknowledgementMaxLatencyMs = 500;
+    private readonly refillQuietMs = 100;
+    private readonly refillMaxLatencyMs = 500;
     private lastUpdateAt = 0;
 
     private viewportLoadStartedAtMs: number | null = null;
@@ -685,11 +684,8 @@ export class MapTileStreamService implements OnDestroy {
                 }
                 this.forceNextUpdate = true;
                 this.scheduleUpdate();
-            } else if (this.viewportWindow.applied && !this.viewportWindow.offered && !this.viewportWindow.hasLiveOverlap()) {
-                // A drained window can refill immediately, even after a burst of fast installs.
-                this.scheduleUpdate();
             } else {
-                this.scheduleAcknowledgementUpdate();
+                this.scheduleRefill();
             }
         }
     }
@@ -1258,24 +1254,20 @@ export class MapTileStreamService implements OnDestroy {
             return;
         }
         this.tilePipelinePaused$.next(true);
+        this.updateRequestedWhilePaused ||= this.updatePending || this.refillTimer !== null;
         this.clearUpdateTimers();
-        this.updateRequestedWhilePaused ||=
-            this.updatePending || this.acknowledgementPending;
         this.tileStream?.setFrameProcessingPaused(true);
         this.showInfo("Tile pipeline paused");
         console.info(`Tile pipeline paused (${source})`);
     }
 
-    /** Cancels both scheduled control updates without discarding their pending-work state. */
+    /** Cancel scheduled control updates when pausing, leaving the page or destroying the service. */
     private clearUpdateTimers(): void {
         if (this.updateTimer) {
             clearTimeout(this.updateTimer);
             this.updateTimer = null;
         }
-        if (this.acknowledgementTimer) {
-            clearTimeout(this.acknowledgementTimer);
-            this.acknowledgementTimer = null;
-        }
+        this.clearRefillTimer();
     }
 
     resumeTilePipeline(source: string = "diagnostics"): void {
@@ -1444,12 +1436,7 @@ export class MapTileStreamService implements OnDestroy {
         if (this.pageHidden) {
             return;
         }
-        if (this.acknowledgementTimer) {
-            clearTimeout(this.acknowledgementTimer);
-            this.acknowledgementTimer = null;
-        }
-        this.acknowledgementPending = false;
-        this.acknowledgementBurstStartedAt = 0;
+        this.clearRefillTimer();
         this.updatePending = true;
         if (this.tilePipelinePaused) {
             this.updateRequestedWhilePaused = true;
@@ -1470,35 +1457,38 @@ export class MapTileStreamService implements OnDestroy {
         );
     }
 
-    /** Coalesce acceptance-only omission snapshots without delaying forced work. */
-    private scheduleAcknowledgementUpdate(): void {
-        if (this.pageHidden) {
+    private clearRefillTimer(): void {
+        if (this.refillTimer !== null) clearTimeout(this.refillTimer);
+        this.refillTimer = null;
+        this.refillStartedAt = undefined;
+    }
+
+    /**
+     * Batch installations on a stationary viewport. A small qualifying batch waits
+     * for a pause in delivery, up to 500 ms from when it first qualified. A half-empty
+     * window, a drained window, and explicit viewport changes use the ordinary scheduler.
+     */
+    private scheduleRefill(): void {
+        if (this.pageHidden || this.updatePending) return;
+        const timing = this.viewportWindow.refillTiming();
+        if (timing === "wait") {
+            this.clearRefillTimer();
             return;
         }
-        this.acknowledgementPending = true;
+        if (timing === "now") {
+            this.scheduleUpdate();
+            return;
+        }
         if (this.tilePipelinePaused) {
             this.updateRequestedWhilePaused = true;
             return;
         }
         const now = Date.now();
-        if (!this.acknowledgementBurstStartedAt) {
-            this.acknowledgementBurstStartedAt = now;
-        }
-        const dueAt = Math.min(
-            now + this.acknowledgementQuietMs,
-            this.acknowledgementBurstStartedAt +
-            this.acknowledgementMaxLatencyMs
-        );
-        if (this.acknowledgementTimer) {
-            clearTimeout(this.acknowledgementTimer);
-        }
-        this.acknowledgementTimer = this.ngZone.runOutsideAngular(() =>
-            setTimeout(() => {
-                this.acknowledgementTimer = null;
-                this.acknowledgementPending = false;
-                this.acknowledgementBurstStartedAt = 0;
-                this.scheduleUpdate();
-            }, Math.max(0, dueAt - now))
+        this.refillStartedAt ??= now;
+        const dueAt = Math.min(now + this.refillQuietMs, this.refillStartedAt + this.refillMaxLatencyMs);
+        if (this.refillTimer !== null) clearTimeout(this.refillTimer);
+        this.refillTimer = this.ngZone.runOutsideAngular(() =>
+            setTimeout(() => this.scheduleUpdate(), Math.max(0, dueAt - now))
         );
     }
 
@@ -1527,7 +1517,7 @@ export class MapTileStreamService implements OnDestroy {
         }
         this.updatePending = false;
         const withdrawing = cancelOffer || this.admissionRetry !== undefined;
-        if (!cancelOffer && withdrawing && (!this.viewportWindow.applied?.snapshot.count || this.viewportWindow.hasLiveOverlap())) return;
+        if (!cancelOffer && withdrawing && (!this.viewportWindow.applied?.snapshot.count || this.viewportWindow.pendingInWindow() > 0)) return;
 
         this.updateInProgress = true;
         const force = this.forceNextUpdate;
@@ -1589,10 +1579,12 @@ export class MapTileStreamService implements OnDestroy {
         if (accepted.snapshot.count) this.busyAttempts = 0;
         this.notifySynchronized(accepted.snapshot);
         if (this.updatePending) this.scheduleUpdate();
+        else this.scheduleRefill(); // The payload pull can install subsets before this acknowledgement.
     }
 
     /** Socket-local acknowledgements and retry deadlines expire with their server session. */
     private resetViewportWindow(): void {
+        this.clearRefillTimer();
         this.viewportWindow.reset();
         clearTimeout(this.admissionRetry);
         this.admissionRetry = undefined;
@@ -1606,25 +1598,39 @@ export class MapTileStreamService implements OnDestroy {
         const rejected = this.viewportWindow.reject(status.requestId);
         if (!rejected) return;
         this.forceNextUpdate = true;
-        if (status.admission?.code === "busy") {
+        const code = status.admission?.code;
+        const canReduceSize = code === "window_exceeded" || code === undefined;
+        if (code === "busy") {
             const backoff = Math.min(5000, 250 * 2 ** Math.min(this.busyAttempts++, 5));
-            const hint = status.admission.retryAfterMs ?? 0;
+            const hint = status.admission?.retryAfterMs ?? 0;
             const delay = Math.min(30_000, Math.max(backoff, Number.isFinite(hint) ? hint : 0));
             clearTimeout(this.admissionRetry);
             this.admissionRetry = setTimeout(() => {
                 this.admissionRetry = undefined;
                 this.scheduleUpdate();
             }, delay);
-        } else if (rejected.count > 1) {
+        } else if (canReduceSize && rejected.count > 1) {
             this.partitionLimit = Math.min(this.partitionLimit, Math.floor(rejected.count / 2));
             this.omitOffsets = true;
-        } else if (rejected.count && !this.omitOffsets) {
+        } else if (canReduceSize && rejected.count && !this.omitOffsets) {
             this.omitOffsets = true;
         } else {
+            // Report only newly refused outputs. Overlaps in the last applied
+            // window can still arrive on the parallel pull after this rejection.
+            let disposed = false;
             for (const group of rejected.groups) {
+                if (group.ref.generation !== group.generation) continue;
+                const fresh = [...group.outputs.values()].filter(output => {
+                    const key = partitionKey(output.partition);
+                    return group.ref.pendingToken(key) === output.token &&
+                        !this.viewportWindow.contains(group.ref, key, output.token);
+                });
+                if (!fresh.length) continue;
                 this.viewportWindow.noteTerminalRejection(group.ref);
-                group.ref.failPending([...group.outputs.values()], status.message || "The server rejected this partition.");
+                group.ref.failPending(fresh, status.message || "The server rejected this partition.");
+                disposed = true;
             }
+            if (!disposed && !this.updatePending) return;
         }
         if (rejected.count) this.scheduleUpdate();
     }

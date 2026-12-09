@@ -220,16 +220,19 @@ describe("MapTileStreamService request failures", () => {
 });
 
 /** Drive the real service with independently controlled WebSocket status and HTTP subset delivery. */
-function windowHarness(maxPartitions = 3) {
+function windowHarness(maxPartitions = 3, {manual = true, groupBytes = 16_384} = {}) {
     let nextId = 1;
     let metadata: unknown;
     const service = serviceHarness({tileLayerParser: {readTileSubsetLayerMetadata: () => metadata}});
-    const scheduled = vi.spyOn(service as any, "scheduleUpdate").mockImplementation(() => {});
-    vi.spyOn(service as any, "scheduleAcknowledgementUpdate").mockImplementation(() => {});
+    const scheduled = vi.spyOn(service as any, "scheduleUpdate");
+    if (manual) {
+        scheduled.mockImplementation(() => {});
+        vi.spyOn(service as any, "scheduleRefill").mockImplementation(() => {});
+    }
     type Group = {filterId: string; partitions: ReturnType<typeof tilePartition>[]};
     const sent: {id: number; groups: Group[]; omitOffsets: boolean}[] = [];
     const client = {
-        get nextWindow() {return {id: nextId, maxPartitions, groupBytes: 16_384};},
+        get nextWindow() {return {id: nextId, maxPartitions, groupBytes};},
         updateRequest: async (groups: Group[], _force: boolean, omitOffsets: boolean) => {
             sent.push({id: nextId++, groups, omitOffsets});
             return "sent";
@@ -353,6 +356,22 @@ describe("interactive viewport admission", () => {
             h.service.ngOnDestroy();
             vi.useRealTimers();
         }
+    });
+
+    it("retains accepted overlaps when the server reports a non-retryable framing error", async () => {
+        const h = windowHarness(2);
+        const {ref, failed, onTile} = h.add("roads", [1, 2, 3, 4]);
+        await h.update();
+        h.ack(1);
+        h.deliver("roads", ref.generation, 1);
+        await h.update();
+        h.status(2, [], {code: "unsupported_chunk"});
+        expect(failed).toHaveBeenCalledWith([tilePartition(3)], ref.generation, expect.any(String));
+        h.deliver("roads", ref.generation, 2);
+        expect(onTile).toHaveBeenCalledTimes(2);
+        await h.update();
+        expect(h.sent[2].groups[0].partitions).toEqual([tilePartition(4)]);
+        h.service.ngOnDestroy();
     });
 
     it("shrinks a rejected offer, disposes indivisible failures once and serves a different ref", async () => {
@@ -510,7 +529,7 @@ describe("MapTileStreamService page lifecycle", () => {
     it("stops scheduled work and ignores late socket callbacks after pagehide", async () => {
         const error = vi.spyOn(console, 'error').mockImplementation(() => { });
         service['scheduleUpdate']();
-        service['scheduleAcknowledgementUpdate']();
+        service['scheduleRefill']();
 
         window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
 
@@ -520,7 +539,7 @@ describe("MapTileStreamService page lifecycle", () => {
         client.onClose?.(new CloseEvent('close', { code: 1006 }));
         client.onError?.(new Event('error'));
         service['scheduleUpdate']();
-        service['scheduleAcknowledgementUpdate']();
+        service['scheduleRefill']();
         await service['runUpdate']();
         await vi.advanceTimersByTimeAsync(100);
 
@@ -670,39 +689,116 @@ describe("MapTileStreamService viewport timing", () => {
     });
 });
 
-describe("MapTileStreamService TTL expiry scheduling", () => {
-    it("coalesces acceptance-only omission snapshots behind a bounded delay", () => {
+describe("viewport replacement cadence", () => {
+    let h: ReturnType<typeof windowHarness>;
+    let ids: number[];
+    const partitions = (offer: number) => h.sent[offer].groups.flatMap(group => group.partitions.map(p => p.id));
+    const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    beforeEach(() => {
         vi.useFakeTimers();
-        try {
-            const service = new MapTileStreamService(
-                { ...retryStateHarness(), tilePullCompressionEnabledState: new Subject<boolean>() } as any,
-                { sourceCatalogLoaded: new Subject<number | null>(),
-                dataSourceInfoChanged: new Subject<readonly string[]>() } as any,
-                {} as any,
-                {
-                    run: (callback: () => unknown) => callback(),
-                    runOutsideAngular: (callback: () => unknown) => callback()
-                } as any, { ...retryStateHarness(), tilePullCompressionEnabledState: new Subject<boolean>() } as any as never
-            );
-            const internal = service as any;
-            const ref = { filterId: "filter", released: false };
-            internal.filterSubscriptionsById.set(ref.filterId, ref);
-            internal.scheduleUpdate = vi.fn();
-
-            service.updateFilterSubscription(ref as any, false);
-            vi.advanceTimersByTime(75);
-            service.updateFilterSubscription(ref as any, false);
-            vi.advanceTimersByTime(75);
-            service.updateFilterSubscription(ref as any, false);
-
-            expect(internal.scheduleUpdate).not.toHaveBeenCalled();
-            vi.advanceTimersByTime(100);
-            expect(internal.scheduleUpdate).toHaveBeenCalledOnce();
-        } finally {
-            vi.useRealTimers();
-        }
+        ids = Array.from({length: 256}, (_, index) => coreLib.getTileIdFromPosition(-100 + index * 0.1, 48, 13));
+        h = windowHarness(128, {manual: false});
+    });
+    afterEach(() => {
+        h.service.ngOnDestroy();
+        vi.useRealTimers();
     });
 
+    it("keeps a slow window intact until one eighth settles, then refills after a quiet interval", async () => {
+        const {ref} = h.add("roads", ids);
+        await advance(1);
+        h.status(1, [MapTileRequestStatus.Success]); // The HTTP pull still has all 128.
+        for (const id of ids.slice(0, 15)) h.deliver("roads", ref.generation, id);
+        await advance(1200);
+        expect(h.sent).toHaveLength(1);
+        h.deliver("roads", ref.generation, ids[15]);
+        await advance(75);
+        h.deliver("roads", ref.generation, ids[16]);
+        await advance(99);
+        expect(h.sent).toHaveLength(1);
+        await advance(2);
+        expect(partitions(1)).toEqual(ids.slice(17, 145));
+    });
+
+    it("caps continuous qualified installations at 500 ms from the first qualifying batch", async () => {
+        const {ref} = h.add("roads", ids);
+        await advance(1);
+        h.ack(1);
+        for (const id of ids.slice(0, 16)) h.deliver("roads", ref.generation, id);
+        for (const id of ids.slice(16, 22)) {
+            await advance(80);
+            h.deliver("roads", ref.generation, id);
+        }
+        await advance(19);
+        expect(h.sent).toHaveLength(1);
+        await advance(2);
+        expect(partitions(1)).toEqual(ids.slice(22, 150));
+    });
+
+    it("refills a half-empty window on the next send tick, including installations before its acknowledgement", async () => {
+        const {ref} = h.add("roads", ids);
+        await advance(1);
+        for (const id of ids.slice(0, 64)) h.deliver("roads", ref.generation, id);
+        await advance(10);
+        expect(h.sent).toHaveLength(1);
+        h.ack(1);
+        await advance(14);
+        expect(partitions(1)).toEqual(ids.slice(64, 192));
+    });
+
+    it("accepts a whole fast burst and sends one withdrawal when the final window drains", async () => {
+        const {ref} = h.add("roads", ids.slice(0, 238));
+        await advance(1);
+        h.ack(1);
+        for (const id of ids.slice(0, 128)) h.deliver("roads", ref.generation, id);
+        await advance(25);
+        expect(partitions(1)).toEqual(ids.slice(128, 238));
+        h.ack(2);
+        for (const id of ids.slice(128, 237)) h.deliver("roads", ref.generation, id);
+        await advance(1000);
+        expect(h.sent).toHaveLength(2);
+        h.deliver("roads", ref.generation, ids[237]);
+        await advance(1);
+        expect(partitions(2)).toEqual([]);
+        h.ack(3);
+        await advance(1000);
+        expect(h.sent).toHaveLength(3);
+    });
+
+    it("replaces a pending quiet refill with the latest pan and keeps the remaining overlap", async () => {
+        const {ref} = h.add("roads", ids);
+        await advance(1);
+        h.ack(1);
+        for (const id of ids.slice(0, 16)) h.deliver("roads", ref.generation, id);
+        ref.setCoverage({partitions: ids.slice(48).map(tilePartition)});
+        await advance(10);
+        ref.setCoverage({partitions: ids.slice(96).map(tilePartition)});
+        await advance(14);
+        expect(partitions(1)).toEqual(ids.slice(96, 224));
+        h.ack(2);
+        await advance(1000);
+        expect(h.sent).toHaveLength(2);
+    });
+
+    it("uses the window that fits the byte budget to set the refill threshold", async () => {
+        h.service.ngOnDestroy();
+        h = windowHarness(128, {manual: false, groupBytes: 1000});
+        const {ref} = h.add("roads", ids);
+        await advance(1);
+        h.ack(1);
+        const first = partitions(0);
+        expect(first.length).toBeGreaterThan(2);
+        expect(first.length).toBeLessThan(32);
+        const half = Math.ceil(first.length / 2);
+        for (const id of first.slice(0, half)) h.deliver("roads", ref.generation, id);
+        await advance(25);
+        expect(partitions(1).slice(0, first.length - half)).toEqual(first.slice(half));
+        expect(partitions(1).at(-1)).toBeGreaterThan(first.at(-1)!);
+    });
+});
+
+describe("MapTileStreamService TTL expiry scheduling", () => {
     it("does not immediately reschedule expired retained values", () => {
         const service = Object.create(
             MapTileStreamService.prototype

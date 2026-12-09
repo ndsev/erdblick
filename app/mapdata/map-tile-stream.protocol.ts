@@ -77,7 +77,7 @@ export interface MapTileStreamStatusPayload {
     requestId?: number;
     allDone: boolean;
     requests: MapTileStreamStatusRequest[];
-    admission?: {code: "window_exceeded" | "busy"; retryAfterMs?: number};
+    admission?: {code: "window_exceeded" | "busy" | "unsupported_chunk"; retryAfterMs?: number};
     message?: string;
 }
 

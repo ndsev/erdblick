@@ -543,7 +543,7 @@ describe('MapTileStreamClient', () => {
 
     it('bounds the whole logical replacement before handshake and negotiates smaller limits', async () => {
         const client = new MapTileStreamClient('/interactive');
-        const send = vi.spyOn(client as any, "sendSerializedRequests").mockImplementation(() => client);
+        const send = vi.spyOn(client, "sendRequest").mockReturnValue(client);
         try {
             expect(client.nextWindow.maxPartitions).toBe(128);
             const emptyGroup = {partitions: []};
@@ -557,13 +557,12 @@ describe('MapTileStreamClient', () => {
             const group = {mapId: "M", partitions: [{kind: "object", id: "18446744073709551615"}]};
             vi.spyOn(client.parser, "getFieldDictOffsets").mockReturnValue({small: 1, ["長".repeat(100)]: 100});
             expect(await client.updateRequest([group])).toBe("sent");
-            const payloads = send.mock.calls[0][0] as string[];
-            expect(payloads).toHaveLength(1);
-            expect(new TextEncoder().encode(payloads[0]).length).toBeLessThanOrEqual(240);
-            expect(JSON.parse(payloads[0])).toMatchObject({requests: [group], stringPoolOffsets: {small: 1}});
-            expect(Object.keys(JSON.parse(payloads[0]).stringPoolOffsets)).toEqual(["small"]);
+            expect(send).toHaveBeenCalledTimes(1);
+            const payload = send.mock.calls[0][0] as string;
+            expect(new TextEncoder().encode(payload).length).toBeLessThanOrEqual(240);
+            expect(JSON.parse(payload)).toEqual({requestId: 1, requests: [group], stringPoolOffsets: {small: 1}});
             await client.updateRequest([]);
-            expect(JSON.parse((send.mock.calls[1][0] as string[])[0])).toEqual({requestId: 2, requests: []});
+            expect(JSON.parse(send.mock.calls[1][0] as string)).toEqual({requestId: 2, requests: []});
             client.close();
             expect(client.nextWindow.maxPartitions).toBe(128);
         } finally {
@@ -573,7 +572,7 @@ describe('MapTileStreamClient', () => {
 
     it('routes tagged admission and still permits an identical rejected offer to be retried', async () => {
         const client = new MapTileStreamClient('/interactive');
-        vi.spyOn(client as any, "sendSerializedRequests").mockImplementation(() => client);
+        vi.spyOn(client, "sendRequest").mockReturnValue(client);
         const status = vi.fn();
         client.onWindowStatus = status;
         const request = {tileIds: [7]};
@@ -602,16 +601,16 @@ describe('MapTileStreamClient', () => {
                 channels: [],
                 tileIds: [7]
             };
-            tileStream.sendSerializedRequests = vi.fn();
+            tileStream.sendRequest = vi.fn();
             tileStream.waitForSend = vi.fn().mockResolvedValue(undefined);
 
             expect(await client.updateRequest([request])).toBe("sent");
             expect(await client.updateRequest([request])).toBe("unchanged");
             expect(await client.updateRequest([request], true)).toBe("sent");
 
-            expect(tileStream.sendSerializedRequests).toHaveBeenCalledTimes(2);
-            const sentPayloads = tileStream.sendSerializedRequests.mock.calls
-                .map((call: [string[]]) => JSON.parse(call[0][0]));
+            expect(tileStream.sendRequest).toHaveBeenCalledTimes(2);
+            const sentPayloads = tileStream.sendRequest.mock.calls
+                .map((call: [string]) => JSON.parse(call[0]));
             expect(sentPayloads.map((payload: any) => payload.requests)).toEqual([
                 [request],
                 [request]

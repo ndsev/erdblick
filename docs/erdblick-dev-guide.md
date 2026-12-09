@@ -479,6 +479,9 @@ A request context can lower either limit. The calculation includes the UTF-8 env
 definitions, roots, priority lists, dictionary offsets, and the identity strings mapget copies
 into output keys. The planner selects entries before serializing request groups. One bounded
 WebSocket message replaces the current window. An empty request array withdraws all work.
+A top-level `chunk` property, even `null`, is rejected with a tagged
+`unsupported_chunk` status. The previously accepted window stays active. Transport-level
+WebSocket fragmentation and the HTTP payload stream can still carry bytes in pieces.
 
 A tagged request context or ordinary status confirms which replacement mapget accepted.
 The server can report `allDone` while its payload queue still holds the subsets.
@@ -486,6 +489,27 @@ For example, with two slots occupied by Road 1 and Lane 8, both remain pending a
 that point. When the browser installs Road 1, the next replacement can request Road 2
 and retain Lane 8. An empty current subset frees its slot too. If the delivered
 value has already expired, the subscription keeps that partition pending for refresh.
+
+For a stationary viewport, erdblick batches vacancies using the number of outputs in the
+accepted window. For example, when a window admitted 128 outputs and more are waiting
+in the browser, replacements follow this schedule.
+
+| Outputs settled since admission | When erdblick sends the next replacement |
+| --- | --- |
+| 1–15 | Keep draining. Even on a slow connection, one tile arriving does not repeat 127 outstanding IDs. |
+| 16–63 | After 100 ms of quiet, or 500 ms after the sixteenth output settled, whichever comes first. |
+| 64–128 | Schedule immediately on the normal 25 ms send cadence. A fast burst shares one send. |
+
+Smaller windows use the same one-eighth and one-half thresholds, rounded up. After the
+last waiting output has been admitted, the browser drains the final window and sends one
+empty withdrawal. Panning, changing a filter, refreshing an expired tile and suspending a
+subscription all schedule the latest demand directly. They can supersede a pending quiet
+timer. A payload that arrives before admission counts when erdblick receives the acknowledgement.
+
+Mapget distinguishes work still running, output waiting in its send queue, and output
+already handed to the HTTP pull. Repeating an exact output key retains that work at
+each stage. Omitting it drops obsolete queued output. Once bytes have been handed off,
+erdblick checks the returning subset against current coverage and generation before installing it.
 
 An identified terminal failure also frees the affected output's slot. A failure for
 a group can arrive while a successful sibling's payload is in transit. The browser
