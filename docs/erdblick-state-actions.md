@@ -422,3 +422,10 @@ snapshot sharing. `numberOfViews` is a projection of ordered IDs; `focus` stores
 AppState values and codecs live in state containers; workflow methods live in controllers. There is no forwarding domain facade on `AppStateService`. Public action/control schemas and bindings are inline in their controller registration methods.
 
 Raw line counts include moved code, formatting and comments and should not be treated as a complexity metric. The independent implementation comparison records separate production, infrastructure, test and generated-artifact changes.
+
+### Spatial request ownership
+
+`viewer_inspect` and `viewer_open_source_data` accept an optional `viewId`. Without
+one they capture the focused view; an existing target panel keeps its owner.
+A conflicting explicit owner is rejected. Spatial requests use that view's map
+extent preferences, including related feature resolution and later renewal.

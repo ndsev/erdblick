@@ -3,8 +3,10 @@
  * These contracts describe a presentation subscription independently of its
  * network client; the transport service supplies delivery and release callbacks.
  */
+import type {SpatialExtentPolicy} from "./spatial-extent.model";
 import { jsonBytes, outputIdentityBytes, type MapTileStreamFilterStatusPayload } from "./map-tile-stream.protocol";
 import {
+    parsePartition,
     partitionJson,
     partitionKey,
     partitionsEqual,
@@ -19,7 +21,7 @@ export interface FilterChannelDefinition {
     channelId: string;
     /** Exact schema used to prepare this search predicate. */
     schemaId?: string;
-    scope: "feature" | "attribute" | "relation" | "auto";
+    scope: "feature" | "attribute" | "relation" | "shapepoint" | "shapepoint-attribute" | "auto";
     rewrite: boolean;
     featureTypes: string[];
     featureFields: string[];
@@ -29,6 +31,7 @@ export interface FilterChannelDefinition {
     pointCloudMaxPoints?: number;
     featureFilter?: string;
     entryFilter?: string;
+    pointSeries?: {attributeType?: string; attributeLayerType?: string; field?: string};
     group?: {
         kind: "point-grid";
         origin: [number, number, number];
@@ -48,6 +51,7 @@ export interface FilterSubscriptionDefinition {
     sourceId?: string;
     channels: FilterChannelDefinition[];
     bindings?: Record<string, FilterBindingValue>;
+    spatialExtentPolicy?: SpatialExtentPolicy;
 }
 
 /** Mutable output demand for one filter definition. Order is significant. */
@@ -80,6 +84,7 @@ export interface TileSubsetDelivery {
         layerId: string;
         partition: PartitionId;
         sourceFeatureCount: number;
+        sourceId?: string;
     }>;
     readonly error?: string | null;
     readonly warnings?: readonly string[];
@@ -145,6 +150,7 @@ function cloneDefinition(definition: FilterSubscriptionDefinition): FilterSubscr
         layerId: definition.layerId,
         ...(definition.sourceId ? {sourceId: definition.sourceId} : {}),
         channels: structuredClone(definition.channels),
+        ...(definition.spatialExtentPolicy ? {spatialExtentPolicy: structuredClone(definition.spatialExtentPolicy)} : {}),
         bindings: {...(definition.bindings ?? {})}
     };
 }
@@ -348,17 +354,9 @@ export class FilterSubscriptionRef {
     /** Replaces only output coverage while preserving the planned channel bundle. */
     setCoverage(coverage: FilterSubscriptionCoverage): void {
         this.assertLive();
+        if (filterSubscriptionCoverageEqual(coverage, this.coverageValue)) return;
         const nextCoverage = cloneCoverage(coverage);
-        if (filterSubscriptionCoverageEqual(
-            nextCoverage,
-            this.coverageValue
-        )) {
-            return;
-        }
-        const rootsChanged = !rootsEqual(
-            nextCoverage.roots,
-            this.coverageValue.roots
-        );
+        const rootsChanged = !rootsEqual(nextCoverage.roots, this.coverageValue.roots);
         const previousPartitions = this.coveredPartitions;
         ++this.revision;
         this.coverageValue = nextCoverage;
@@ -643,7 +641,16 @@ export class FilterSubscriptionRef {
             status.generation !== this.generationValue) {
             return;
         }
+        const excluded = (status.excludedPartitions ?? []).map(parsePartition);
+        for (const partition of excluded) {
+            const key = partitionKey(partition);
+            this.pendingPartitionKeys.delete(key);
+            this.acceptedValueVersionsByPartition.delete(key);
+            this.expiredWhileSuspended.delete(key);
+        }
+        if (excluded.length) this.owner.cancelFilterPartitionExpiries?.(this, excluded);
         this.callbacks.onStatus?.(status);
+        if (excluded.length) this.owner.updateFilterSubscription(this, false);
     }
 
     /** Internal transport error boundary for malformed or failed deliveries. */

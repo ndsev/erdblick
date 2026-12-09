@@ -1,3 +1,4 @@
+#include "erdblick/coverage-selection.h"
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
 #include <emscripten/em_asm.h>
@@ -30,6 +31,7 @@ const char *__asan_default_options() {
 #include "buffer.h"
 #include "interop/js-object.h"
 #include "mapget/model/info.h"
+#include "mapget/model/display-labels.h"
 #include "mapget/model/point.h"
 #include "mapget/model/sourcedatalayer.h"
 #include "mapget/model/simfilutil.h"
@@ -121,23 +123,8 @@ std::string tileFeatureLayerGlbAttachmentName(TileFeatureLayer const& tile)
     return tile.glbAttachmentName();
 }
 
-/**
- * WGS84 Viewport Descriptor, which may be used with the
- * `getTileIds` function below.
- */
-struct Viewport {
-    double south = .0;       // The southern boundary of the viewport (degrees).
-    double west = .0;        // The western boundary of the viewport (degrees).
-    double width = .0;       // The width of the viewport (degrees).
-    double height = .0;      // The height of the viewport (degrees).
-    double camPosLon = .0;   // The longitude of the camera position (degrees).
-    double camPosLat = .0;   // The latitude of the camera position (degrees).
-    double orientation = .0; // The compass orientation of the camera (radians).
-};
-
 namespace {
 
-constexpr int MAX_TILE_RESULT_LIMIT = 1 << 20;
 constexpr double PI = 3.14159265358979323846;
 constexpr double RADIANS_TO_DEGREES = 180.0 / PI;
 constexpr double DECK_DEFAULT_CAMERA_ALTITUDE = 1.5;
@@ -201,66 +188,13 @@ Viewport canonicalViewportForAltitude(double altitudeMeters)
 
 }
 
-/**
- * Gets the prioritized list of tile IDs for a given viewport, zoom level, and tile limit.
- *
- * This function takes a viewport, a zoom level, and a tile limit, and returns an array of tile IDs
- * that are visible in the viewport, prioritized by radial distance from the camera position.
- *
- * The function first extracts the viewport properties and creates an Axis-Aligned Bounding Box (AABB)
- * from the viewport boundaries. If the number of tile IDs in the AABB at the given zoom level exceeds
- * the specified limit, a new AABB is created from the camera position and tile limit.
- *
- * The function then populates a vector of prioritized tile IDs by calculating the radial distance
- * from the camera position to the center of each tile in the AABB. The tile IDs are then sorted by
- * their radial distance, and the sorted array is converted to an emscripten value to be returned.
- * Duplicate tile IDs are removed from the array before it is returned.
- *
- * @param viewport The viewport descriptor for which tile ids are needed.
- * @param level The zoom level for which to get the tile IDs.
- * @param limit The maximum number of tile IDs to return.
- *
- * @return An emscripten value representing an array of prioritized tile IDs.
- */
+/** Select viewport tiles before applying capacity, sharing the coverage-aware native path. */
 em::val getTileIds(Viewport const& vp, int level, int limit)
 {
-    if (!isFiniteViewport(vp) || level < 0 || level > 62 || limit <= 0 || limit > MAX_TILE_RESULT_LIMIT)
-        return em::val::array();
-
-    auto west = normalizeLongitude(vp.west);
-    auto camPosLon = normalizeLongitude(vp.camPosLon);
-    Wgs84AABB aabb(Wgs84Point{west, vp.south, .0}, {vp.width, vp.height});
-    if (aabb.numTileIds(level) > limit)
-        // Create a size-limited AABB from the tile limit.
-        aabb = Wgs84AABB::fromCenterAndTileLimit(Wgs84Point{camPosLon, vp.camPosLat, .0}, limit, level);
-
-    std::vector<std::pair<mapget::TileId, float>> prioritizedTileIds;
-    prioritizedTileIds.reserve(limit);
-    aabb.tileIdsWithPriority(
-        level,
-        prioritizedTileIds,
-        Wgs84AABB::radialDistancePrioFn({camPosLon, vp.camPosLat}, vp.orientation));
-
-    std::sort(
-        prioritizedTileIds.begin(),
-        prioritizedTileIds.end(),
-        [](auto const& l, auto const& r)
-        {
-            if (l.second != r.second)
-                return l.second < r.second;
-            return l.first.value() < r.first.value();
-        });
-
-    em::val resultArray = em::val::array();
-    std::optional<int32_t> prevTileId;
-    for (const auto& tileId : prioritizedTileIds) {
-        if (prevTileId && tileId.first.value() == *prevTileId)
-            continue;
-        resultArray.call<void>("push", tileId.first.value());
-        prevTileId = tileId.first.value();
-    }
-
-    return resultArray;
+    auto result = em::val::array();
+    for (auto const& tile : selectCoverageTiles(vp, level, limit))
+        result.call<void>("push", tile.value());
+    return result;
 }
 
 /** Count visible tiles for the provided viewport without materializing the prioritized id list. */
@@ -603,6 +537,7 @@ uint16_t tileLayerStreamProtocolMinor()
 
 EMSCRIPTEN_BINDINGS(erdblick)
 {
+    em::function("resolveDisplayLabels", &mapget::resolveDisplayLabels);
     em::function("styleAuthoringSchemaJson", &styleAuthoringSchemaJson);
     // Activate this to see a lot more output from the WASM lib.
     // mapget::log().set_level(spdlog::level::debug);
@@ -666,7 +601,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .field("type", &FeatureStyleOption::type_)
         .field("defaultValue", &FeatureStyleOption::defaultValue_) // Ensure correct binding/conversion for YAML::Node
         .field("description", &FeatureStyleOption::description_)
-        .field("internal", &FeatureStyleOption::internal_);
+        .field("internal", &FeatureStyleOption::internal_)
+        .field("restrictsPointRulesToSelection", &FeatureStyleOption::restrictsPointRulesToSelection_);
 
     ////////// FeatureStylePreset
     em::value_object<FeatureStylePresetValue>("FeatureStylePresetValue")
@@ -682,6 +618,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::register_vector<FeatureStyleOption>("FeatureStyleOptions");
     em::register_vector<FeatureStylePreset>("FeatureStylePresets");
     em::class_<FeatureLayerStyle>("FeatureLayerStyle").constructor<SharedUint8Array&>()
+        .function("geometryDisplaySelectors", &FeatureLayerStyle::geometryDisplaySelectors)
         .function("options", &FeatureLayerStyle::options, em::allow_raw_pointers())
         .function("presets", &FeatureLayerStyle::presets, em::allow_raw_pointers())
         .function("isValid", &FeatureLayerStyle::isValid)
@@ -735,6 +672,27 @@ EMSCRIPTEN_BINDINGS(erdblick)
             std::function<em::val(FeaturePtr&)>(
                 [](FeaturePtr& self) {
                     return *InspectionConverter().convert(self); }))
+        .function(
+            "inspectionModelAtShapePoint",
+            std::function<em::val(FeaturePtr&, uint32_t, uint32_t, std::string const&)>(
+                [](FeaturePtr& self, uint32_t geometry, uint32_t point, std::string const& sourceId) {
+                    return *InspectionConverter().convertAtShapePoint(self, geometry, point, sourceId); }))
+        .function(
+            "shapePointGeometryName",
+            std::function<std::string(FeaturePtr&, uint32_t)>(
+                [](FeaturePtr& self, uint32_t ordinal) {
+                    auto geometry = self->shapePoints(ordinal).geometry();
+                    return geometry ? std::string(geometry->name().value_or("")) : std::string{};
+                }))
+        .function("geometryVertexPositions", std::function<em::val(FeaturePtr&, uint32_t)>(
+            [](FeaturePtr& self, uint32_t ordinal) {
+                return *InspectionConverter::geometryVertexPositions(self, ordinal);
+            }))
+        .function(
+            "shapePointPosition",
+            std::function<em::val(FeaturePtr&, uint32_t, uint32_t, std::string const&)>(
+                [](FeaturePtr& self, uint32_t geometry, uint32_t point, std::string const& sourceId) {
+                    return *InspectionConverter::shapePointPosition(self, geometry, point, sourceId); }))
         .function(
             "center",
             std::function<mapget::Point(FeaturePtr&)>(
@@ -799,6 +757,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("valueSummaries", &TileSubsetLayer::valueSummaries)
         .function("resolvePick", &TileSubsetLayer::resolvePick)
         .function("findPickReferences", &TileSubsetLayer::findPickReferences)
+        .function("findShapePointPickReferences", &TileSubsetLayer::findShapePointPickReferences)
+        .function("findShapePointSamplePickReferences", &TileSubsetLayer::findShapePointSamplePickReferences)
         .function("toJson", &TileSubsetLayer::toJson)
         .function("copyDiagnostics", &TileSubsetLayer::copyDiagnostics);
 
@@ -819,6 +779,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function(
             "setCoordinateOrigin",
             &TileSubsetLayerRenderer::setCoordinateOrigin)
+        .function(
+            "setDigitizationDirection", &TileSubsetLayerRenderer::setDigitizationDirection)
         .function(
             "setLineSimplificationTolerance",
             &TileSubsetLayerRenderer::setLineSimplificationTolerance)
@@ -868,9 +830,16 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("vertexCount", &TileSubsetLayerRenderer::vertexCount);
 
     ////////// TileLayerMetadata
+    em::value_object<TileLayerParser::CoverageSummary>("CoverageSummary")
+        .field("complete", &TileLayerParser::CoverageSummary::complete)
+        .field("valid", &TileLayerParser::CoverageSummary::valid)
+        .field("hasBounds", &TileLayerParser::CoverageSummary::hasBounds)
+        .field("regionCount", &TileLayerParser::CoverageSummary::regionCount);
+
     em::value_object<TileLayerParser::TileLayerMetadata>("TileLayerMetadata")
         .field("id", &TileLayerParser::TileLayerMetadata::id)
         .field("stringPoolId", &TileLayerParser::TileLayerMetadata::stringPoolId)
+        .field("sourceId", &TileLayerParser::TileLayerMetadata::sourceId)
         .field("mapName", &TileLayerParser::TileLayerMetadata::mapName)
         .field("layerName", &TileLayerParser::TileLayerMetadata::layerName)
         .field("partition", &TileLayerParser::TileLayerMetadata::partition)
@@ -902,6 +871,12 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("setDataSourceInfo", &TileLayerParser::setDataSourceInfo)
         .function("applyDataSourceChanges", &TileLayerParser::applyDataSourceChanges)
         .function("getDataSourceInfo", &TileLayerParser::getDataSourceInfo)
+        .function("permitsCoverageTile", &TileLayerParser::permitsCoverageTile)
+        .function("selectCoverageTileIds", &TileLayerParser::selectCoverageTileIds)
+        .function("coverageDisplayBounds", &TileLayerParser::coverageDisplayBounds)
+        .function("coverageSummary", &TileLayerParser::coverageSummary)
+        .function("coverageRectangles", &TileLayerParser::coverageRectangles)
+        .function("coverageRegion", &TileLayerParser::coverageRegion)
         .function("getFieldDictOffsets", &TileLayerParser::getFieldDictOffsets)
         .function("getFieldDict", &TileLayerParser::getFieldDict)
         .function("addFieldDict", &TileLayerParser::addFieldDict)

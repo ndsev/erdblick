@@ -1,3 +1,4 @@
+import type {DeckGltfPlacement} from "./gltf-asset-frame.model";
 import type {PointCloudRenderPolicy} from "../point-cloud-policy.model";
 import type {MapSchemaArtifact} from "../../mapdata/source-catalog.model";
 
@@ -82,6 +83,7 @@ export interface TileSubsetLayerRenderTask {
 
     /** World-space RDP tolerance selected from the current view's pixel scale. */
     lineSimplificationToleranceMeters: number;
+    digitizationDirection?: boolean;
     pointCloud?: PointCloudRenderPolicy;
 
     /** Reuse the worker's single immutable point-cloud input, verified by cacheKey. */
@@ -127,9 +129,15 @@ export interface TileSubsetGltfPickProxyBuffers {
     featureAddresses: Uint32Array;
 }
 
-/** Pick identity retained only for the temporary GLTF bridge. */
+/** Semantic result of decoding a native subset row, including a shape point’s original position. */
 export interface TileSubsetPickResult {
+    scope?: string;
     featureId?: string;
+    vertexPosition?: [number, number, number];
+    geometryOrdinal?: number;
+    pointIndex?: number;
+    sampleLocator?: ShapePointSampleLocator;
+    sourceId?: string;
     featureReference?: NamedFeatureReference;
     attributeIndex?: number;
     hasValidity?: boolean;
@@ -142,7 +150,8 @@ export interface TileSubsetPickResult {
     memberFeatureReferences?: NamedFeatureReference[];
 }
 
-/** Entry-sized point-cloud interaction identity; no point coordinates are copied. */
+/** One identity per emitted source row. A point cloud keeps its entry identity,
+ * while an ordinary shape-point row in a mixed tile also carries its original XYZ. */
 export interface PointCloudPickResult extends TileSubsetPickResult {
     channelOrdinal: number;
     entryOrdinal: number;
@@ -157,6 +166,7 @@ export interface TileSubsetRenderBridge {
     pickResults: TileSubsetPickResult[];
     pointCloudPicks?: PointCloudPickResult[];
     glbAttachmentName?: string;
+    gltfPlacement?: DeckGltfPlacement | null;
 }
 
 /**
@@ -191,4 +201,4 @@ export type TileSubsetLayerRenderWorkerOutbound =
     TileSubsetLayerRenderCatalogInstalled |
     TileSubsetLayerRenderResult |
     TileSubsetLayerRenderWorkerReady;
-import type { NamedFeatureReference } from "../../inspection/feature-identity.model";
+import type { NamedFeatureReference, ShapePointSampleLocator } from "../../inspection/feature-identity.model";

@@ -95,7 +95,7 @@ describe('logical view identity', () => {
             expect(registry.ready.value).toBe(true);
             expect(views.numViews).toBe(1);
             expect(views.viewIds).toHaveLength(1);
-            expect(views.getBackgroundState(0)).toEqual({ layerId: null, opacity: 6 });
+            expect(views.getBackgroundState(0)).toEqual({ layerId: null, opacity: 6, color: '050505' });
             expect(views.cameraViewDataState.getValue(0)).toEqual({
                 destination: { lon: 42.5, lat: 11.615, alt: 500 },
                 orientation: { heading: 0.02, pitch: -0.75, roll: 0 },
@@ -128,7 +128,7 @@ describe('logical view identity', () => {
             expect(() => registry.initializePersistence()).not.toThrow();
             expect(registry.ready.value).toBe(true);
             expect(views.viewIds).toEqual(['8']);
-            expect(views.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 27 });
+            expect(views.getBackgroundState(0)).toEqual({ layerId: 'osm', opacity: 27, color: '050505' });
             expect(views.cameraViewDataState.getValue(0).destination).toEqual({ lon: 7, lat: 8, alt: 900 });
             expect(messages.showError).toHaveBeenCalledWith(
                 expect.stringContaining('Could not restore '), {scope: 'state-hydration'});
@@ -335,10 +335,10 @@ describe('logical view identity', () => {
         const id = owners.viewSettings.viewIdAt(0);
         owners.viewSettings.viewIds.forEach(viewId => views.registerRenderView({ viewId, isAvailable: () => true } as never));
         let finish!: (features: FeatureWrapper[]) => void;
-        const inspection = new InspectionSelectionService(registry, { loadFeatures: () => new Promise(resolve => finish = resolve) } as never,
+        const inspection = new InspectionSelectionService(registry, owners.data, { loadFeatures: () => new Promise(resolve => finish = resolve) } as never,
             views, { registerShortcut() { } } as never, messages as never, { run: (callback: () => void) => callback() } as never,
-            owners.inspectionState, owners.viewSettings, owners.data);
-        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, z: 300 });
+            owners.inspectionState, owners.viewSettings);
+        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, targetHeight: 200, viewingDistance: 100 });
         const moves: unknown[] = [];
         views.moveToWgs84PositionTopic.subscribe(move => moves.push(move));
         const pending = inspection.focusOnFeature(0, { mapTileKey: 'Features:Map:Lane:1', featureId: 'Road.1' });
@@ -350,7 +350,7 @@ describe('logical view identity', () => {
         }
         finish([{} as FeatureWrapper]);
         await pending;
-        expect(moves).toEqual(operation === 'reorder' ? [{ targetView: 1, x: 1, y: 2, z: 300 }] : []);
+        expect(moves).toEqual(operation === 'reorder' ? [{ targetView: 1, x: 1, y: 2, targetHeight: 200, viewingDistance: 100 }] : []);
     });
 
     it.each([true, false])('preserves unspecified feature-navigation targets and focused fallback: matches=%s', async matches => {
@@ -364,10 +364,10 @@ describe('logical view identity', () => {
         owners.viewSettings.viewIds.forEach(viewId => views.registerRenderView({ viewId, isAvailable: () => true } as never));
         vi.spyOn(views, 'showsFeatureSearchTileInView').mockImplementation(index => matches && index !== 1);
         const wrapper = { featureTile: { tileId: 1, mapName: 'Map', layerName: 'Lane' } } as FeatureWrapper;
-        const inspection = new InspectionSelectionService(registry, { loadFeatures: async () => [wrapper] } as never,
+        const inspection = new InspectionSelectionService(registry, owners.data, { loadFeatures: async () => [wrapper] } as never,
             views, { registerShortcut() { } } as never, messages as never, { run: (callback: () => void) => callback() } as never,
-            owners.inspectionState, owners.viewSettings, owners.data);
-        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, z: 300 });
+            owners.inspectionState, owners.viewSettings);
+        vi.spyOn(inspection, 'featureSetZoomTarget').mockReturnValue({ x: 1, y: 2, targetHeight: 200, viewingDistance: 100 });
         const targets: number[] = [];
         views.moveToWgs84PositionTopic.subscribe(move => targets.push(move.targetView));
         await inspection.focusOnFeature(undefined, { mapTileKey: 'Features:Map:Lane:1', featureId: 'Road.1' });

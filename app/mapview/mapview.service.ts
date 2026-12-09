@@ -38,6 +38,7 @@ import {
 } from "./mapview.model";
 import { MapViewState, ViewId } from "./mapview.state";
 import {
+    type FeatureViewTarget,
     IRenderView,
     LocationArea,
     RenderRectangle,
@@ -119,7 +120,10 @@ export class MapViewService implements AppActionContributor {
     readonly viewStateChanged = new Subject<ViewRecalculationReason | string>();
     /** Announces an accepted asynchronous navigation before its data/camera is ready. */
     readonly navigationStarted = new Subject<void>();
-    readonly moveToWgs84PositionTopic = new Subject<{ targetView: number, x: number, y: number, z?: number }>();
+    /** Coordinate jumps set the camera altitude. Feature jumps also specify the point to look at. */
+    readonly moveToWgs84PositionTopic = new Subject<
+        {targetView: number} & ({x: number; y: number; z?: number} | FeatureViewTarget)
+    >();
     readonly moveToRectangleTopic = new Subject<{ targetView: number, rectangle: RenderRectangle }>();
     readonly moveToLocationAreaTopic = new Subject<{ targetView: number; area: LocationArea }>();
     readonly clearLocationHighlightTopic = new Subject<number>();
@@ -427,6 +431,23 @@ export class MapViewService implements AppActionContributor {
         return this.ensureVisibleSearchTileIdsForLevel(viewIndex, level);
     }
 
+    /** Intersect full view coverage before applying the layer's request capacity. */
+    visibleLayerTileIds(viewIndex: number, mapId: string, layerId: string, level: number, search = false): number[] {
+        const state = this.viewVisualizationState[viewIndex];
+        if (!state) return [];
+        const limit = search ? MapViewService.SEARCH_COVERAGE_TILE_LIMIT :
+            Math.floor(this.state.tilesLoadLimit / Math.max(1, this.state.numViews));
+        const context = this.mapInfo.spatialRequestContext(viewIndex);
+        const key = JSON.stringify([mapId, layerId, level, search]);
+        const signature = JSON.stringify([state.viewport, limit, context.revision]);
+        const cached = state.layerTileSelections.get(key);
+        if (cached?.signature === signature) return cached.tiles;
+        const tiles = this.mapInfo.tileLayerParser.selectCoverageTileIds(mapId, layerId, state.viewport,
+            level, limit, context.policy.maps[mapId] ?? context.policy.defaultLimit) as number[];
+        state.layerTileSelections.set(key, {signature, tiles, membership: new Set(tiles)});
+        return tiles;
+    }
+
     /** Chooses the automatic source level used by searches without an explicit level selection. */
     autoSearchTileLevel(viewIndex: number, mapId: string, layerId: string): number | null {
         return this.autoSelectedMapLayerLevel(viewIndex, mapId, layerId, null);
@@ -476,10 +497,19 @@ export class MapViewService implements AppActionContributor {
         return Math.min(normalizedLevel, coarsenedLevel + (preferOneLevelFiner ? 1 : 0));
     }
 
+    /** Reuse a hashed footprint for per-feature presentation and search checks. */
+    private containsLayerTile(viewIndex: number, mapId: string, layerId: string, level: number,
+                              tileId: number, search: boolean): boolean {
+        this.visibleLayerTileIds(viewIndex, mapId, layerId, level, search);
+        return this.viewVisualizationState[viewIndex]?.layerTileSelections
+            .get(JSON.stringify([mapId, layerId, level, search]))?.membership.has(tileId) ?? false;
+    }
+
     /** Returns whether a feature tile id is currently inside one view's visible tile set and layer state. */
     showsFeatureTileInView(viewIndex: number, mapId: string, layerId: string, tileId: number): boolean {
         const viewState = this.viewVisualizationState[viewIndex];
-        if (!viewState || !viewState.visibleTileIds.has(tileId)) {
+        if (!viewState || !this.containsLayerTile(viewIndex, mapId, layerId,
+                this.getEffectiveMapLayerLevel(viewIndex, mapId, layerId), tileId, false)) {
             return false;
         }
         return this.mapInfo.maps.getMapLayerVisibility(viewIndex, mapId, layerId)
@@ -487,9 +517,9 @@ export class MapViewService implements AppActionContributor {
     }
 
     /** Returns whether a search-result source tile is in view, without consulting Map Panel visibility. */
-    showsFeatureSearchTileInView(viewIndex: number, _mapId: string, _layerId: string, tileId: number): boolean {
+    showsFeatureSearchTileInView(viewIndex: number, mapId: string, layerId: string, tileId: number): boolean {
         const level = Number(coreLib.getTileLevel(tileId));
-        return this.visibleSearchTileIdSetForLevel(viewIndex, level).has(tileId);
+        return this.containsLayerTile(viewIndex, mapId, layerId, level, tileId, true);
     }
 
     /** Materializes and caches viewport tile ids for one level when regular feature rendering did not need it yet. */
@@ -819,12 +849,13 @@ export class MapViewService implements AppActionContributor {
             {
                 name: "app.preferences.rendering",
                 description:
-                    "Rendering quality, tile budget and worker count (0=automatic). Only tile budget is included in URLs.",
+                    "Map symbol size across views, rendering quality, tile budget and worker count (0=automatic). Only the tile budget is included in URLs.",
                 selectorSchema: z.strictObject({}),
                 valueSchema: z.strictObject({
                     antialiasing: z.boolean(),
                     semanticCompositing: z.boolean(),
                     contactShading: z.boolean(),
+                    symbolScale: z.number().min(0.5).max(2.5).optional(),
                     tileLimit: z.number().int().min(1).max(1000000),
                     renderWorkers: z.number().int().min(0).max(32)
                 }),
@@ -904,12 +935,45 @@ export class MapViewService implements AppActionContributor {
         );
         actions.registerControl(
             {
+                name: "view.geometryDisplay",
+                description: "Show original vertices, control their visibility behind surfaces, and add forward arrows to unmarked lines in this view.",
+                selectorSchema: z.strictObject({viewId: viewIdSchema}),
+                valueSchema: z.strictObject({vertices: z.boolean(), digitizationDirection: z.boolean(), showOccludedVertices: z.boolean().optional()}),
+                readable: true,
+                writable: true,
+                synchronization: "none",
+                persistence: "url-and-local-storage"
+            },
+            {
+                read: ({viewId}) => {
+                    const index = this.requireViewIndex(viewId);
+                    return {
+                        vertices: this.state.verticesState.getValue(index),
+                        showOccludedVertices: this.state.showOccludedVerticesState.getValue(index),
+                        digitizationDirection: this.state.digitizationDirectionState.getValue(index)
+                    };
+                },
+                write: ({viewId}, value) => {
+                    const index = this.requireViewIndex(viewId);
+                    this.stateService.transaction(() => {
+                        this.state.verticesState.next(index, value.vertices);
+                        if (value.showOccludedVertices !== undefined) {
+                            this.state.showOccludedVerticesState.next(index, value.showOccludedVertices);
+                        }
+                        this.state.digitizationDirectionState.next(index, value.digitizationDirection);
+                    });
+                }
+            }
+        );
+        actions.registerControl(
+            {
                 name: "view.background",
-                description: "Configured background identity and opacity percentage; no URLs or credentials.",
+                description: "Background imagery, its opacity percentage and the solid RGB colour beneath it.",
                 selectorSchema: z.strictObject({ viewId: viewIdSchema }),
                 valueSchema: z.strictObject({
                     layerId: boundedUnicodeString(4096).nullable(),
-                    opacity: z.number().int().min(0).max(100)
+                    opacity: z.number().int().min(0).max(100),
+                    color: z.string().regex(/^[0-9a-f]{6}$/i).optional()
                 }),
                 readable: true,
                 writable: true,
@@ -926,7 +990,7 @@ export class MapViewService implements AppActionContributor {
                     )
                         rejectAction("Unknown background", "invalid_arguments");
                     this.stateService.transaction(() => {
-                        this.state.setBackgroundState(index, value.layerId, value.opacity);
+                        this.state.setBackgroundState(index, value.layerId, value.opacity, value.color);
                         this.syncBackgroundSettings(index);
                     });
                 }
@@ -1231,6 +1295,7 @@ export class MapViewService implements AppActionContributor {
         antialiasing: boolean;
         semanticCompositing: boolean;
         contactShading: boolean;
+        symbolScale?: number;
         tileLimit: number;
         renderWorkers: number;
     }): void {
@@ -1238,6 +1303,7 @@ export class MapViewService implements AppActionContributor {
             this.state.deckAntialiasingEnabled = value.antialiasing;
             this.state.semanticCompositingEnabled = value.semanticCompositing;
             this.state.contactShadingEnabled = value.contactShading;
+            if (value.symbolScale !== undefined) this.state.mapSymbolScaleState.next(value.symbolScale);
             this.state.tilesLoadLimit = value.tileLimit;
             this.state.tileSubsetRenderWorkerCount = value.renderWorkers;
         });

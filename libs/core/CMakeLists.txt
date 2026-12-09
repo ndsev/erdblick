@@ -32,9 +32,12 @@ set(ERDBLICK_SOURCE_FILES
   src/style-authoring.cpp
   src/style-filter-plan.cpp
   src/rule.cpp
+  src/rule-drawing.cpp
   src/color.cpp
   src/buffer.cpp
   src/aabb.cpp
+    src/coverage-selection.cpp
+    src/coverage-parser.cpp
   src/parser.cpp
   src/geometry.cpp
   src/inspection.cpp

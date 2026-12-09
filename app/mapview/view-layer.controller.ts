@@ -1,11 +1,16 @@
+import {planViewInteractions} from "./view-interaction-plan.model";
+import {type GeometryDisplaySelector} from "./geometry-display.model";
+import {createGeometryDisplayStyle} from "./geometry-display.presentation";
 import {GPU_BUFFER_EXHAUSTED_NOTICE} from "./gpu-buffer-notice.model";
+import {ViewLayerCoverage} from "./view-layer-coverage.controller";
+import {ViewStylePlans, filterPlanSignature, regularKey, regularReplacementSlot, styleVersion} from "./view-style-plans.model";
 import { NgZone } from "@angular/core";
 import { Subject, Subscription } from "rxjs";
 import type { InfoMessageService } from "../diagnostics/info.service";
 import type {
     InspectionSelectionService
 } from "../inspection/inspection-selection.service";
-import type { InspectionPanelModel, TileFeatureId } from "../inspection/inspection.model";
+import type { TileFeatureId } from "../inspection/inspection.model";
 import { coreLib } from "../integrations/wasm.adapter";
 import type { FilterTileState } from "../mapdata/filter-tile-state.model";
 import type { HoverDetailService } from "../mapdata/hover-detail.service";
@@ -13,7 +18,7 @@ import type { MapDataService } from "../mapdata/mapdata.service";
 import type { MapTileStreamService } from "../mapdata/map-tile-stream.service";
 import type { MapgetLayer } from "../mapdata/mapget-layer.model";
 import {
-    parseMapPartitionKey,
+    parseMapPartitionKeyOrNull,
     partitionKey,
     tilePartition,
     type PartitionId
@@ -22,21 +27,16 @@ import { StyledMapgetLayer } from "../mapdata/styled-mapget-layer.presentation";
 import { type StyleFilterPlan, type StyledMapgetLayerEvent } from "../mapdata/styled-mapget-layer.model";
 import type { SearchService } from "../search/search.service";
 import { MAX_STYLE_LOD } from "../mapstyle/style-lod.model";
-import { tileFeatureInteractionTargetsEqual } from "../inspection/feature-identity.model";
-import { sipHash64Hex } from "../utils/hash.util";
+import { parseFeatureInspectionTarget } from "../inspection/feature-identity.model";
 import type {
     StyleValidationReportService
 } from "../mapstyle/style-validation-report.service";
 import type { MapStyleService } from "../mapstyle/mapstyle.service";
 import type { ErdblickStyle } from "../mapstyle/mapstyle.model";
-import {
-    resolveDeckInteractionEffect,
-    type DeckInteractionEffect
-} from "./deck/deck-interaction-effect.util";
 import type { GpuSceneSnapshot } from "./deck/gpu-scene.visualization";
 import { GpuMaterialBufferExhaustedError } from "./deck/gpu-primitive-store.util";
 import { tileCoordinateOrigin } from "./deck/tile-coordinate-origin.util";
-import { INTERACTION_STYLE_ORDER_BASE } from "./deck/tile-subset-interaction.model";
+import { VIEW_VERTEX_STYLE_ORDER } from "./deck/tile-subset-interaction.model";
 import {
     TileSubsetLayerRenderService
 } from "./deck/tile-subset-layer-render.service";
@@ -44,11 +44,7 @@ import {
     TileSubsetLayerVisualization,
     type TileSubsetInteractionOverlay
 } from "./deck/tile-subset-layer.visualization";
-import {
-    hasAuthoredInteractionHighlight,
-    interactionTargetKey,
-    planRemoteInteractionHighlights
-} from "./interaction-highlight-plan.util";
+import {stylePlanForCoverage} from "./interaction-highlight-plan.util";
 import {
     MapViewService,
     ViewRecalculationReason
@@ -76,13 +72,6 @@ interface OwnedStyledLayer {
     replacementPartitionKeys: Set<string>;
 }
 
-interface ObjectLayerCoverageState {
-    discoverySignature: string;
-    requestVersion: number;
-    partitions: readonly PartitionId[];
-    timer: ReturnType<typeof setTimeout> | null;
-}
-
 interface RetiringRegularLayer {
     key: string;
     owned: OwnedStyledLayer;
@@ -95,8 +84,11 @@ interface RetiringRegularLayer {
  * and logical visualizations remain alive for the logical view lifetime.
  */
 export class ViewLayerController {
+    private readonly coverage: ViewLayerCoverage;
+    private stylePlans: ViewStylePlans;
     readonly occupancyChanged = new Subject<void>();
     private readonly subscriptions: Subscription[] = [];
+    private geometryDisplayStyle?: ErdblickStyle;
     private readonly styledLayers = new Map<string, OwnedStyledLayer>();
     private readonly retiringRegularLayers =
         new Map<string, RetiringRegularLayer>();
@@ -111,25 +103,6 @@ export class ViewLayerController {
         new Map<string, readonly TileSubsetInteractionOverlay[]>();
     private readonly localInteractionVisualizationsWithOverlays =
         new Set<TileSubsetLayerVisualization>();
-    private readonly regularCoverageByLayer = new WeakMap<
-        StyledMapgetLayer,
-        {
-            partitions: readonly PartitionId[];
-            priorityPartitions: readonly PartitionId[];
-        }
-    >();
-    private readonly tilePartitionsByCoverage = new WeakMap<
-        readonly number[],
-        readonly PartitionId[]
-    >();
-    private readonly objectCoverageByLayer =
-        new Map<MapgetLayer, ObjectLayerCoverageState>();
-    private interactionLayerAffinityCache =
-        new WeakMap<ErdblickStyle, Map<string, boolean>>();
-    private interactionFilterPlanCache =
-        new WeakMap<ErdblickStyle, Map<string, StyleFilterPlan | null>>();
-    private interactionEffectCache =
-        new WeakMap<ErdblickStyle, Map<string, DeckInteractionEffect | null>>();
     private pendingDispatchQueued = false;
     private nextStyledLayerDispatchIndex = 0;
     private readonly pendingVisualizationRenders =
@@ -152,6 +125,12 @@ export class ViewLayerController {
         private readonly ngZone: NgZone,
         private readonly infoMessages: InfoMessageService
     ) {
+        this.stylePlans = new ViewStylePlans((...args) => this.mapInfo.planStyleFilter(...args));
+        this.coverage = new ViewLayerCoverage(
+            (layer, level) => viewState.visibleLayerTileIds(viewIndex, layer.mapId, layer.layerId, level),
+            (layer, tiles, context) => tileStream.discoverObjectPartitions(layer, tiles, context),
+            () => this.scheduleReconcile()
+        );
         this.unregisterDiagnostics = diagnostics.register(
             viewIndex,
             () => this.diagnosticStyledLayers(),
@@ -184,6 +163,8 @@ export class ViewLayerController {
             this.inspection.hoverIdsTopic.subscribe(() =>
                 this.scheduleInteractionReconcile()
             ),
+            this.viewState.state.verticesState.subscribe(viewIndex, () => this.scheduleReconcile()),
+            this.viewState.state.digitizationDirectionState.subscribe(viewIndex, () => this.scheduleReconcile()),
             this.renderService.pointCloudPolicyChanged.subscribe(() => this.scheduleReconcile()),
             this.renderService.capacityChanged.subscribe(() =>
                 this.schedulePendingTiles()
@@ -379,15 +360,11 @@ export class ViewLayerController {
             this.destroyOwnedLayer(owned);
         }
         this.retiringRegularLayers.clear();
+        this.geometryDisplayStyle?.featureLayerStyle.delete();
         this.pendingVisualizationRenders.clear();
         this.localInteractionOverlaysByLayer.clear();
 
-        for (const state of this.objectCoverageByLayer.values()) {
-            if (state.timer !== null) {
-                clearTimeout(state.timer);
-            }
-        }
-        this.objectCoverageByLayer.clear();
+        this.coverage.dispose();
 
         this.hoverDetails.clearView(this.viewIndex);
         this.renderService.clearDeckFrameTime(this.viewIndex);
@@ -539,6 +516,13 @@ export class ViewLayerController {
 
     /** Reconcile desired regular/search/interaction owners without rebuilding the view. */
     private reconcile(): void {
+        const context = this.mapInfo.spatialRequestContext(this.viewIndex);
+        const policyRevision = context.revision;
+        for (const [slot, fallback] of this.retiringRegularLayers) {
+            if (fallback.owned.layer.spatialRequestRevision === policyRevision) continue;
+            this.retiringRegularLayers.delete(slot);
+            this.destroyOwnedLayer(fallback.owned);
+        }
         const desired = new Map<string, {
             mapgetLayer: MapgetLayer;
             style: ErdblickStyle;
@@ -558,6 +542,7 @@ export class ViewLayerController {
         }> = [];
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
+        const vertices = this.viewState.state.verticesState.getValue(this.viewIndex);
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {
             if (!this.mapInfo.maps.getMapLayerVisibility(
                 this.viewIndex,
@@ -571,10 +556,11 @@ export class ViewLayerController {
                 mapgetLayer.mapId,
                 mapgetLayer.layerId
             );
-            const visibleTileIds = this.viewState.visibleTileIdsForLevel(this.viewIndex, level);
+            const visibleTileIds = this.viewState.visibleLayerTileIds(this.viewIndex, mapgetLayer.mapId, mapgetLayer.layerId, level);
             const partitions = mapgetLayer.partitionKind === "object"
-                ? this.objectPartitionsForViewport(mapgetLayer)
-                : this.tilePartitionsForCoverage(visibleTileIds);
+                ? this.coverage.objectPartitionsForViewport(mapgetLayer, context)
+                : this.coverage.tilePartitionsForCoverage(visibleTileIds);
+            const selectorGroups: GeometryDisplaySelector[][] = [];
             for (let styleOrder = 0; styleOrder < orderedStyles.length; ++styleOrder) {
                 const style = orderedStyles[styleOrder];
                 if (!style.featureLayerStyle.hasLayerAffinity(mapgetLayer.layerId)) {
@@ -585,13 +571,16 @@ export class ViewLayerController {
                     level,
                     style.featureLayerStyle
                 );
-                const plan = this.mapInfo.planStyleFilter(
+                const rawPlan = this.mapInfo.planStyleFilter(
                     style.featureLayerStyle,
                     mapgetLayer.mapId,
                     mapgetLayer.layerId,
                     coreLib.HighlightMode.NO_HIGHLIGHT.value,
                     plannedLod
                 ) as StyleFilterPlan;
+                if (!rawPlan.channels.length) continue;
+                const options = this.styleBindings(mapgetLayer, style);
+                const plan = stylePlanForCoverage(rawPlan, options, "viewport");
                 // One preference controls both server and worker sampling. An authored
                 // quota must not silently discard more points than the user selected.
                 const pointCloud = this.renderService.pointCloudPolicy;
@@ -603,18 +592,17 @@ export class ViewLayerController {
                 if (!plan.channels.length) {
                     continue;
                 }
-                const planSignature = this.filterPlanSignature(plan);
-                const key = this.regularKey(
+                const planSignature = filterPlanSignature(plan);
+                const key = regularKey(
                     mapgetLayer,
                     style,
                     planSignature
                 );
-                const options = this.mapInfo.maps.getLayerStyleOptions(
-                    this.viewIndex,
-                    mapgetLayer.mapId,
-                    mapgetLayer.layerId,
-                    style.id
-                ) ?? {};
+                if (vertices) {
+                    selectorGroups.push(this.stylePlans.vertexSelectors(
+                        style, mapgetLayer, plannedLod, plan, planSignature, options
+                    ));
+                }
                 desired.set(key, {
                     mapgetLayer,
                     style,
@@ -625,11 +613,20 @@ export class ViewLayerController {
                     plannedLod,
                     plan,
                     planSignature,
-                    replacementSlot: this.regularReplacementSlot(
-                        mapgetLayer,
-                        style
-                    )
+                    replacementSlot: regularReplacementSlot(mapgetLayer, style, options)
                 });
+            }
+            if (vertices) {
+                const cached = this.stylePlans.vertexPlan(mapgetLayer, selectorGroups);
+                if (cached.plan.channels.length) {
+                    const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
+                    desired.set(regularKey(mapgetLayer, style, cached.signature) + "/view", {
+                        mapgetLayer, style, styleOrder: VIEW_VERTEX_STYLE_ORDER,
+                        partitions, priorityPartitions: partitions, options: {},
+                        plannedLod: MAX_STYLE_LOD, plan: cached.plan, planSignature: cached.signature,
+                        replacementSlot: regularReplacementSlot(mapgetLayer, style) + "/view"
+                    });
+                }
             }
             hoverDetailCoverage.push({
                 mapgetLayer,
@@ -680,8 +677,9 @@ export class ViewLayerController {
                 (channel, index) => channel.pointCloudMaxPoints !==
                     replacement[1].plan.channels[index]?.pointCloudMaxPoints
             );
-            if (replacementSlot && replacement &&
-                replacement[0] !== key && !samplingChanged) {
+            if (owned.layer.style !== this.geometryDisplayStyle && replacementSlot && replacement &&
+                replacement[0] !== key && !samplingChanged &&
+                owned.layer.spatialRequestRevision === policyRevision) {
                 this.retainAsRegularFallback(
                     replacementSlot,
                     key,
@@ -703,7 +701,7 @@ export class ViewLayerController {
                             layerId: next.mapgetLayer.layerId,
                             presentationKind: "regular",
                             presentationInstanceId:
-                                `${next.style.id}:${this.styleVersion(next.style)}` +
+                                `${next.style.id}:${styleVersion(next.style)}` +
                                 `/p${next.planSignature}`
                         },
                         next.mapgetLayer,
@@ -738,14 +736,11 @@ export class ViewLayerController {
                 }
             }
             owned.layer.styleOrder = next.styleOrder;
+            owned.replacementSlot = next.replacementSlot;
             owned.replacementPartitionKeys =
                 new Set(next.priorityPartitions.map(partitionKey));
             owned.layer.setOptions(next.options);
-            this.setRegularCoverage(
-                owned.layer,
-                next.partitions,
-                next.priorityPartitions
-            );
+            this.coverage.setRegularCoverage(owned.layer, next.partitions, next.priorityPartitions);
             this.reconcileOwnedVisualizations(owned);
             this.releaseRegularFallbackWhenReady(owned);
         }
@@ -792,6 +787,13 @@ export class ViewLayerController {
     ): void {
         const owned = [...this.styledLayers.values()].find(candidate => candidate.layer === layer);
         if (!owned) {
+            return;
+        }
+        if (event.type === "style-changed") {
+            // Disposal cancels outstanding packets before the new style can publish.
+            this.clearOwnedVisualizations(owned);
+            this.reconcileOwnedVisualizations(owned);
+            this.occupancyChanged.next();
             return;
         }
         if (event.type === "tile-ready") {
@@ -920,43 +922,16 @@ export class ViewLayerController {
         return true;
     }
 
-    /** Build the immutable transport-owner key for one regular style incarnation. */
-    private regularKey(
-        mapgetLayer: MapgetLayer,
-        style: ErdblickStyle,
-        planSignature: string
-    ): string {
-        return [
-            mapgetLayer.key,
-            "regular",
-            `${style.id}:${this.styleVersion(style)}`,
-            `p${planSignature}`
-        ].join("/");
-    }
-
-    /** Hash one immutable server-filter plan for owner reuse across equivalent LODs. */
-    private filterPlanSignature(plan: StyleFilterPlan): string {
-        return sipHash64Hex(JSON.stringify(plan));
-    }
-
-    /** Build the stable handover slot shared by successive style incarnations. */
-    private regularReplacementSlot(
-        mapgetLayer: MapgetLayer,
-        style: ErdblickStyle
-    ): string {
-        return `${mapgetLayer.key}/regular/${style.id}`;
-    }
-
-    /**
-     * Identifies one parsed stylesheet incarnation.
-     *
-     * The stable style id intentionally remains the replacement slot, while
-     * transport owners must change whenever presentation semantics change.
-     * Otherwise a style edit can recreate a layer under a still-retiring
-     * filter subscription and wait forever for generation one.
-     */
-    private styleVersion(style: ErdblickStyle): string {
-        return style.sourceRef?.sourceHash ?? sipHash64Hex(style.source);
+    /** Read this view's bindings, including the scope default before the layer options have loaded. */
+    private styleBindings(mapgetLayer: MapgetLayer, style: ErdblickStyle): Record<string, boolean | number | string> {
+        const bindings = this.mapInfo.maps.getLayerStyleOptions(
+            this.viewIndex, mapgetLayer.mapId, mapgetLayer.layerId, style.id
+        ) ?? {};
+        for (const option of style.options) {
+            if (option.restrictsPointRulesToSelection && bindings[option.id] === undefined)
+                bindings[option.id] = option.defaultValue;
+        }
+        return bindings;
     }
 
     /** Reconciles service-owned search presentations into this view. */
@@ -1009,256 +984,26 @@ export class ViewLayerController {
      * Whole-feature relation rules remain additive.
      */
     private reconcileHighlightLayers(orderedStyles: readonly ErdblickStyle[]): void {
-        const selectedTargets = this.inspection.selectionIdsTopic.getValue()
-            .flatMap(panel => panel.features);
-        const groups: Array<{
-            kind: "selection" | "hover";
-            id: string;
-            color?: string;
-            features: TileFeatureId[];
-            mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT;
-        }> = [
-                ...this.inspection.selectionIdsTopic.getValue().map(
-                    (panel: InspectionPanelModel<TileFeatureId>) => ({
-                        kind: "selection" as const,
-                        id: String(panel.id),
-                        color: panel.color,
-                        features: panel.features,
-                        mode: coreLib.HighlightMode.SELECTION_HIGHLIGHT
-                    })
-                ),
-                {
-                    kind: "hover",
-                    id: "current",
-                    // Selection dominates hover only for the exact same semantic
-                    // target. Nested attribute/validity rows remain hoverable so
-                    // their authored inspection visualizations can still run.
-                    features: this.inspection.hoverIdsTopic.getValue().filter(
-                        hovered => !selectedTargets.some(selected =>
-                            tileFeatureInteractionTargetsEqual(
-                                hovered,
-                                selected))),
-                    mode: coreLib.HighlightMode.HOVER_HIGHLIGHT
-                }
-            ];
-        const desired = new Map<string, {
-            mapgetLayer: MapgetLayer;
-            style: ErdblickStyle;
-            mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT;
-            presentationKind: "selection" | "hover";
-            presentationId: string;
-            options: Record<string, boolean | number | string>;
-            plan: StyleFilterPlan;
-            partitions: PartitionId[];
-            roots: Array<{ partition: PartitionId; featureId: string }>;
-            styleOrder: number;
-            plannedLod: number;
-        }>();
-        const localOverlaysByLayer = new Map<
-            string,
-            Map<string, TileSubsetInteractionOverlay>
-        >();
-
-        for (const group of groups) {
-            const byLayer = new Map<string, {
-                mapgetLayer: MapgetLayer;
-                features: Array<TileFeatureId & { partition: PartitionId }>;
-            }>();
-            for (const feature of group.features) {
-                const resolved = this.resolveInteractionTargetLayer(feature);
-                if (!resolved) {
-                    continue;
-                }
-                const { mapgetLayer, partition } = resolved;
-                let entry = byLayer.get(mapgetLayer.key);
-                if (!entry) {
-                    entry = { mapgetLayer, features: [] };
-                    byLayer.set(mapgetLayer.key, entry);
-                }
-                if (!entry.features.some(candidate =>
-                    candidate.mapTileKey === feature.mapTileKey &&
-                    candidate.featureId === feature.featureId
-                )) {
-                    entry.features.push({ ...feature, partition });
-                }
+        const {desired, localOverlaysByLayer} = planViewInteractions({
+            panels: this.inspection.selectionIdsTopic.getValue(),
+            hovered: this.inspection.hoverIdsTopic.getValue(),
+            styles: orderedStyles,
+            modes: coreLib.HighlightMode,
+            remoteHoverAllowed: this.inspection.remoteHoverHighlightAllowed,
+            plans: this.stylePlans,
+            targetLayer: target => this.resolveInteractionTargetLayer(target),
+            hasLocalTarget: (layer, target) => this.hasLocalInteractionTarget(layer, target),
+            bindings: (layer, style) => this.styleBindings(layer, style),
+            styleLod: (layer, partition, style) => {
+                const level = partition.kind === "tile" ? Number(coreLib.getTileLevel(partition.id)) :
+                    this.viewState.getEffectiveMapLayerLevel(this.viewIndex, layer.mapId, layer.layerId);
+                return this.viewState.styleLod(this.viewIndex, level, style.featureLayerStyle);
             }
-
-            for (const { mapgetLayer, features } of byLayer.values()) {
-                for (let styleIndex = 0;
-                    styleIndex < orderedStyles.length;
-                    ++styleIndex) {
-                    const style = orderedStyles[styleIndex];
-                    if (!this.hasInteractionLayerAffinity(
-                        style,
-                        mapgetLayer.layerId
-                    )) {
-                        continue;
-                    }
-                    const options = {
-                        ...(this.mapInfo.maps.getLayerStyleOptions(
-                            this.viewIndex,
-                            mapgetLayer.mapId,
-                            mapgetLayer.layerId,
-                            style.id
-                        ) ?? {})
-                    };
-                    if (group.color) {
-                        options["selectableFeatureHighlightColor"] = group.color;
-                    }
-                    const remoteAllowed = group.kind !== "hover" ||
-                        this.inspection.remoteHoverHighlightAllowed;
-                    const targetLevel = features[0].partition.kind === "tile"
-                        ? Number(coreLib.getTileLevel(
-                            features[0].partition.id
-                        ))
-                        : this.viewState.getEffectiveMapLayerLevel(
-                            this.viewIndex,
-                            mapgetLayer.mapId,
-                            mapgetLayer.layerId
-                        );
-                    const plannedLod = this.viewState.styleLod(
-                        this.viewIndex,
-                        targetLevel,
-                        style.featureLayerStyle
-                    );
-                    const optionsSignature = sipHash64Hex(
-                        JSON.stringify(options)
-                    );
-                    const effect = this.interactionEffect(
-                        style,
-                        group.mode,
-                        options,
-                        optionsSignature
-                    );
-                    const localTargetKeys = new Set(
-                        effect
-                            ? features
-                                .filter(feature =>
-                                    this.hasLocalInteractionTarget(
-                                        mapgetLayer,
-                                        feature
-                                    ))
-                                .map(interactionTargetKey)
-                            : []
-                    );
-                    let rawPlan: StyleFilterPlan | null = null;
-                    let remotePlans: ReturnType<
-                        typeof planRemoteInteractionHighlights
-                    > = [];
-                    if (remoteAllowed) {
-                        rawPlan = this.interactionFilterPlan(
-                            style,
-                            mapgetLayer,
-                            group.mode,
-                            plannedLod
-                        );
-                        if (rawPlan) {
-                            remotePlans = planRemoteInteractionHighlights(
-                                rawPlan,
-                                features,
-                                { localTargetKeys }
-                            );
-                        }
-                    }
-                    if (effect) {
-                        const overlayId = [
-                            group.kind,
-                            group.id,
-                            style.id,
-                            this.styleVersion(style),
-                            optionsSignature
-                        ].join(":");
-                        let byId = localOverlaysByLayer.get(mapgetLayer.key);
-                        if (!byId) {
-                            byId = new Map();
-                            localOverlaysByLayer.set(mapgetLayer.key, byId);
-                        }
-                        for (const feature of features) {
-                            // An exact target already materialized by a regular
-                            // or search presentation uses the local compositor.
-                            // Authored geometry is the fallback only while that
-                            // target is absent from the retained scene. Relation
-                            // rules on a whole feature remain additive and do
-                            // not replace this local host-feature highlight.
-                            if (rawPlan &&
-                                hasAuthoredInteractionHighlight(
-                                    rawPlan,
-                                    feature
-                                ) &&
-                                !localTargetKeys.has(
-                                    interactionTargetKey(feature)
-                                )) {
-                                continue;
-                            }
-                            const existing = byId.get(overlayId);
-                            if (existing) {
-                                if (!existing.targets.some(target =>
-                                    interactionTargetKey(target) ===
-                                    interactionTargetKey(feature))) {
-                                    byId.set(overlayId, {
-                                        ...existing,
-                                        targets: [...existing.targets, feature]
-                                    });
-                                }
-                            }
-                            else {
-                                byId.set(overlayId, {
-                                    id: overlayId,
-                                    targets: [feature],
-                                    effect,
-                                    order: styleIndex +
-                                        (group.kind === "hover"
-                                            ? INTERACTION_STYLE_ORDER_BASE + 1_000
-                                            : INTERACTION_STYLE_ORDER_BASE)
-                                });
-                            }
-                        }
-                    }
-                    // StyledMapgetLayer plans are immutable. Presence changes
-                    // must therefore replace the remote owner even when the
-                    // interaction targets and style options did not change.
-                    for (const remotePlan of remotePlans) {
-                        const identitySignature = sipHash64Hex(JSON.stringify({
-                            filterPlan: remotePlan.plan,
-                            partitions: remotePlan.partitions,
-                            roots: remotePlan.roots,
-                            options
-                        }));
-                        const presentationId = [
-                            group.id,
-                            style.id,
-                            this.styleVersion(style),
-                            identitySignature
-                        ].join(":");
-                        const key = [
-                            mapgetLayer.key,
-                            group.kind,
-                            presentationId
-                        ].join("/");
-                        desired.set(key, {
-                            mapgetLayer,
-                            style,
-                            mode: group.mode,
-                            presentationKind: group.kind,
-                            presentationId,
-                            options,
-                            plan: remotePlan.plan,
-                            partitions: remotePlan.partitions,
-                            roots: remotePlan.roots,
-                            styleOrder: styleIndex +
-                                (group.kind === "hover"
-                                    ? INTERACTION_STYLE_ORDER_BASE + 1_000
-                                    : INTERACTION_STYLE_ORDER_BASE),
-                            plannedLod
-                        });
-                    }
-                }
-            }
-        }
+        });
 
         for (const [key, owned] of [...this.styledLayers]) {
             const kind = owned.layer.identity.presentationKind;
-            if (kind !== "selection" && kind !== "hover") {
+            if (kind !== "selection" && kind !== "hover" && kind !== "selected-feature") {
                 continue;
             }
             const next = desired.get(key);
@@ -1290,7 +1035,8 @@ export class ViewLayerController {
                         this.tileStream,
                         next.mode,
                         next.plannedLod,
-                        next.plan
+                        next.plan,
+                        next.pointSourceId
                     );
                     owned = {
                         layer,
@@ -1338,87 +1084,6 @@ export class ViewLayerController {
         }
     }
 
-    /** Memoizes the immutable layer-affinity query across hover targets. */
-    private hasInteractionLayerAffinity(
-        style: ErdblickStyle,
-        layerId: string
-    ): boolean {
-        let byLayer = this.interactionLayerAffinityCache.get(style);
-        if (!byLayer) {
-            byLayer = new Map();
-            this.interactionLayerAffinityCache.set(style, byLayer);
-        }
-        const cached = byLayer.get(layerId);
-        if (cached !== undefined) {
-            return cached;
-        }
-        const affinity = style.featureLayerStyle.hasLayerAffinity(layerId);
-        byLayer.set(layerId, affinity);
-        return affinity;
-    }
-
-    /** Memoizes schema-dependent interaction plans until datasource metadata changes. */
-    private interactionFilterPlan(
-        style: ErdblickStyle,
-        mapgetLayer: MapgetLayer,
-        mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT,
-        lod: number
-    ): StyleFilterPlan | null {
-        let byContext = this.interactionFilterPlanCache.get(style);
-        if (!byContext) {
-            byContext = new Map();
-            this.interactionFilterPlanCache.set(style, byContext);
-        }
-        const key = [
-            mapgetLayer.key,
-            mode.value,
-            lod
-        ].join("\n");
-        if (byContext.has(key)) {
-            return byContext.get(key) ?? null;
-        }
-        let plan: StyleFilterPlan | null = null;
-        if (style.featureLayerStyle.supportsHighlightMode(mode)) {
-            const candidate = this.mapInfo.planStyleFilter(
-                style.featureLayerStyle,
-                mapgetLayer.mapId,
-                mapgetLayer.layerId,
-                mode.value,
-                lod
-            ) as StyleFilterPlan;
-            if (candidate.valid && candidate.channels.length) {
-                plan = candidate;
-            }
-        }
-        byContext.set(key, plan);
-        return plan;
-    }
-
-    /** Memoizes one expression-free interaction material per style option state. */
-    private interactionEffect(
-        style: ErdblickStyle,
-        mode: typeof coreLib.HighlightMode.SELECTION_HIGHLIGHT,
-        options: Readonly<Record<string, boolean | number | string>>,
-        optionsSignature: string
-    ): DeckInteractionEffect | null {
-        let byContext = this.interactionEffectCache.get(style);
-        if (!byContext) {
-            byContext = new Map();
-            this.interactionEffectCache.set(style, byContext);
-        }
-        const key = `${mode.value}\n${optionsSignature}`;
-        if (byContext.has(key)) {
-            return byContext.get(key) ?? null;
-        }
-        const effect = resolveDeckInteractionEffect(
-            style.featureLayerStyle,
-            mode,
-            options
-        );
-        byContext.set(key, effect);
-        return effect;
-    }
-
     /** Retire changed-map work before its parser metadata is replaced; keep sibling scenes live. */
     private retireDataSources(mapIds: readonly string[]): void {
         for (const [key, owned] of this.styledLayers) {
@@ -1433,9 +1098,7 @@ export class ViewLayerController {
                 this.retiringRegularLayers.delete(key);
             }
         }
-        this.interactionLayerAffinityCache = new WeakMap();
-        this.interactionFilterPlanCache = new WeakMap();
-        this.interactionEffectCache = new WeakMap();
+        this.stylePlans = new ViewStylePlans((...args) => this.mapInfo.planStyleFilter(...args));
     }
 
     /** Apply retained semantic overlays only to targets present in one rendered contribution. */
@@ -1450,8 +1113,7 @@ export class ViewLayerController {
             visualization.owner.mapgetLayer.key
         ) ?? [];
         const applicable = overlays.flatMap(overlay => {
-            const targets = overlay.targets.filter(target =>
-                visualization.hasLocalInteractionTarget(target));
+            const targets = overlay.targets.filter(target => visualization.hasLocalInteractionTarget(target));
             return targets.length ? [{ ...overlay, targets }] : [];
         });
         visualization.setInteractionOverlays(applicable);
@@ -1524,6 +1186,8 @@ export class ViewLayerController {
             return null;
         }
         const { mapId, layerId, partition } = parsed;
+        if (partition.kind === "tile" && !this.mapInfo.permitsSpatialTile(mapId, layerId, partition.id,
+                this.mapInfo.spatialRequestContext(this.viewIndex).policy)) return null;
         const mapgetLayer = this.mapInfo.mapgetLayer(mapId, layerId);
         if (!mapgetLayer) {
             return null;
@@ -1597,24 +1261,11 @@ export class ViewLayerController {
     }
 
     /** Decode a semantic target through the authoritative partition-key parser. */
-    private parseFeaturePartition(feature: TileFeatureId): {
-        mapId: string;
-        layerId: string;
-        partition: PartitionId;
-    } | null {
-        try {
-            const [mapId, layerId, partition] = parseMapPartitionKey(
-                coreLib,
-                feature.mapTileKey
-            );
-            return {
-                mapId: String(mapId),
-                layerId: String(layerId),
-                partition
-            };
-        } catch (_error) {
-            return null;
-        }
+    private parseFeaturePartition(feature: TileFeatureId) {
+        const parts = parseMapPartitionKeyOrNull(coreLib, feature.mapTileKey);
+        if (!parts) return null;
+        const [mapId, layerId, partition] = parts;
+        return {mapId, layerId, partition};
     }
 
     /** Track viewport-derived state that can switch targets between local and authored rendering. */
@@ -1673,7 +1324,7 @@ export class ViewLayerController {
                     targetLevel
                 ];
                 for (const style of styles) {
-                    if (!this.hasInteractionLayerAffinity(style, layerId)) {
+                    if (!this.stylePlans.hasInteractionLayerAffinity(style, layerId)) {
                         continue;
                     }
                     parts.push(
@@ -1705,6 +1356,7 @@ export class ViewLayerController {
                 continue;
             }
             visualization.setLineSimplificationTolerance(this.lineSimplificationToleranceMeters());
+            visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
             visualization.setPointCloudScale(this.viewState.viewStateFor(this.viewIndex)?.metersPerPixel ?? null);
             if (state.status === "ready" && state.subsetBlob &&
                 !visualization.isCurrentPresentationInstalled()) {
@@ -1756,6 +1408,7 @@ export class ViewLayerController {
             return;
         }
         visualization.setLineSimplificationTolerance(this.lineSimplificationToleranceMeters());
+        visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
         this.queueVisualizationRender(visualization);
     }
 
@@ -1890,6 +1543,7 @@ export class ViewLayerController {
                 this.viewIndex,
                 item => this.queueVisualizationRender(item)
             );
+            visualization.setDigitizationDirection(this.viewState.state.digitizationDirectionState.getValue(this.viewIndex));
             owned.visualizations.set(visualizationKey, visualization);
             owned.visualizationKeyByPartition.set(key, visualizationKey);
             this.startVisualizationRender(visualization);
@@ -2114,124 +1768,4 @@ export class ViewLayerController {
         );
     }
 
-    /**
-     * Return the last completed object union and asynchronously refresh it when
-     * the fixed-level discovery footprint changes or its semantic TTL expires.
-     * Superseded replies are ignored, not aborted. A failed refresh retains old
-     * coverage and retries after one second.
-     */
-    private objectPartitionsForViewport(
-        layer: MapgetLayer
-    ): readonly PartitionId[] {
-        const level = layer.tileAssociationLevel;
-        if (level === null) {
-            return [];
-        }
-        const discoveryTileIds = this.viewState.visibleTileIdsForLevel(
-            this.viewIndex,
-            level
-        );
-        const signature = discoveryTileIds.join(",");
-        let state = this.objectCoverageByLayer.get(layer);
-        if (!state) {
-            state = {
-                discoverySignature: "",
-                requestVersion: 0,
-                partitions: [],
-                timer: null
-            };
-            this.objectCoverageByLayer.set(layer, state);
-        }
-        if (state.discoverySignature === signature) {
-            return state.partitions;
-        }
-        state.discoverySignature = signature;
-        const requestVersion = ++state.requestVersion;
-        if (state.timer !== null) {
-            clearTimeout(state.timer);
-            state.timer = null;
-        }
-        void this.tileStream.discoverObjectPartitions(layer, discoveryTileIds)
-            .then(coverage => {
-                if (this.disposed || state!.requestVersion !== requestVersion ||
-                    state!.discoverySignature !== signature) {
-                    return;
-                }
-                state!.partitions = coverage.associations.map(
-                    association => association.partition
-                );
-                if (coverage.expiresAtMs !== null) {
-                    const delay = Math.min(
-                        0x7fff_ffff,
-                        Math.max(
-                            0,
-                            Math.ceil(coverage.expiresAtMs - Date.now()) + 1
-                        )
-                    );
-                    state!.timer = setTimeout(() => {
-                        state!.timer = null;
-                        if (!this.disposed &&
-                            state!.discoverySignature === signature) {
-                            state!.discoverySignature = "";
-                            this.scheduleReconcile();
-                        }
-                    }, delay);
-                }
-                this.scheduleReconcile();
-            })
-            .catch(error => {
-                if (!this.disposed && state!.requestVersion === requestVersion) {
-                    console.error(
-                        `Object discovery failed for '${layer.key}'.`,
-                        error
-                    );
-                    state!.timer = setTimeout(() => {
-                        state!.timer = null;
-                        if (!this.disposed &&
-                            state!.discoverySignature === signature) {
-                            state!.discoverySignature = "";
-                            this.scheduleReconcile();
-                        }
-                    }, 1_000);
-                }
-            });
-        return state.partitions;
-    }
-
-    /**
-     * Preserve cached viewport-array identity across its tagged representation.
-     * Callers must replace coverage arrays rather than mutate them in place.
-     */
-    private tilePartitionsForCoverage(
-        tileIds: readonly number[]
-    ): readonly PartitionId[] {
-        let partitions = this.tilePartitionsByCoverage.get(tileIds);
-        if (!partitions) {
-            partitions = tileIds.map(tilePartition);
-            this.tilePartitionsByCoverage.set(tileIds, partitions);
-        }
-        return partitions;
-    }
-
-    /**
-     * Avoid rescanning unchanged large coverage arrays on non-viewport
-     * reconciliations. Forward coverage only when either immutable array identity
-     * changes; contents are not compared for in-place edits.
-     */
-    private setRegularCoverage(
-        layer: StyledMapgetLayer,
-        partitions: readonly PartitionId[],
-        priorityPartitions: readonly PartitionId[]
-    ): void {
-        const previous = this.regularCoverageByLayer.get(layer);
-        if (previous?.partitions === partitions &&
-            previous.priorityPartitions === priorityPartitions) {
-            return;
-        }
-        layer.setPartitionCoverage(partitions, priorityPartitions);
-        this.regularCoverageByLayer.set(layer, {
-            partitions,
-            priorityPartitions
-        });
-    }
 }

@@ -31,7 +31,8 @@ import {
     DEFAULT_TILE_GRID_COLOR,
     DEFAULT_TILE_GRID_LEVEL,
     DEFAULT_TILE_GRID_OPACITY,
-    normalizeTileGridColor,
+    normalizeMapColor,
+    DEFAULT_MAP_BACKGROUND_COLOR,
     TileGridMode,
     VIEW_SYNC_LAYERS,
     VIEW_SYNC_MOVEMENT,
@@ -161,6 +162,9 @@ export class MapViewState {
             this.cameraViewDataState,
             this.mode2dState,
             this.backgroundState,
+            this.verticesState,
+            this.showOccludedVerticesState,
+            this.digitizationDirectionState,
             this.viewTileBordersState,
             this.viewTileGridModeState,
             this.viewTileGridLevelState,
@@ -298,21 +302,42 @@ export class MapViewState {
             name: "background",
             defaultValue: {
                 layerId: DEFAULT_BACKGROUND_LAYER_ID,
-                opacity: DEFAULT_BACKGROUND_OPACITY
+                opacity: DEFAULT_BACKGROUND_OPACITY,
+                color: DEFAULT_MAP_BACKGROUND_COLOR
             },
             schema: z.string(),
-            toStorage: (value: BackgroundLayerViewState) =>
-                `${encodeURIComponent(value.layerId ?? "")}~${clampBackgroundOpacity(value.opacity)}`,
+            toStorage: ({layerId, opacity, color}) => {
+                const imagery = `${encodeURIComponent(layerId ?? "").replace(/~/g, "%7E")}~${clampBackgroundOpacity(opacity)}`;
+                return color === DEFAULT_MAP_BACKGROUND_COLOR ? imagery : `${imagery}~${color}`;
+            },
             fromStorage: (payload: any, currentValue: BackgroundLayerViewState): BackgroundLayerViewState => {
                 const parts = String(payload).split("~");
                 const layerId = parts[0] ? decodeURIComponent(parts[0]) : null;
                 const opacity =
                     parts[1] === undefined ? currentValue.opacity : clampBackgroundOpacity(Number(parts[1]));
-                return { layerId, opacity };
+                return { layerId, opacity, color: normalizeMapColor(parts[2], DEFAULT_MAP_BACKGROUND_COLOR) };
             },
             urlParamName: "bg"
         },
         () => this.viewIds
+    );
+
+    readonly verticesState = this.persistence.registerPerViewState<boolean>(
+        {name: "vertices", defaultValue: false, schema: Boolish, urlParamName: "vx"}, () => this.viewIds
+    );
+
+    /** See-through handles help locate coincident geometry. Turn this off to inspect only exposed vertices. */
+    readonly showOccludedVerticesState = this.persistence.registerPerViewState<boolean>(
+        {name: "showOccludedVertices", defaultValue: true, schema: Boolish, urlParamName: "vo"}, () => this.viewIds
+    );
+
+    /** Display preference for this browser. Shared links keep the recipient's own screen scale. */
+    readonly mapSymbolScaleState = this.persistence.registerState<number>({
+        name: "mapSymbolScale", defaultValue: 1, schema: z.coerce.number().min(0.5).max(2.5)
+    });
+
+    readonly digitizationDirectionState = this.persistence.registerPerViewState<boolean>(
+        {name: "digitizationDirection", defaultValue: false, schema: Boolish, urlParamName: "dd"}, () => this.viewIds
     );
 
     readonly viewTileBordersState = this.persistence.registerPerViewState<boolean>(
@@ -360,8 +385,8 @@ export class MapViewState {
             name: "tileGridColor",
             defaultValue: DEFAULT_TILE_GRID_COLOR,
             schema: z.string(),
-            toStorage: (value: string) => normalizeTileGridColor(value),
-            fromStorage: (payload: unknown) => normalizeTileGridColor(payload),
+            toStorage: (value: string) => normalizeMapColor(value, DEFAULT_TILE_GRID_COLOR),
+            fromStorage: (payload: unknown) => normalizeMapColor(payload, DEFAULT_TILE_GRID_COLOR),
             urlParamName: "tgc"
         },
         () => this.viewIds
@@ -555,7 +580,8 @@ export class MapViewState {
         const value = this.backgroundState.getValue(viewIndex);
         return {
             layerId: value.layerId,
-            opacity: clampBackgroundOpacity(value.opacity)
+            opacity: clampBackgroundOpacity(value.opacity),
+            color: value.color
         };
     }
 
@@ -581,21 +607,25 @@ export class MapViewState {
         if (defaultLayer) {
             return {
                 layerId: defaultLayer.id,
-                opacity: defaultLayer.defaultOpacity
+                opacity: defaultLayer.defaultOpacity,
+                color: rawState.color
             };
         }
 
         return {
             layerId: null,
-            opacity: rawState.opacity
+            opacity: rawState.opacity,
+            color: rawState.color
         };
     }
 
     /** Writes the selected background-layer id and opacity for one view. */
-    setBackgroundState(viewIndex: number, layerId: string | null, opacity: number): void {
+    setBackgroundState(viewIndex: number, layerId: string | null, opacity: number,
+                       color = this.backgroundState.getValue(viewIndex).color): void {
         this.backgroundState.next(viewIndex, {
             layerId,
-            opacity: clampBackgroundOpacity(opacity)
+            opacity: clampBackgroundOpacity(opacity),
+            color: normalizeMapColor(color, DEFAULT_MAP_BACKGROUND_COLOR)
         });
     }
 
@@ -773,6 +803,7 @@ export class MapViewState {
         const opacity = parts[1] === undefined ? 6 : clampBackgroundOpacity(Number(parts[1]));
         return {
             layerId: enabled ? "osm" : null,
+            color: DEFAULT_MAP_BACKGROUND_COLOR,
             opacity
         };
     }
@@ -949,6 +980,7 @@ export class MapViewState {
             antialiasing: this.deckAntialiasingEnabled,
             semanticCompositing: this.semanticCompositingEnabled,
             contactShading: this.contactShadingEnabled,
+            symbolScale: this.mapSymbolScaleState.value,
             tileLimit: this.tilesLoadLimit,
             renderWorkers: this.tileSubsetRenderWorkerCount
         };

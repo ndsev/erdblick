@@ -122,11 +122,11 @@ Picking identifies the containing object, not an individual point.
 
 To reduce rendering load:
 
-1. Open **Edit -> Preferences -> Rendering -> Point clouds**.
-2. Leave **Enable point-cloud downsampling** on and lower **Maximum points per
+1. Open **Preferences → Rendering**.
+2. Leave **Point-cloud downsampling** on and lower **Maximum points per
    cloud object**. The range is 100,000 to 14,000,000; the default is 14,000,000.
    The slider steps by 100,000; the numeric field accepts an exact count.
-3. Press **Apply**. Editing the controls alone does not reload geometry.
+3. Click the checkmark beside the limit or press Enter in the number field. The **Off/On** choice takes effect immediately and preserves the saved limit.
 
 Objects within the count remain complete; larger objects retain evenly spaced
 original points. This is count-based sampling, not a spatial density guarantee.
@@ -138,7 +138,7 @@ A downsampled tile shows a warning without preventing rendering. An unsampled
 replacement clears its current warning; the log keeps previous entries. The
 preferences are browser-local and included in exported state snapshots, not
 shared URLs. The count is not a total memory budget: several smaller objects
-can still exhaust a GPU buffer. Lower **Max Tiles to Load** or hide unused
+can still exhaust a GPU buffer. Lower **Max Tiles to Load** in **General** or hide unused
 layers as well when needed.
 
 For custom styles, see [Point-cloud rules](#point-cloud-rules).
@@ -287,8 +287,10 @@ presets:
     name: Lane Topology
     values:
       - {optionId: showCenterLines, value: true}
-      - {optionId: showDigitizationDir, value: true}
+      - {optionId: showLaneTopology, value: true}
 ```
+
+In the Maps & Styles header, the **Digitization direction** button gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`. The chevron opens **Map display settings**, which includes the same **Map symbol scale (all views)** slider as **Preferences → General**. This browser preference scales pixel widths, symbols, labels and their pick shapes together. A tangent with a physical length and a pixel width keeps its metre length as the width changes.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the
@@ -310,19 +312,19 @@ Compatible rules can share a channel, whose `style-rules` indices retain their
 independent presentation behavior. Channels carry the geometry and projected scalar
 expressions needed to evaluate their rule trees.
 
-The planner separates:
+Mapget compiles each expression against the schema for the row it reads:
 
-- `featureFilter`: root-feature admission;
-- `entryFilter`: attribute/relation terminal admission;
-- `featureFields`: expressions evaluated on the feature;
-- `entryFields`: expressions evaluated on the terminal context.
+- `featureFilter` selects host features.
+- `entryFilter` selects attributes, relations, original vertices or individual point-series readings within a host, according to the rule's scope.
+- `featureFields` projects values from the host feature.
+- `entryFields` projects values from the selected entry.
 
-Mapget schema-compiles all four lists in their real contexts. Styles do not use
-search-query normalization.
+Use the SIMFIL expression you want to evaluate. The query rewrites offered by
+Feature Search apply only to searches.
 
 <!-- mcp:
-keywords: [feature scope, attribute scope, relation scope]
-hint: "Choose the rule scope from the requested entity: whole feature, attribute/validity, or relation. Verify real dataset field paths before authoring. Search help for \"Attribute rules\" or \"Relation rules\" for the corresponding expression context."
+keywords: [feature scope, attribute scope, relation scope, shapepoint, shapepoint-attribute, attribute-point-series-field, vertex, curvature, slope]
+hint: "Use shapepoint to draw or label original vertices of a named source geometry. Inspect one vertex under Geometry to see its attribute occurrences, units and contributing source records."
 -->
 ## Scopes
 
@@ -330,14 +332,143 @@ hint: "Choose the rule scope from the requested entity: whole feature, attribute
 
 - `feature` (default);
 - `attribute`;
-- `relation`.
+- `relation`
+- `shapepoint` for each original vertex of the selected source geometry.
+- `shapepoint-attribute` for each reading of a schema-declared point-series field at an original vertex.
 
-Nested `first-of`/`all-of` rules may not change scope. A single channel never
-mixes feature and attribute terminal rows.
+Nested `first-of` and `all-of` branches inherit the top-level scope. Each
+channel therefore returns one kind of row.
 
 A top-level relation rule may not contain `first-of` or `all-of`; its
 `relation-source-style` and `relation-target-style` are feature-style trees and
 may use branches.
+
+### Styling and inspecting a shape point
+
+Use `scope: shapepoint` for one marker or label per original vertex. This
+NDS.Live Lane rule colors the ADAS line's vertices by signed curvature in
+inverse metres and labels slope in percent. It expects one curvature reading
+per vertex. A measured zero uses the pale middle stop. Missing curvature uses
+the grey fallback.
+
+```yaml
+name: Lane curvature and slope
+version: 2
+rules:
+  - scope: shapepoint
+    type: Lane
+    geometry: line
+    geometry-name: ADAS
+    width: 6
+    color-scale:
+      mode: linear
+      expression: $attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature
+      stops: [[-0.16, "#2864dc"], [0, "#f1f1ee"], [0.16, "#d34d38"]]
+      fallback: "#888888"
+    label-text-expression: $attributes.LaneAdasLayerWithGeo.SLOPE_ARRAY.*.slope.((_ as string) + '%')
+```
+
+`geometry` and `geometry-name` select the input geometry. The marker and label
+share its vertex. The ordinary `filter` reads the host feature. Color, size and
+label expressions read the vertex context. An optional `point-filter` selects
+vertices before transmission. For example, `point-filter: $pointIndex == 31`
+draws only vertex 31 of each matching geometry. `$geometryOrdinal` and `$pointIndex`
+identify the original geometry and vertex. `$feature` accesses the original
+feature. `$attributes.*` visits the covering occurrences in source order.
+Within an occurrence, `$validities` identifies the matching assignments and
+`$samples.<field>.*` exposes individual readings and their contributors when
+several alternatives apply.
+
+Picking the marker or its label opens the original vertex. To inspect it
+with the style switched off, select the vertex number under **Geometry**.
+The [vertex inspection guide](erdblick-inspection.md#inspecting-a-vertex)
+shows how to follow a reading to its original records and interpolation weights.
+
+#### Selection highlights and point-rule coverage
+
+Use `mode: selection` to style a selection highlight, such as the outline
+of a clicked lane. To draw curvature arrows along the **whole inspected lane**,
+use an ordinary point rule and set `selected-feature-option` to the ID of
+a Boolean stylesheet option. This switch controls which features supply
+vertices to that rule.
+
+| Option | Where the rule draws |
+| --- | --- |
+| On | The viewer requests the inspected features in their source partitions at full detail. Selecting a feature, a vertex or one of its readings covers all eligible points on that feature. Closing its last inspection releases that coverage. |
+| Off | The rule uses the visible layers' viewport and level of detail. Its filter still decides which features qualify. |
+
+For a rule with `selected-feature-option: selectedOnly` and
+`filter: showCurvature or selectedOnly`, a preset that shows curvature
+throughout the viewport sets `showCurvature` to true and `selectedOnly` to
+false. If both options are false, the filter hides the arrows. Presets that
+omit `selectedOnly` preserve the user's choice.
+
+### Drawing and picking individual readings
+
+At a fork, use `scope: shapepoint-attribute` to draw a separate, pickable arrow
+for each curvature reading at the lane endpoint. The SIMFIL expression `$attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature`
+yields those decoded values in source order, including equal values and zero.
+Each drawing expression needs one value per primitive. In this scope,
+`$sample.value` gives the current arrow its own reading.
+
+```yaml
+name: Lane endpoint curvature
+version: 2
+rules:
+  - scope: shapepoint-attribute
+    type: Lane
+    geometry: line
+    attribute-type: CURVATURE
+    attribute-layer-type: 'LaneAdasLayer.*'
+    attribute-point-series-field: curvature
+    point-filter: $sample.value != null
+    point-tangent-mode: arrow
+    point-tangent-angle-expression: $sample.value < 0 and -90 or 90
+    point-tangent-length: 16
+    color: "#ed914b"
+```
+
+`attribute-type` and `attribute-layer-type` match complete names as regular
+expressions. Both are optional. The datasource schema binds each occurrence to
+its geometry and point-series fields. You can omit `attribute-point-series-field`
+when a matched binding declares one field. With several fields, specify its exact
+name. Bindings with no point series produce no rows. If a binding is ambiguous,
+the style diagnostics list its available fields. Other bindings continue to draw.
+
+The host `filter` reads the feature. The `point-filter`, color, length and
+label expressions can read `$sample.value`, its unit and contributors, the
+owning `$attribute`, and the ordinary vertex context such as `$heading` and
+`$attributes`. `$name` and `$layer` identify the occurrence. `$fieldName`
+and `$candidateIndex` identify its reading within that occurrence.
+
+Tangents at the same vertex are spaced along the line on screen so each can be
+picked. Clicking one focuses its reading under **Geometry**, including its
+continuation when the datasource supplies one. An interpolated reading draws
+one glyph with links to both contributing records and their weights. A shared
+link reopens the vertex and reads its current attributes.
+
+### Drawing a stroke relative to the geometry
+
+A shape-point rule can draw a stroke in the map plane. Its axis is the original line's local heading, including neighbours omitted by a point filter. At the last vertex, `$pointIndex == $pointCount - 1` and the heading uses the incoming segment. A line without a horizontal direction supplies a null heading and produces no stroke.
+
+```yaml
+- type: Road
+  geometry: line
+  scope: shapepoint
+  point-tangent-mode: arrow
+  point-tangent-angle: 90
+  point-tangent-length: 16
+  point-tangent-thickness: 2
+  point-tangent-length-unit: pixels
+  point-tangent-thickness-unit: pixels
+  color: "#efab36"
+```
+
+Angles increase clockwise from digitization. An `arrow` starts at the vertex and an `end-arrow` ends there. A `bar` extends equally on both sides and `capped` adds two end caps. An explicit `none` suppresses the stroke and still allows a label. Length and thickness can independently use CSS pixels or metres. The normal colour, opacity and colour scale apply to the entire stroke. A `point-shape: square-outline` marker has a hollow face and a solid picking area.
+
+Many drawing properties accept a sibling `<property>-expression`. The style editor lists the supported keys. For example, set `point-tangent-length: 12` together with `point-tangent-length-expression: $pointIndex + 6` to compute length per vertex and retain 12 as the fallback. The evaluator projects each distinct expression once in its feature or entry scope. Empty or null results use the literal or inherited value. A value of the wrong type or outside the accepted range also records a style diagnostic.
+
+The filter planner resolves geometry masks, name and type patterns, LOD ranges, relation traversal and point-cloud grouping before it requests any rows. These settings take literal values. Compound materials such as `glow` also take a literal record.
 
 <!-- mcp:
 title: "Style matching fields"
@@ -762,16 +893,15 @@ z-index-expression: >
   properties.effectiveRenderOrder
 ```
 
-The renderer treats values as ordinal rather than as metres. It retains them as
-64-bit values until each compatible render-buffer arena rank-compresses them,
-and retains first-emitted order through bounded same-rank tie buckets. It sends
-only a tiny clip-space depth bias to the GPU. The shader applies the bias after
-projection as `bias * clip.w`, so its effect does not grow or shrink with camera
-distance. Shared arenas recompute the ranks after tile contributions are
-merged, which keeps overlapping features from adjacent render blocks in the
-same order. Values in unrelated primitive/depth/billboard buckets do not
-establish a global scene graph; the normal Deck layer order remains the outer
-ordering boundary.
+The renderer sorts authored values at 64-bit precision and uses a small
+clip-space depth bias to separate coplanar geometry. The shader applies the
+bias after projection as `bias * clip.w`, so the separation stays consistent
+as the camera moves. Ties share a bounded set of depth steps.
+
+Tiles that use the same value, tie breaker and semantic group refer to the same
+GPU rank. When a pan changes the visible orders, the renderer updates a shared
+rank once for every tile that uses it. The ordinary Deck layer order still
+determines how separate draw passes compose.
 
 NDS.Classic sources expose `properties.effectiveRenderOrder` on every eligible
 BMD and Routing feature. Classicsource resolves predecessor inheritance from
@@ -847,6 +977,9 @@ hint: "A line arrow follows geometry direction unless the style expression chang
 `arrow` accepts `none`, `forward`, `backward`, or `double`, relative
 to the line's digitization direction. `arrow-expression` chooses one of
 these strings per entry, with the literal `arrow` as its fallback.
+If the rule omits a literal `arrow`, the view’s **Digitization direction** setting supplies
+`forward` or `none`. A valid expression result always takes precedence. Inherited settings count as authored.
+Use `arrow: none` for a line such as a casing that should always have a plain end.
 
 ### Icons
 
@@ -906,6 +1039,13 @@ screen pixels, but its phase is pinned to a projected world anchor so panning
 does not slide the pattern across the selected geometry. Effects alter only
 material already emitted for a feature, validity, relation, or group. They do
 not select geometry, evaluate SIMFIL, or traverse relations.
+
+Original vertices have a built-in hover marker. Pointing at a vertex on the map
+or in the inspection tree draws one solid yellow square at its source coordinate.
+Hovering the geometry row draws neutral filled squares for its vertices. With **Show occluded vertices** enabled, the final overlay
+pass draws these marks through surfaces. Turn it off to depth-test the marks
+against the map and pick the exposed surface. Vertex previews keep their crisp
+square shape in both modes. A selected vertex still uses the panel's selection style.
 
 Existing `mode: hover|selection` rules remain the semantic materializer for
 data absent from active subsets—for example an attribute-panel validity or a
@@ -1057,6 +1197,11 @@ Expression context adds `$feature`, `$layer`, `$name`, `$attributeIndex`,
 The renderer consumes explicit `GeometryCollection` values. Validity-required
 rules receive effective validity geometry; a one-element collection is still
 a collection.
+
+Use attribute scope and the public validity index to draw a tagged property
+position or a marker derived from a declared point series. For example, a speed
+sample can lie between two vertices. To style the speed evaluated at the
+original vertices, use a point rule.
 
 Feature-transition validities additionally preserve their from/to feature
 IDs, connected ends, and a pivot index. Their one line contains the real

@@ -52,6 +52,7 @@
 
   .p-accordionheader {
     padding: 0.25em !important;
+    column-gap: 0.75rem;
 
     .maps-header {
       display: flex;
@@ -83,6 +84,37 @@
     .p-button {
       width: 1.75em !important;
       height: 1.75em !important;
+    }
+
+    map-display-options {
+      display: inline-flex;
+
+      button {
+        padding: 0;
+        border-radius: 0;
+      }
+
+      button + button {
+        border-inline-start: 1px solid var(--p-content-background);
+      }
+
+      button:focus-visible { z-index: 1; }
+
+      .map-display-toggle:first-of-type {
+        border-start-start-radius: var(--p-button-border-radius);
+        border-end-start-radius: var(--p-button-border-radius);
+      }
+
+      .material-symbols-outlined { font-size: 1.2em; }
+
+      .map-display-chevron {
+        width: 1.5em !important;
+        display: grid;
+        place-items: center;
+        border-start-end-radius: var(--p-button-border-radius);
+        border-end-end-radius: var(--p-button-border-radius);
+        svg { display: block; width: 0.75em; height: 0.75em; }
+      }
     }
   }
 

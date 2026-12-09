@@ -13,6 +13,8 @@ include(Catch)
 include(CTest)
 
 add_executable(test.erdblick
+  test-coverage-parser.cpp
+  test-coverage-selection.cpp
   test-visualization.cpp
   test-map-schema.cpp
   test-source-data-inspection.cpp)
@@ -43,6 +45,9 @@ add_executable(test.erdblick-subset-renderer
   test-subset-renderer.cpp
   test-gpu-render-packet.cpp
   test-gpu-render-records.cpp)
+
+target_compile_definitions(test.erdblick-subset-renderer PRIVATE
+  ERDBLICK_TEST_FIXTURES_DIRECTORY="${erdblick_SOURCE_DIR}/tests/fixtures")
 
 target_link_libraries(test.erdblick-subset-renderer
   PUBLIC

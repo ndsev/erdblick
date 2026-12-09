@@ -61,7 +61,7 @@ for (const outcome of ['editable', 'read-only', 'error'] as const) {
 test('a real toast-only error remains in Logs and exported JSON after dismissal', async ({page}) => {
     await openViewer(page);
     const preferences = await openPreferencesDialog(page);
-    await preferences.getByTestId('preferences-tab-rendering').click();
+    await preferences.getByTestId('preferences-tab-general').click();
     await preferences.getByTestId('max-tiles-to-load').fill('-1');
     await preferences.getByTestId('max-tiles-to-load').press('Enter');
     const message = 'Please enter valid tile limits!';

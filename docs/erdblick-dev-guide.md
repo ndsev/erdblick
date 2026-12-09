@@ -243,6 +243,28 @@ a late artifact from an older catalog cannot revive it. `setDataSourceInfo` rema
 the full installation API for fresh/private parsers and intentionally resets all
 dictionary state.
 
+Spatial-extent status follows this same metadata generation. At installation,
+`MapDataService` publishes immutable `CoverageSummary` values and a per-map
+incomplete flag; it removes them before retirement notifications. Status getters
+and Maps-panel template evaluation only read this projection. The native summary
+contains `complete`, `valid`, `hasBounds` and `regionCount`, with no exported
+geometry. `hasBounds` comes from normalized usable rectangles, independently of
+completeness or region count: an empty occupancy mask can retain a region with
+no bounds. Native coverage queries survive unrelated catalogue deltas and are
+evicted only for removed/replaced maps, or a full parser reset.
+
+Maps-panel Focus controls request full bounds only on activation. Their cache
+retains the final envelope per logical view/target and latest metadata/level
+signature, including hidden eligible layers for map focus. Compute map envelopes
+from the original intervals together; combining per-layer envelopes can lose the
+correct dateline gap. Retire cached results with their map or view. Extent-overlay
+hover resolves a region identity without exporting bounds and retains only the
+latest tile hit (including misses) per enabled layer. Bounds are fetched when a
+click navigates to that region. Metadata, level and membership changes invalidate
+hit state; viewport geometry remains animation-frame coalesced. Keep these
+work-count invariants covered by the spatial-extent application tests and
+`tests/playwright/tests/spatial-extent-performance.spec.ts`.
+
 Canonical catalog entries carry a small `mapFormat` and an exact `schemaId`.
 `MapDataService` fetches the binary artifact from `/schema` using both `sourceId`
 and `schemaId`, coalesces equal artifacts and limits concurrent downloads to two.
@@ -625,13 +647,13 @@ into the trusted static catalog; mapget does not run Node.
 | `app.selections` | Read | Panel and feature identities; no inspection trees |
 | `app.searches` | Read | Definitions and pinColor including hidden/paused searches, plus runtime counts; no result data |
 | `view.projection` | Read/write | `2d` or `3d`; projection synchronization |
-| `view.background` | Read/write | Configured `layerId` (or `null`) and opacity percentage |
+| `view.background` | Read/write | Configured imagery `layerId` (or `null`), opacity percentage and base `color` (six RGB digits). Writes that omit `color` retain the current value. |
 | `view.grid` | Read/write | Visibility, `nds`/`xyz`, level, auto-level, six-digit color without `#`, opacity percentage |
 | `view.layer` | Read/write | One map/layer's visibility, requested level and auto-level |
 | `view.styleOption` | Read/write | One applicable public style option, validated against its declared type |
 | `view.layerPreset`, `view.mapPreset` | Read/write | Existing preset selections; `null` clears the association, not its option values |
 | `app.focusedView`, `app.viewSync`, `app.marker` | Read/write | Focus, ordinary synchronization and coordinate marker |
-| `app.preferences.rendering` | Read/write | AA, semantic compositing, contact shading, tile budget, render workers |
+| `app.preferences.rendering` | Read/write | AA, semantic compositing, contact shading, map symbol scale, tile budget, render workers |
 | `app.preferences.connection` | Read/write | Tile-pull compression |
 | `app.preferences.navigation` | Read/write | Zoom step and feature-fit clearance |
 | `app.preferences.inspection` | Read/write | Panel budget, drill-pick radius, expansion and value presentation |
@@ -1178,12 +1200,26 @@ per-object quota is not a combined tile/view or GPU memory budget.
 
 ### GLTF attachments
 
-Large GLBs are requested only after renderer output reports demand. The
-GLTF presenter combines attachment bytes with subset GLTF-node/AABB entries.
-It owns independently releasable `TileAttachmentRef` and
-`DeckTileGltfAssetRef` values per presentation and releases both pending and
-installed state on replacement or teardown;
-`MapTileStreamService` still coalesces identical underlying requests.
+When a style emits a visible GLTF node, the subset render worker reads placement
+from the same subset that supplied the node indices. The presenter then requests
+the GLB. It retains the attachment and parsed document separately, and releases
+both when the presentation is replaced. The attachment key includes the source
+ID. Two presentations can share parsed bytes and still have different anchors.
+
+A producer can set two independent partition info fields.
+
+- `GLTF/assetFrame` supplies an `anchor` of longitude, latitude and ellipsoidal
+  height, `axes: "east-up-south"` and a positive `metersPerUnit`. The renderer
+  applies node and ancestor transforms in asset units, then places the resulting
+  vertices in the anchor's WGS84 tangent frame. A 2D view flattens the resulting
+  height. Without a frame, meshes use the existing tile-relative coordinates.
+  Pick boxes are already geographic and always use the subset's ordinary origin.
+- `GLTF/nodeSelection: "mesh"` binds a feature to its indexed node's own mesh.
+  A child can instance the same mesh and still be picked and tinted independently.
+  Indices refer to the original GLB node table, including unused nodes. The
+  default draws the whole subtree for that index, as used by mixed Display3D
+  sources. Standalone mesh inspection shows the original node index beside
+  the canonical feature identity.
 
 Deck creates its luma device asynchronously even when supplied an existing
 WebGL context. `DeckMapView` therefore publishes its immutable scene handle
@@ -1337,7 +1373,23 @@ Inspection then:
 4. exposes temporary `InspectionFeatureTile` wrappers;
 5. releases complete feature data when no panel needs it.
 
-Rendering never depends on that complete inspection tile.
+Viewport rendering keeps its immutable filter subsets. The inspection panel
+owns the complete feature for as long as it needs to display it.
+
+A shape-point pick identifies the source partition, datasource, host feature,
+geometry ordinal and original vertex index. A `shapepoint-attribute` row also
+carries a `sampleLocator` with `attributeIndex`, `fieldName` and
+`candidateIndex`. The renderer groups tangent strokes at the same vertex so
+they can be picked separately. The inspection tree matches the picked locator
+to its value row. Two equal curvature readings can therefore open different
+source records. An interpolated reading has one locator and can link to both
+of its contributors.
+
+When saving a panel, `persistedInspectionFeatures()` strips the reading locator.
+Several selected readings on one vertex in one source partition become one URL
+entry. On restore, inspection opens that vertex and reads its current attributes.
+The [inspection walkthrough](erdblick-inspection.md#inspecting-a-vertex) shows
+the two entry points on the map and in the Geometry tree.
 
 ## Diagnostics and grid occupancy
 
@@ -1511,31 +1563,12 @@ See [Style System](erdblick-stylesystem.md).
 - Successful negative values with a positive TTL are refreshable; values with
   no positive TTL remain durable for the lifetime of their owner.
 
-## Protocol migration
+## Native and browser compatibility
 
-The current tile-stream format is 6.3.0. Canonical schema field multiplicity
-extends simfil's static dictionary and shifts mapget's static field IDs. Readers
-reject older major/minor stream versions before interpreting payload fields;
-an older dictionary must not decode new payloads, or vice versa. MapSchema codec
-7 and SchemaPool codec 4 use canonical columns and arenas and reject older schema
-artifacts. Rebuild native
-producers and browser WASM together as described under [Build and test](#build-and-test).
-
-Protocol 6.2.0 introduced schema `rawValue` metadata and its corresponding static
-dictionary shift. It is a historical format, not a compatible reader for 6.3
-payloads.
-
-Protocol 6.0.0 requires the exact installed MapSchema for model decoding and
-preserves scalar types through native subset copying. Fetch schema artifacts
-before decoding dependent tiles; older binary frames are incompatible. This does
-not rename persisted AppState, configuration or URL keys.
-
-Protocol 4 and stylesheet schema 2 are clean breaks. Protocol 4 removes subset
-delivery epochs in favor of complete pending snapshots; no epoch-bearing
-compatibility parser exists. Old staged cache blobs, stage-suffixed keys, LOD
-fields, `TileSearchResultLayer`, and full-feature visualizer APIs must not be
-reintroduced as compatibility paths. The URL decoder may discard an old stage
-suffix solely to restore older links.
+Build mapget and the browser WASM reader from the same dependency revision. The
+reader checks the stream version and obtains the producer's schema before
+decoding its tiles. The wire version is defined by `TileLayerStream::CurrentProtocolVersion`
+in mapget. The [build instructions](#build-and-test) cover both halves.
 
 ## Tile warnings and transient datasource recovery
 

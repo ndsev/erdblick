@@ -86,14 +86,16 @@ function setup() {
     const stream = {
         actionClientId$: new BehaviorSubject<string | null>(null), actionControlReceived: new Subject<{ payload: unknown; receivedAt: number }>(),
         sendActionControl: vi.fn(() => true),
+        permitsFeatureKey: vi.fn(() => true),
+        captureSpatialRequestContext: (viewId?: string) => maps.spatialRequestContextForViewId(viewId),
         parseMapPartitionKeySafe: vi.fn((key: string) => key.startsWith('Features:') || key.startsWith('SourceData:') ? ['map', 'layer', { kind: 'tile', id: 1 }] : null),
         locateFeature: vi.fn<() => Promise<Array<{ mapTileKey: string; featureId: string }>>>(() => Promise.resolve([])),
         loadFeatures: vi.fn(() => Promise.resolve([])), isTileStreamConnected: vi.fn(() => true), tilePipelinePaused: false,
         getPendingFrameQueueSize: vi.fn(() => 0), getDownstreamBytesPerSecond: vi.fn(() => 100), getTileStreamTransportCompressionStats: vi.fn(() => ({})),
         resolveFeatureIdentities: MapTileStreamService.prototype.resolveFeatureIdentities
     };
-    const inspections = Object.assign(new InspectionSelectionService(state, stream as never, views,
-        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings, owners.data), {
+    const inspections = Object.assign(new InspectionSelectionService(state, maps, stream as never, views,
+        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings), {
         inspectFeatureIds: vi.fn((features, lock) => {
             const panelId = owners.inspectionState.setSelection(features);
             if (lock && panelId !== undefined) owners.inspectionState.setInspectionPanelLockedState(panelId, true);
@@ -683,7 +685,7 @@ describe("McpActionService", () => {
         ["app.preferences.navigation", { zoomStep: 0.2, featureZoomClearance: 12 }],
         ["app.preferences.inspection", { limit: 8, drillPickRadius: 4, expandByDefault: true, varyColors: false, varyOutlines: true, varyStriping: true }],
         ["app.preferences.hover", { enabled: true, fields: [{ expression: "a.b", customExpression: false, displayKey: "B" }] }],
-        ["app.preferences.rendering", { antialiasing: false, semanticCompositing: false, contactShading: false, tileLimit: 1024, renderWorkers: 2 }],
+        ["app.preferences.rendering", { symbolScale: 1.5, antialiasing: false, semanticCompositing: false, contactShading: false, tileLimit: 1024, renderWorkers: 2 }],
         ["app.marker", { enabled: true, position: { lon: 11, lat: 48, alt: 12 } }],
         ["app.viewSync", ["lay"]]
     ])("round-trips %s through the normal state owner", (control, value) => {

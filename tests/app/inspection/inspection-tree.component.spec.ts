@@ -1,3 +1,5 @@
+import {coreLib} from "../../../app/integrations/wasm.adapter";
+import {spatialPolicyHarness} from "../../support/spatial-policy";
 import {
     describe,
     expect,
@@ -26,6 +28,25 @@ describe("inspectionSearchNumberLiteral", () => {
 });
 
 describe("expandPathToFirstHighlightedRow", () => {
+    it("opens the selected vertex and leaves field provenance collapsed", () => {
+        const curvature: TreeTableNode = {data: {key: "curvature"}, expanded: false};
+        const longitude: TreeTableNode = {data: {key: "Longitude"}};
+        const point: TreeTableNode = {
+            data: {key: 31, inspectionFocus: true, pointSelected: true},
+            expanded: false, children: [curvature, longitude]
+        };
+        const geometry: TreeTableNode = {data: {key: "Geometry"}, expanded: false, children: [point]};
+        const relations: TreeTableNode = {
+            data: {key: "Relations"}, expanded: true,
+            children: Array.from({length: 200}, (_, key) => ({data: {key}}))
+        };
+
+        expect(expandPathToFirstHighlightedRow([relations, geometry])).toBe(202);
+        expect(geometry.expanded).toBe(true);
+        expect(point.expanded).toBe(true);
+        expect(curvature.expanded).toBe(false);
+    });
+
     it("reopens a restored collapsed path and returns the resulting visible index", () => {
         const highlighted: TreeTableNode = {
             data: { key: "target", styleClass: "source-data-field highlight" }
@@ -63,6 +84,8 @@ describe("inspection map-hover ownership", () => {
     it("routes named references separately from display text and aborts superseded requests", () => {
         const component = Object.create(InspectionTreeComponent.prototype) as any;
         const reference = {mapId: "Remote", typeId: "Road", id: {id: 9007199254740993n}};
+        component.panelId = () => 0;
+        component.mapService = {requestContextForPanel: spatialPolicyHarness().spatialRequestContext};
         component.jumpService = {
             highlightFeatureReference: vi.fn(() => Promise.resolve()),
             highlightByJumpTargetFilter: vi.fn(() => Promise.resolve())
@@ -73,7 +96,7 @@ describe("inspection map-hover ownership", () => {
         expect(first[2].aborted).toBe(false);
         component.onValueClick({stopPropagation: vi.fn()}, {mapId: "Local", value: "Road.1"});
         expect(first[2].aborted).toBe(true);
-        expect(component.jumpService.highlightByJumpTargetFilter).toHaveBeenCalledWith("Local", "Road.1");
+        expect(component.jumpService.highlightByJumpTargetFilter).toHaveBeenCalledWith("Local", "Road.1", coreLib.HighlightMode.SELECTION_HIGHLIGHT, undefined, spatialPolicyHarness().spatialRequestContext());
 
         component.highlightVisibleFeatureReference({featureReference: reference});
         const hover = component.jumpService.highlightFeatureReference.mock.calls[1];

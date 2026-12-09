@@ -118,6 +118,9 @@ import { DockableLayoutComponent } from "./layout/dockable-layout.component";
 import { CacheResetComponent } from "./mapdata/cache-reset.component";
 import { DatasourcesComponent } from "./mapdata/datasources.component";
 import { LegalInfoDialogComponent } from "./mapdata/legalinfo.component";
+import { MapDisplayOptionDirective } from "./mapdata/map-display-option.directive";
+import { MapDisplayOptionsComponent } from "./mapdata/map-display-options.component";
+import { MapSymbolScaleComponent } from "./mapview/map-symbol-scale.component";
 import { MapPanelComponent } from "./mapdata/map-panel.component";
 import { MapTileStreamService } from "./mapdata/map-tile-stream.service";
 import { MapDataService } from "./mapdata/mapdata.service";
@@ -133,6 +136,7 @@ import { MapViewComponent } from "./mapview/view.component";
 import { JumpTargetService } from "./navigation/jump.service";
 import { OmnibarComponent } from "./omnibar/omnibar.component";
 import { AdvancedPreferencesComponent } from "./preferences/advanced-preferences.component";
+import { MapLayerLabelsComponent } from "./preferences/map-layer-labels.component";
 import { PreferencesComponent } from "./preferences/preferences.component";
 import { FeatureSearchExportDialogComponent } from "./search/feature-search-export-dialog.component";
 import { SearchCompletionPopupComponent } from "./search/search-completion-popup.component";
@@ -295,6 +299,10 @@ export const initializeServices = () => {
         AppComponent
     ],
     imports: [
+        MapDisplayOptionDirective,
+        MapDisplayOptionsComponent,
+        MapSymbolScaleComponent,
+        MapLayerLabelsComponent,
         StyleDocumentEditorComponent,
         BrowserModule,
         BrowserAnimationsModule,

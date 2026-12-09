@@ -10,7 +10,7 @@ import {
     type UpdateParameters
 } from "@deck.gl/core";
 import type {Device, Texture} from "@luma.gl/core";
-import {createScenegraphsFromGLTF} from "@luma.gl/gltf";
+import {createScenegraphsFromGLTF, type GLTFScenegraphs} from "@luma.gl/gltf";
 import {
     Geometry,
     GroupNode,
@@ -19,18 +19,19 @@ import {
 } from "@luma.gl/engine";
 import {type ShaderModule, pbrMaterial} from "@luma.gl/shadertools";
 import {Matrix4} from "@math.gl/core";
-import type {
-    DeckTileGltfAsset,
-    DeckTileGltfProcessed
-} from "./deck-tile-gltf-asset.adapter";
+import type {DeckTileGltfAsset} from "./deck-tile-gltf-asset.adapter";
+import type {SubsetPickResolver} from "./deck-subset-picking.util";
+import type {DeckGltfPlacement} from "./gltf-asset-frame.model";
+import {gltfFrameGLSL, gltfFrameUniform} from "./gltf-asset-frame.shaders";
 
 const GLTF_NODE_UNIFORM_BLOCK = `\
 uniform gltfNodeUniforms {
   vec3 tilePosition;
   vec3 tilePosition64Low;
+  vec4 tangentFrame;
   vec4 tintColor;
   float tintMix;
-  vec3 pickingColor;
+  float pickingIndex;
   float flatTint;
 } gltfNode;
 `;
@@ -67,6 +68,8 @@ out vec4 vColor;
   #endif
 #endif
 
+${gltfFrameGLSL}
+
 void main(void) {
   #if defined(HAS_UV) && !defined(LIGHTING_PBR)
     vTEXCOORD_0 = texCoords;
@@ -74,7 +77,7 @@ void main(void) {
   #endif
 
   geometry.worldPosition = gltfNode.tilePosition;
-  geometry.pickingColor = gltfNode.pickingColor;
+  geometry.pickingColor = picking_getPickingColorFromIndex(gltfNode.pickingIndex);
 
   vec3 normal = vec3(0.0, 0.0, 1.0);
   #ifdef LIGHTING_PBR
@@ -89,7 +92,20 @@ void main(void) {
   vec3 pos = (scenegraph.sceneModelMatrix * vec4(positions, 1.0)).xyz;
   pos = pos * scenegraph.sizeScale * (clampedSize / originalSize);
 
-  if (scenegraph.composeModelMatrix) {
+  if (gltfNode.tangentFrame.w > 0.0) {
+    // The mesh and every ancestor translation share the asset unit. glTF Y is up
+    // and Z is south. Deck applies the view's 2D flattening to the final position.
+    vec3 enu = gltf_eastNorthUp(pos) * gltfNode.tangentFrame.w;
+    vec3 location = gltf_geodetic(enu, gltfNode.tangentFrame, gltfNode.tilePosition.z + gltfNode.tilePosition64Low.z);
+    vec2 lonLat = gltfNode.tilePosition.xy + location.xy;
+    vec2 low = (gltfNode.tilePosition.xy - lonLat) + location.xy + gltfNode.tilePosition64Low.xy;
+    geometry.worldPosition = vec3(lonLat, location.z);
+    gl_Position = project_position_to_clipspace(geometry.worldPosition, vec3(low, 0.0), vec3(0.0), geometry.position);
+    #if defined(LIGHTING_PBR) && defined(HAS_NORMALS)
+      normal = gltf_placedNormal(mat3(scenegraph.sceneModelMatrix), normals);
+    #endif
+    geometry.normal = project_normal(normal);
+  } else if (scenegraph.composeModelMatrix) {
     DECKGL_FILTER_SIZE(pos, geometry);
     geometry.normal = project_normal(normal);
     geometry.worldPosition += pos;
@@ -166,6 +182,12 @@ void main(void) {
   }
   fragColor = vColor * baseColor;
   DECKGL_FILTER_COLOR(fragColor, geometry);
+  if (bool(picking.isActive) && bool(picking.isAttribute)) {
+    // Deck unprojects the red channel as normalized device depth. Interpolating
+    // vertex z/w as a varying applies perspective correction a second time on
+    // sloping roofs. The rasterizer already computed the depth at this pixel.
+    fragColor.r = gl_FragCoord.z * 2.0 - 1.0;
+  }
 }
 `;
 
@@ -182,12 +204,12 @@ const GLTF_PICK_PROXY_VERTEX_SHADER = `\
 #define SHADER_NAME deck-gltf-pick-proxy-layer-vertex-shader
 
 in vec3 positions;
-in vec3 pickingColors;
+in float pickingIndex;
 
 void main(void) {
   vec3 offset = project_size(positions);
   geometry.worldPosition = gltfPickProxy.coordinateOrigin;
-  geometry.pickingColor = pickingColors;
+  geometry.pickingColor = picking_getPickingColorFromIndex(pickingIndex);
   gl_Position = project_position_to_clipspace(
     gltfPickProxy.coordinateOrigin,
     gltfPickProxy.coordinateOrigin64Low,
@@ -218,9 +240,10 @@ void main(void) {
 type GltfNodeUniformProps = {
     tilePosition: [number, number, number];
     tilePosition64Low: [number, number, number];
+    tangentFrame: [number, number, number, number];
     tintColor: [number, number, number, number];
     tintMix: number;
-    pickingColor: [number, number, number];
+    pickingIndex: number;
     flatTint: number;
 };
 
@@ -231,9 +254,10 @@ const gltfNodeUniforms = {
     uniformTypes: {
         tilePosition: "vec3<f32>",
         tilePosition64Low: "vec3<f32>",
+        tangentFrame: "vec4<f32>",
         tintColor: "vec4<f32>",
         tintMix: "f32",
-        pickingColor: "vec3<f32>",
+        pickingIndex: "f32",
         flatTint: "f32"
     }
 } as const satisfies ShaderModule<GltfNodeUniformProps>;
@@ -274,7 +298,6 @@ const gltfPickProxyUniforms = {
     }
 } as const satisfies ShaderModule<GltfPickProxyUniformProps>;
 
-type ParsedTileGltfNode = NonNullable<DeckTileGltfProcessed["nodes"]>[number];
 type ParseGLTFOptions = Parameters<typeof createScenegraphsFromGLTF>[2];
 
 /** One resolved GLTF-node style record emitted by wasm for a feature/node pair. */
@@ -293,6 +316,7 @@ export interface DeckGltfNodeDatum {
 /** One style contribution pushed into the shared visible GLTF layer. */
 export interface DeckGltfNodeStyleContribution {
     sourceId: string;
+    pickResolver?: SubsetPickResolver;
     priority: number;
     styleOrder: number;
     data: DeckGltfNodeDatum[];
@@ -315,11 +339,15 @@ export interface DeckGltfPickProxyStyleContribution {
 export type DeckGltfNodeLayerProps = LayerProps & {
     contributions: DeckGltfNodeStyleContribution[];
     asset: DeckTileGltfAsset;
+    placement: DeckGltfPlacement;
+    navigationAnchorEligible?: boolean;
+    markerAnchorEligible?: boolean;
+    hoverIdentityEligible?: boolean;
 };
 
 interface DeckGltfNodeBucketDatum {
     nodeIndex: number;
-    featureAddress: number;
+    pickingIndex: number;
     color: [number, number, number, number];
     tintMix?: number;
 }
@@ -337,12 +365,12 @@ export type DeckGltfPickProxyLayerProps = LayerProps & {
     coordinateOrigin: [number, number, number];
     tileKey: string;
     subsetPickResolver?: (pickIndex: number) => unknown;
+    hoverIdentityEligible?: boolean;
     navigationAnchorEligible?: boolean;
     markerAnchorEligible?: boolean;
     drillPickEligible?: boolean;
 };
 
-const ZERO_PICKING_COLOR: [number, number, number] = [0, 0, 0];
 
 function normalizeColor(color: [number, number, number, number]): [number, number, number, number] {
     return [
@@ -385,69 +413,72 @@ function buildModelOptions(layerId: string): ParseGLTFOptions {
     };
 }
 
-/**
- * Walks the parsed scenegraph and records the subtree root for every glTF node index.
- *
- * The stored parent-world matrix intentionally excludes the root node's own local transform,
- * because `GroupNode.traverse()` reapplies that local matrix when descending the subtree.
- */
-function mapNodeRoots(
-    gltfNode: ParsedTileGltfNode,
-    parsedNode: GroupNode,
-    nodeIndexByRef: Map<object, number>,
-    nodeRoots: Map<number, GroupNode>,
-    nodeRootWorldMatrices: Map<number, Matrix4>,
-    parentWorldMatrix: Matrix4
-): void {
-    const worldMatrix = new Matrix4(parentWorldMatrix).multiplyRight(parsedNode.matrix);
-    const nodeIndex = nodeIndexByRef.get(gltfNode);
-    if (nodeIndex !== undefined) {
-        nodeRoots.set(nodeIndex, parsedNode);
-        // GroupNode.traverse() multiplies the passed world matrix by the group's own matrix
-        // before visiting descendants. Store the parent world transform here so the root
-        // node's local transform is applied exactly once during filtered traversal.
-        nodeRootWorldMatrices.set(nodeIndex, new Matrix4(parentWorldMatrix));
-    }
+type GltfDrawRecord = {model: Model; worldMatrix: Matrix4};
 
-    const gltfChildren = gltfNode.children ?? [];
-    const parsedChildren = parsedNode.children;
-    const childCount = Math.min(gltfChildren.length, parsedChildren.length);
-    for (let childIndex = 0; childIndex < childCount; childIndex++) {
-        const parsedChild = parsedChildren[childIndex];
-        if (!(parsedChild instanceof GroupNode)) {
-            continue;
+/**
+ * Map original GLB node indices to draws reachable from a scene. Luma attaches
+ * each node's own mesh to gltfMesh, including when the mesh is instanced by
+ * another node. A source node can also have child nodes with their own meshes.
+ */
+export function collectGltfNodeDraws(
+    graph: Pick<GLTFScenegraphs, "scenes" | "gltfNodeIndexToNodeMap">,
+    selection: DeckGltfPlacement["nodeSelection"]
+): Map<number, GltfDrawRecord[]> {
+    const indices = new Map<GroupNode, number>();
+    for (const [index, node] of graph.gltfNodeIndexToNodeMap) indices.set(node, index);
+    const records = new Map<number, GltfDrawRecord[]>();
+
+    function visit(node: GroupNode, parentWorld: Matrix4): void {
+        const index = indices.get(node);
+        if (index === undefined || records.has(index)) return;
+        const world = new Matrix4(parentWorld).multiplyRight(node.matrix);
+        const draws: GltfDrawRecord[] = [];
+        records.set(index, draws);
+        const root = selection === "mesh" ? node.userData["gltfMesh"] : node;
+        if (root instanceof GroupNode) {
+            // traverse applies the root's own matrix. An owned mesh starts below
+            // the source node, whereas a subtree starts at the source node itself.
+            root.traverse((leaf, context) => {
+                if (leaf instanceof ModelNode) {
+                    draws.push({model: leaf.model, worldMatrix: new Matrix4(context.worldMatrix).multiplyRight(leaf.matrix)});
+                }
+            }, {worldMatrix: selection === "mesh" ? world : parentWorld});
         }
-        mapNodeRoots(
-            gltfChildren[childIndex],
-            parsedChild,
-            nodeIndexByRef,
-            nodeRoots,
-            nodeRootWorldMatrices,
-            worldMatrix
-        );
+        for (const child of node.children) {
+            if (child instanceof GroupNode && indices.has(child)) visit(child, world);
+        }
     }
+    for (const scene of graph.scenes) {
+        for (const root of scene.children) {
+            if (root instanceof GroupNode) visit(root, scene.matrix);
+        }
+    }
+    return records;
 }
 
+/** An ordinary mesh keeps the resolver of the subset which supplied its feature address. */
+type ResolvedGltfNode = DeckGltfNodeDatum & {pickResolver?: SubsetPickResolver};
+
 type LayerScenegraphState = {
+    resolvedData: ResolvedGltfNode[];
     assetCacheKey: string | null;
-    scenes: GroupNode[];
-    nodeDrawRecords: Map<number, Array<{model: Model; worldMatrix: Matrix4}>>;
+    nodeSelection: DeckGltfPlacement["nodeSelection"];
+    graph: GLTFScenegraphs | null;
+    nodeDrawRecords: Map<number, GltfDrawRecord[]>;
     buckets: DeckGltfNodeBucket[];
     models: Model[];
-    sharedTextureKeys: string[];
-    textureCacheDevice: Device | null;
 };
 
 /** Create a detached scenegraph state with no acquired models, textures or device. */
 function createEmptyLayerScenegraphState(): LayerScenegraphState {
     return {
+        resolvedData: [],
         assetCacheKey: null,
-        scenes: [],
+        nodeSelection: "subtree",
+        graph: null,
         nodeDrawRecords: new Map(),
         buckets: [],
-        models: [],
-        sharedTextureKeys: [],
-        textureCacheDevice: null
+        models: []
     };
 }
 
@@ -477,8 +508,8 @@ function makeResolvedDatumKey(datum: Pick<DeckGltfNodeDatum, "featureAddress" | 
  * Base contributions replace earlier base styling for the same feature/node, while flat-tint
  * contributions stay in a separate overlay stream so hover/selection can draw on top.
  */
-function resolveContributionData(contributions: DeckGltfNodeStyleContribution[]): DeckGltfNodeDatum[] {
-    const baseByKey = new Map<string, DeckGltfNodeDatum>();
+function resolveContributionData(contributions: DeckGltfNodeStyleContribution[]): ResolvedGltfNode[] {
+    const baseByKey = new Map<string, ResolvedGltfNode>();
     const overlayByKey = new Map<string, DeckGltfNodeDatum>();
     for (const contribution of [...contributions].sort(sortContributions)) {
         for (const datum of contribution.data) {
@@ -486,7 +517,7 @@ function resolveContributionData(contributions: DeckGltfNodeStyleContribution[])
             if (datum.flatTint) {
                 overlayByKey.set(key, datum);
             } else {
-                baseByKey.set(key, datum);
+                baseByKey.set(key, {...datum, pickResolver: contribution.pickResolver});
             }
         }
     }
@@ -509,67 +540,6 @@ function gltfCullMode(flatTint: boolean): "back" | "none" {
     return flatTint ? "none" : "back";
 }
 
-type SharedExternalTextureCacheEntry = {
-    texture: Texture;
-    refCount: number;
-};
-
-type SharedExternalTextureCache = {
-    nextImageId: number;
-    imageIds: WeakMap<object, number>;
-    entries: Map<string, SharedExternalTextureCacheEntry>;
-};
-
-const sharedExternalTextureCaches = new WeakMap<Device, SharedExternalTextureCache>();
-
-/** Returns the per-device cache that deduplicates repeated external-image texture uploads. */
-function getSharedExternalTextureCache(device: Device): SharedExternalTextureCache {
-    let cache = sharedExternalTextureCaches.get(device);
-    if (!cache) {
-        cache = {
-            nextImageId: 1,
-            imageIds: new WeakMap<object, number>(),
-            entries: new Map()
-        };
-        sharedExternalTextureCaches.set(device, cache);
-    }
-    return cache;
-}
-
-/** Assigns a stable numeric identity to one decoded image object for cache-key generation. */
-function textureCacheImageId(cache: SharedExternalTextureCache, image: object): number {
-    let imageId = cache.imageIds.get(image);
-    if (imageId === undefined) {
-        imageId = cache.nextImageId++;
-        cache.imageIds.set(image, imageId);
-    }
-    return imageId;
-}
-
-/**
- * Derives a cache key for textures backed by decoded external images.
- *
- * Buffer-backed uploads are ignored here because they typically carry unique payload bytes
- * already, while the expensive `copyExternalImage` path is driven by DOM/ImageBitmap sources.
- */
-function sharedExternalTextureCacheKey(
-    cache: SharedExternalTextureCache,
-    props: Record<string, unknown>
-): string | null {
-    const image = props["data"];
-    if (!image || typeof image !== "object" || ArrayBuffer.isView(image) || image instanceof ArrayBuffer) {
-        return null;
-    }
-    const width = props["width"];
-    const height = props["height"];
-    if (!Number.isFinite(width) || !Number.isFinite(height)) {
-        return null;
-    }
-    const samplerKey = JSON.stringify(props["sampler"] ?? null);
-    const imageId = textureCacheImageId(cache, image);
-    return `${imageId}:${width}x${height}:${samplerKey}`;
-}
-
 /**
  * Groups resolved feature/node draws into buckets with identical GL state and shared models.
  *
@@ -577,14 +547,14 @@ function sharedExternalTextureCacheKey(
  * the textured base pass.
  */
 function resolveBuckets(
-    resolvedData: DeckGltfNodeDatum[],
-    nodeDrawRecords: Map<number, Array<{model: Model; worldMatrix: Matrix4}>>
+    resolvedData: ResolvedGltfNode[],
+    nodeDrawRecords: Map<number, GltfDrawRecord[]>
 ): {buckets: DeckGltfNodeBucket[]; models: Model[]} {
     const buckets = new Map<string, DeckGltfNodeBucket & {modelSet: Set<Model>}>();
     const models: Model[] = [];
     const seenModels = new Set<Model>();
 
-    for (const datum of resolvedData) {
+    for (const [index, datum] of resolvedData.entries()) {
         const bucketKey = `${datum.renderPriority}:${datum.depthTest ? 1 : 0}:${datum.flatTint ? 1 : 0}`;
         let bucket = buckets.get(bucketKey);
         if (!bucket) {
@@ -600,7 +570,7 @@ function resolveBuckets(
         }
         bucket.data.push({
             nodeIndex: datum.nodeIndex,
-            featureAddress: datum.featureAddress,
+            pickingIndex: datum.pickResolver ? index : -1,
             color: datum.color,
             tintMix: datum.tintMix
         });
@@ -631,187 +601,64 @@ function resolveBuckets(
     };
 }
 
-/** Clones the processed glTF tree so each layer state owns fresh luma scenegraph nodes. */
-export function cloneProcessedGltfForScenegraph(
-    processedGltf: DeckTileGltfProcessed
-): DeckTileGltfProcessed {
-    const clonedNodes: any[] = [];
-    const sourceScenes = processedGltf.scenes ?? [];
-    const cloneNode = (node: any): any => {
-        const clonedMesh = node.mesh ? {...node.mesh} : node.mesh;
-        if (clonedMesh && "_mesh" in clonedMesh) {
-            delete clonedMesh._mesh;
-        }
-        const clonedNode = {
-            ...node,
-            _node: undefined,
-            mesh: clonedMesh,
-            children: [] as any[]
-        };
-        clonedNodes.push(clonedNode);
-        clonedNode.children = Array.isArray(node.children) ? node.children.map(cloneNode) : [];
-        return clonedNode;
-    };
-    const clonedScenes = sourceScenes.map((scene: any, sceneIndex: number) => ({
-        ...scene,
-        id: scene.id ?? `scene-${sceneIndex}`,
-        nodes: Array.isArray(scene.nodes) ? scene.nodes.map(cloneNode) : []
-    }));
-    const activeSceneIndex = processedGltf.scene ? sourceScenes.indexOf(processedGltf.scene) : 0;
-
-    return {
-        ...processedGltf,
-        scene: clonedScenes[Math.max(0, activeSceneIndex)] ?? undefined,
-        scenes: clonedScenes,
-        nodes: clonedNodes
-    };
-}
-
 /**
- * Builds the layer-local scenegraph state used by the visible GLTF renderer.
- *
- * The temporary `createTexture` override deduplicates repeated external-image uploads during
- * `createScenegraphsFromGLTF(...)`, which is where large shared texture sets previously froze
- * the UI in `copyExternalImage`.
+ * Luma requests the same decoded image for multiple materials and primitives.
+ * Upload it once per image and sampler within this GPU scene. All styles and
+ * interaction tints for this placement already draw from that same scene.
+ * The scene owns its textures, including images on unreachable nodes, so luma's
+ * normal destructor can release them along with all models and materials.
  */
 function buildLayerScenegraphState(
     device: Device,
     asset: DeckTileGltfAsset,
-    layerId: string
+    layerId: string,
+    selection: DeckGltfPlacement["nodeSelection"]
 ): LayerScenegraphState {
-    const processed = cloneProcessedGltfForScenegraph(asset.processedGltf);
-    const sharedTextureCache = getSharedExternalTextureCache(device);
-    const originalCreateTexture = (device as any).createTexture.bind(device);
-    const usedTextureKeys = new Set<string>();
-    const newlyCreatedTextureKeys = new Set<string>();
-    let scenegraphs;
+    const images = new Map<object, Map<string, Texture>>();
+    const createTexture = device.createTexture;
+    device.createTexture = function (props) {
+        const image = props.data;
+        if (!image || typeof image !== "object" || ArrayBuffer.isView(image) || image instanceof ArrayBuffer ||
+            !Number.isFinite(props.width) || !Number.isFinite(props.height)) {
+            return createTexture.call(device, props);
+        }
+        let variants = images.get(image);
+        if (!variants) {
+            variants = new Map();
+            images.set(image, variants);
+        }
+        const key = JSON.stringify([props.width, props.height, props.format, props.mipLevels, props.usage, props.sampler]);
+        let texture = variants.get(key);
+        if (!texture) {
+            texture = createTexture.call(device, props);
+            variants.set(key, texture);
+        }
+        return texture;
+    };
+
+    let graph: GLTFScenegraphs;
     try {
-        (device as any).createTexture = (props: unknown) => {
-            if (!props || typeof props !== "object") {
-                return originalCreateTexture(props);
-            }
-            const key = sharedExternalTextureCacheKey(
-                sharedTextureCache,
-                props as Record<string, unknown>
-            );
-            if (!key) {
-                return originalCreateTexture(props);
-            }
-            usedTextureKeys.add(key);
-            const cached = sharedTextureCache.entries.get(key);
-            if (cached) {
-                return cached.texture;
-            }
-            const texture = originalCreateTexture(props);
-            sharedTextureCache.entries.set(key, {
-                texture,
-                refCount: 0
-            });
-            newlyCreatedTextureKeys.add(key);
-            return texture;
-        };
-        scenegraphs = createScenegraphsFromGLTF(
-            device,
-            processed,
-            buildModelOptions(`deck-gltf:${layerId}:${asset.cacheKey}`)
+        graph = createScenegraphsFromGLTF(
+            device, asset.processedGltf, buildModelOptions(`deck-gltf:${layerId}:${asset.cacheKey}`)
         );
-        for (const key of usedTextureKeys) {
-            const entry = sharedTextureCache.entries.get(key);
-            if (entry) {
-                entry.refCount += 1;
-            }
+    } catch (error) {
+        for (const variants of images.values()) {
+            for (const texture of variants.values()) texture.destroy();
         }
+        throw error;
     } finally {
-        (device as any).createTexture = originalCreateTexture;
-        if (!scenegraphs) {
-            for (const key of newlyCreatedTextureKeys) {
-                const entry = sharedTextureCache.entries.get(key);
-                if (!entry || entry.refCount !== 0) {
-                    continue;
-                }
-                entry.texture.destroy();
-                sharedTextureCache.entries.delete(key);
-            }
-        }
-    }
-
-    const {scenes} = scenegraphs;
-    const nodeRoots = new Map<number, GroupNode>();
-    const nodeRootWorldMatrices = new Map<number, Matrix4>();
-    const nodeIndexByRef = new Map<object, number>();
-    processed.nodes?.forEach((node, nodeIndex) => nodeIndexByRef.set(node, nodeIndex));
-    const sceneCount = Math.min(processed.scenes?.length ?? 0, scenes.length);
-    for (let sceneIndex = 0; sceneIndex < sceneCount; sceneIndex++) {
-        const processedSceneNodes = processed.scenes?.[sceneIndex]?.nodes ?? [];
-        const sceneChildren = scenes[sceneIndex]?.children ?? [];
-        const sceneWorldMatrix = new Matrix4(scenes[sceneIndex]?.matrix ?? new Matrix4());
-        // loaders.gl and luma should stay aligned here, but we clamp defensively so a partially
-        // processed scene does not crash the whole tile render.
-        const nodeCount = Math.min(processedSceneNodes.length, sceneChildren.length);
-        for (let nodePosition = 0; nodePosition < nodeCount; nodePosition++) {
-            const sceneChild = sceneChildren[nodePosition];
-            if (!(sceneChild instanceof GroupNode)) {
-                continue;
-            }
-            mapNodeRoots(
-                processedSceneNodes[nodePosition],
-                sceneChild,
-                nodeIndexByRef,
-                nodeRoots,
-                nodeRootWorldMatrices,
-                sceneWorldMatrix
-            );
-        }
-    }
-
-    const nodeDrawRecords = new Map<number, Array<{model: Model; worldMatrix: Matrix4}>>();
-    for (const [nodeIndex, nodeRoot] of nodeRoots) {
-        const rootWorldMatrix = nodeRootWorldMatrices.get(nodeIndex) ?? new Matrix4();
-        const drawRecords: Array<{model: Model; worldMatrix: Matrix4}> = [];
-        nodeRoot.traverse((node, {worldMatrix}) => {
-            if (!(node instanceof ModelNode)) {
-                return;
-            }
-            drawRecords.push({
-                model: node.model,
-                worldMatrix: new Matrix4(worldMatrix)
-            });
-        }, {worldMatrix: new Matrix4(rootWorldMatrix)});
-        nodeDrawRecords.set(nodeIndex, drawRecords);
+        device.createTexture = createTexture;
     }
 
     return {
+        resolvedData: [],
         assetCacheKey: asset.cacheKey,
-        scenes,
-        nodeDrawRecords,
+        nodeSelection: selection,
+        graph,
+        nodeDrawRecords: collectGltfNodeDraws(graph, selection),
         buckets: [],
-        models: [],
-        sharedTextureKeys: [...usedTextureKeys],
-        textureCacheDevice: device
+        models: []
     };
-}
-
-/** Releases the layer-local scenegraph and decrements any shared texture cache references. */
-function destroyLayerScenegraphState(state: LayerScenegraphState): void {
-    for (const scene of state.scenes) {
-        scene.destroy();
-    }
-    if (state.textureCacheDevice) {
-        const cache = sharedExternalTextureCaches.get(state.textureCacheDevice);
-        if (cache) {
-            for (const key of state.sharedTextureKeys) {
-                const entry = cache.entries.get(key);
-                if (!entry) {
-                    continue;
-                }
-                entry.refCount -= 1;
-                if (entry.refCount <= 0) {
-                    entry.texture.destroy();
-                    cache.entries.delete(key);
-                }
-            }
-        }
-    }
 }
 
 /**
@@ -827,47 +674,59 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
     }
 
     override finalizeState(): void {
-        destroyLayerScenegraphState(this.state as LayerScenegraphState);
+        (this.state as LayerScenegraphState).graph?.destroy();
     }
 
     override getModels(): Model[] {
         return (this.state as LayerScenegraphState).models;
     }
 
-    /** Rebuilds the layer-local scenegraph only when the underlying tile asset version changes. */
+    /** Placement uniforms can change without rebuilding the asset or its node draw table. */
     override updateState({props}: UpdateParameters<this>): void {
         const device = this.context.device;
         if (!device) {
             const emptyState = createEmptyLayerScenegraphState();
-            destroyLayerScenegraphState(this.state as LayerScenegraphState);
+            (this.state as LayerScenegraphState).graph?.destroy();
             this.setState(emptyState);
             return;
         }
 
         const currentState = this.state as LayerScenegraphState;
         let nextState = currentState;
-        if (currentState.assetCacheKey !== props.asset.cacheKey) {
-            destroyLayerScenegraphState(currentState);
-            nextState = buildLayerScenegraphState(device, props.asset, String(this.props.id));
+        if (currentState.assetCacheKey !== props.asset.cacheKey || currentState.nodeSelection !== props.placement.nodeSelection) {
+            currentState.graph?.destroy();
+            nextState = buildLayerScenegraphState(device, props.asset, String(this.props.id), props.placement.nodeSelection);
         }
         const resolvedData = resolveContributionData(props.contributions);
         const {buckets, models} = resolveBuckets(resolvedData, nextState.nodeDrawRecords);
         this.setState({
             ...nextState,
+            resolvedData,
             buckets,
             models
         });
     }
 
-    /** Draws all feature/node records bucketed by stable GL state inside one primitive layer. */
-    override draw({renderPass}: {renderPass: unknown}): void {
+    /** Resolves a depth hit using the feature address of the original styled mesh. */
+    resolveSurfaceFeatures(index: number) {
+        const node = (this.state as LayerScenegraphState).resolvedData[index];
+        return node?.pickResolver?.(node.featureAddress) ?? [];
+    }
+
+    /** The navigation depth pass draws the same placed triangles as the visible base mesh. */
+    override draw({renderPass, shaderModuleProps}: {
+        renderPass: unknown;
+        shaderModuleProps?: {picking?: {isActive?: number}}
+    }): void {
+        const pickingSurface = Boolean(shaderModuleProps?.picking?.isActive);
         const state = this.state as LayerScenegraphState;
         const {asset, coordinateSystem = COORDINATE_SYSTEM.DEFAULT, modelMatrix} = this.props;
         if (state.assetCacheKey !== asset.cacheKey || !state.buckets.length) {
             return;
         }
 
-        const tilePosition = asset.tilePosition;
+        const {origin: tilePosition, metersPerUnit} = this.props.placement;
+        const tangentFrame = gltfFrameUniform(tilePosition[1], metersPerUnit);
         const tilePositionLow = tilePosition64Low(tilePosition);
         const composeTransforms = shouldComposeModelMatrix(
             coordinateSystem,
@@ -880,16 +739,18 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
         const device = this.context.device;
 
         for (const bucket of state.buckets) {
+            if (pickingSurface && bucket.flatTint) continue;
             // Highlights intentionally bypass depth writes/testing so they remain visible on top of
             // the textured base pass even when imported winding or coplanar triangles are messy.
             const parameters = {
                 ...(this.props.parameters ?? {}),
-                depthTest: bucket.depthTest,
-                depthMask: bucket.depthTest,
+                depthTest: pickingSurface || bucket.depthTest,
+                depthMask: pickingSurface || bucket.depthTest,
                 cullMode: gltfCullMode(bucket.flatTint)
             };
             device.withParametersWebGL(parameters, () => {
                 for (const item of bucket.data) {
+                    if (pickingSurface && item.pickingIndex < 0) continue;
                     const drawRecords = state.nodeDrawRecords.get(item.nodeIndex);
                     if (!drawRecords || drawRecords.length === 0) {
                         continue;
@@ -899,7 +760,7 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
                     for (const drawRecord of drawRecords) {
                         const node = drawRecord.model;
                         const worldMatrix = drawRecord.worldMatrix;
-                        const sceneModelMatrix = modelMatrix
+                        const sceneModelMatrix = modelMatrix && metersPerUnit === null
                             ? new Matrix4(modelMatrix).multiplyRight(worldMatrix)
                             : worldMatrix;
 
@@ -915,9 +776,10 @@ export class DeckGltfNodeLayer extends Layer<Required<DeckGltfNodeLayerProps>> {
                             gltfNode: {
                                 tilePosition,
                                 tilePosition64Low: tilePositionLow,
+                                tangentFrame,
                                 tintColor: [tintColor[0], tintColor[1], tintColor[2], tintColor[3] * layerOpacity],
                                 tintMix: item.tintMix ?? 1,
-                                pickingColor: ZERO_PICKING_COLOR,
+                                pickingIndex: item.pickingIndex,
                                 flatTint: bucket.flatTint ? 1 : 0
                             }
                         });
@@ -979,20 +841,16 @@ function buildGltfPickProxyModel(
     }
 
     const positions = new Float32Array(vertexCount * 3);
-    const pickingColors = new Float32Array(vertexCount * 3);
+    // Both mesh and proxy shaders derive colours from the object index. Deck can
+    // remove the last hit when it looks for another object behind the first one.
+    const pickingIndices = new Float32Array(vertexCount);
     let vertexOffset = 0;
     for (let itemIndex = 0; itemIndex < resolvedData.length; itemIndex++) {
         const datum = resolvedData[itemIndex];
-        const pickingColorBytes = layer.encodePickingColor(itemIndex);
         const vertexBase = vertexOffset * 3;
         positions.set(datum.positions, vertexBase);
         const datumVertexCount = Math.floor(datum.positions.length / 3);
-        for (let vertexIndex = 0; vertexIndex < datumVertexCount; vertexIndex++) {
-            const colorOffset = vertexBase + vertexIndex * 3;
-            pickingColors[colorOffset] = pickingColorBytes[0];
-            pickingColors[colorOffset + 1] = pickingColorBytes[1];
-            pickingColors[colorOffset + 2] = pickingColorBytes[2];
-        }
+        pickingIndices.fill(itemIndex, vertexOffset, vertexOffset + datumVertexCount);
         vertexOffset += datumVertexCount;
     }
 
@@ -1005,7 +863,7 @@ function buildGltfPickProxyModel(
             topology: "triangle-list",
             attributes: {
                 positions: {value: positions, size: 3},
-                pickingColors: {value: pickingColors, size: 3}
+                pickingIndex: {value: pickingIndices, size: 1}
             }
         })
     });

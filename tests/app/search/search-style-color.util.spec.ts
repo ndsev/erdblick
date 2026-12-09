@@ -8,7 +8,6 @@ import {
     EMPTY_GRADIENT_PREVIEW_COLOR,
     gradientCss,
     gradientPreviewCss,
-    gradientStopsForObservedNumericRange,
     gradientStopsForNumericRange,
     gradientStopsNeedSorting,
     gradientStopsToDraft,
@@ -43,7 +42,7 @@ describe("search style color helpers", () => {
             numericRange: {min: classic ? 0 : 1, max: 253}
         }, () => ++id);
         expect(result.success).toBe(true);
-        expect(result.draft.gradientStops.map(stop => stop.value)).toEqual([classic ? 0 : 1, 50, 100, 150, 200, 250, 253]);
+        expect(result.draft.gradientStops.map(stop => stop.value)).toEqual([classic ? 0 : 1, 50, 100, classic ? 126.5 : 127, 150, 200, 250, 253]);
         expect(result.draft.specialStops?.map(stop => stop.value)).toEqual(classic ? [254, 255] : [0, 254, 255]);
         expect(result.draft).not.toHaveProperty("schemaTypes");
         const properties = searchStyleColorProperties({mode: "gradient", field: "speed",
@@ -65,7 +64,7 @@ describe("search style color helpers", () => {
         let id = 0;
         const numeric = {...speedType().numeric!, unit: "m", scale: 0.1, offset: 0.5};
         const stops = gradientStopsForNumericRange({min: 1, max: 100}, () => ++id, numeric);
-        expect(stops.map(stop => stop.value)).toEqual([1, 15, 35, 55, 75, 95, 100]);
+        expect(stops.map(stop => stop.value)).toEqual([1, 15, 35, 50.5, 55, 75, 95, 100]);
     });
 
     it("refuses mixed meanings without modifying a manually edited scale", () => {
@@ -253,17 +252,17 @@ describe("search style color helpers", () => {
         let nextId = 1;
         const stops = gradientStopsForNumericRange({min: 0, max: 255}, () => nextId++);
 
-        expect(stops.map(stop => stop.value)).toEqual([0, 50, 100, 150, 200, 250, 255]);
-        expect(stops.length).toBe(7);
+        expect(stops.map(stop => stop.value)).toEqual([0, 50, 100, 127.5, 150, 200, 250, 255]);
+        expect(stops.length).toBe(8);
         expect(stops.at(-1)?.value).toBe(255);
         expect(stops.every(stop => /^#[0-9a-f]{6}$/.test(stop.color))).toBe(true);
     });
 
     it("generates observed-data gradients across the whole measured range", () => {
         let nextId = 1;
-        const stops = gradientStopsForObservedNumericRange({min: 20, max: 90}, () => nextId++);
+        const stops = gradientStopsForNumericRange({min: 20, max: 90}, () => nextId++);
 
-        expect(stops.map(stop => stop.value)).toEqual([20, 40, 60, 80, 90]);
+        expect(stops.map(stop => stop.value)).toEqual([20, 40, 55, 60, 80, 90]);
         expect(stops[0].color).toBe("#2149ff");
         expect(stops.at(-1)?.color).toBe("#ff1726");
         expect(new Set(stops.map(stop => stop.color)).size).toBe(stops.length);

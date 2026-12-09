@@ -46,7 +46,7 @@ function progressFixture(count = 2) {
         searchResultTilesBySourceKey: new Map(partitions.map(({state, contribution}) =>
             [state.mapTileKey, contribution]))
     });
-    const session = {id: "search", paused: false, results} as Parameters<SearchService["updateSessionCompletion"]>[0];
+    const session = {id: "search", definition: {searchStyleRules: []}, paused: false, results} as unknown as Parameters<SearchService["updateSessionCompletion"]>[0];
     const presentation = {
         sessionId: session.id,
         styledLayer: {

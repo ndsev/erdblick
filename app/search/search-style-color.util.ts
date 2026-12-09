@@ -1,3 +1,6 @@
+import {schemaScalarMeaning} from "../mapdata/schema-type.model";
+import {DEFAULT_SEARCH_PALETTE, paletteCategoryColor, paletteColorAt, searchPalette, stableColorHash} from "./search-palette.model";
+import type {SearchGradientRangeMode} from "./search-definition.model";
 import type {SchemaTypeIdentity, SchemaScalarType} from "../mapdata/schema-type.model";
 import type {
     FeatureSearchColorMode,
@@ -49,6 +52,9 @@ export interface SearchStyleCategoryStopDraft {
  */
 export interface SearchStyleColorDraft {
     mode: SearchStyleColorMode;
+    rangeMode?: SearchGradientRangeMode;
+    paletteId?: string;
+    reverse?: boolean;
     field: string;
     customField?: boolean;
 
@@ -220,6 +226,9 @@ export function defaultSearchStyleColorDraft(field: string): SearchStyleColorDra
 export function cloneSearchStyleColorDraft(draft: SearchStyleColorDraft): SearchStyleColorDraft {
     return {
         mode: draft.mode,
+        ...(draft.rangeMode ? {rangeMode: draft.rangeMode} : {}),
+        ...(draft.paletteId ? {paletteId: draft.paletteId} : {}),
+        ...(draft.reverse ? {reverse: true} : {}),
         field: draft.field,
         customField: !!draft.customField,
         categoryValueKind: draft.categoryValueKind,
@@ -414,7 +423,7 @@ export function isNumericStyleValueKind(kind: SearchStyleFieldValueKind | undefi
  * schema version adds or reorders entries. Users can edit similar colors.
  */
 export function categoryColorForEnumValue(value: string): string {
-    const hash = stableStringHash(value);
+    const hash = stableColorHash(value);
     const hue = hash % 360;
     const saturation = 58 + ((hash >>> 8) % 18);
     const lightness = 44 + ((hash >>> 16) % 14);
@@ -456,6 +465,22 @@ export function categoryStopsForObservedValues(
     }));
 }
 
+/** Accepts only one verified schema meaning and native-projected safe ordinary bounds. */
+export function fullSearchGradientRange(fields: readonly SearchStyleFieldOption[]): SearchStyleNumericRange | undefined {
+    if (!fields.length || fields.some(field => field.incompatibleTypes || !field.numericRange ||
+        !field.schemaType?.numeric?.complete || !["number", "integer"].includes(field.valueKind ?? ""))) return undefined;
+    const meaning = schemaScalarMeaning(fields[0].schemaType!);
+    if (fields.some(field => schemaScalarMeaning(field.schemaType!) !== meaning)) return undefined;
+    const range = fields[0].numericRange!;
+    return safeSearchGradientRange(range) ? range : undefined;
+}
+
+/** Rejects nonfinite or inexact integer thresholds before they enter the style engine. */
+export function safeSearchGradientRange(range: SearchStyleNumericRange): boolean {
+    return range.min <= range.max && [range.min, range.max].every(value => Number.isFinite(value)
+        && (!Number.isInteger(value) || Number.isSafeInteger(value)));
+}
+
 /**
  * Choose round steps in presentation units, then store the corresponding raw
  * thresholds. Endpoints remain exact and the source values are never converted.
@@ -464,10 +489,14 @@ export function categoryStopsForObservedValues(
 export function gradientStopsForNumericRange(
     range: SearchStyleNumericRange | undefined,
     nextId: () => number,
-    numeric?: SchemaScalarType["numeric"]
+    numeric?: SchemaScalarType["numeric"],
+    paletteId = DEFAULT_SEARCH_PALETTE,
+    reverse = false
 ): SearchStyleGradientStopDraft[] {
     if (!range || !Number.isFinite(range.min) || !Number.isFinite(range.max) || range.min > range.max) return [];
-    if (range.min === range.max) return [{id: nextId(), value: range.min, color: gradientColorAt(0.5)}];
+    const palette = searchPalette(paletteId);
+    if (!palette) return [];
+    if (range.min === range.max) return [{id: nextId(), value: range.min, color: paletteColorAt(palette, 0.5, reverse)}];
     const scale = numeric?.scale ?? 1;
     const offset = numeric?.offset ?? 0;
     if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(offset)) return [];
@@ -489,19 +518,13 @@ export function gradientStopsForNumericRange(
         if (raw > values[values.length - 1] && raw < range.max) values.push(raw);
     }
     values.push(range.max);
-    return values.map(value => ({
+    // Include every palette anchor, so round threshold labels never skip color transitions.
+    for (let index = 1; index < palette.colors.length - 1; ++index)
+        values.push(range.min + (range.max - range.min) * index / (palette.colors.length - 1));
+    return [...new Set(values)].sort((a, b) => a - b).map(value => ({
         id: nextId(), value,
-        color: gradientColorAt((value - range.min) / (range.max - range.min))
+        color: paletteColorAt(palette, (value - range.min) / (range.max - range.min), reverse)
     }));
-}
-
-/** Observed ordinary bounds use the same round, unit-aware steps as schema defaults. */
-export function gradientStopsForObservedNumericRange(
-    range: SearchStyleNumericRange | undefined,
-    nextId: () => number,
-    numeric?: SchemaScalarType["numeric"]
-): SearchStyleGradientStopDraft[] {
-    return gradientStopsForNumericRange(range, nextId, numeric);
 }
 
 /** Named sentinel defaults are editable presentation choices, separate from ordinary stops. */
@@ -552,7 +575,10 @@ export function autoInitializeSearchStyleColorDraft(
                 draft: cloneSearchStyleColorDraft({
                     ...draft,
                     categoryValueKind: fieldOption.valueKind,
-                    categoryStops: categoryStopsForEnumValues(enumValues, nextId),
+                    categoryStops: categoryStopsForEnumValues(enumValues, nextId).map(stop => ({...stop,
+                        color: draft.paletteId ? paletteCategoryColor(
+                            fieldOption.valueKind === "boolean" ? stop.valueText === "true" : stop.valueText,
+                            draft.paletteId, draft.reverse) ?? stop.color : stop.color})),
                     gradientStops: [],
                     // Logical labels keep their colors when another map uses
                     // a different schema version or different wire ordinals.
@@ -564,7 +590,7 @@ export function autoInitializeSearchStyleColorDraft(
         }
         return {
             draft: cloneSearchStyleColorDraft({...draft, categoryStops: []}),
-            message: "No enum categories in the schema. Use Update from data or add values manually.",
+            message: "No enum categories in the schema. Use present categories or add values manually.",
             success: false
         };
     }
@@ -584,7 +610,8 @@ export function autoInitializeSearchStyleColorDraft(
         };
     }
 
-    const gradientStops = gradientStopsForNumericRange(fieldOption.numericRange, nextId, fieldOption.schemaType?.numeric);
+    const gradientStops = gradientStopsForNumericRange(fieldOption.numericRange, nextId, fieldOption.schemaType?.numeric,
+        draft.paletteId, draft.reverse);
     if (gradientStops.length === 0) {
         return {
             draft: cloneSearchStyleColorDraft({...draft, gradientStops: []}),
@@ -594,21 +621,12 @@ export function autoInitializeSearchStyleColorDraft(
     }
     return {
         draft: cloneSearchStyleColorDraft({
-            ...draft, gradientStops, categoryStops: [],
+            ...draft, rangeMode: fullSearchGradientRange([fieldOption]) ? "full" : "custom", gradientStops, categoryStops: [],
             specialStops: fieldOption.schemaType ? specialStopsForType(fieldOption.schemaType, nextId) : undefined
         }),
         message: "",
         success: true
     };
-}
-
-function stableStringHash(value: string): number {
-    let hash = 2166136261;
-    for (let index = 0; index < value.length; ++index) {
-        hash ^= value.charCodeAt(index);
-        hash = Math.imul(hash, 16777619);
-    }
-    return hash >>> 0;
 }
 
 /** Convert the bounded HSL palette values into an 8-bit RGB hex literal. */
@@ -635,30 +653,11 @@ function hslToHex(hue: number, saturationPercent: number, lightnessPercent: numb
         .join("")}`;
 }
 
+/** The existing default ramp shares interpolation with every bundled preset. */
 function gradientColorAt(offset: number): string {
-    const clamped = Math.max(0, Math.min(1, offset));
-    if (clamped <= 0.5) {
-        return interpolateHexColor("#2149ff", "#d9ff32", clamped / 0.5);
-    }
-    return interpolateHexColor("#d9ff32", "#ff1726", (clamped - 0.5) / 0.5);
+    return paletteColorAt(searchPalette()!, offset);
 }
 
-function interpolateHexColor(startColor: string, endColor: string, offset: number): string {
-    const start = hexToRgb(startColor);
-    const end = hexToRgb(endColor);
-    return `#${start.map((channel, index) =>
-        Math.round(channel + (end[index] - channel) * offset).toString(16).padStart(2, "0")
-    ).join("")}`;
-}
-
-function hexToRgb(color: string): [number, number, number] {
-    const normalized = normalizeHexColor(color);
-    return [
-        Number.parseInt(normalized.slice(1, 3), 16),
-        Number.parseInt(normalized.slice(3, 5), 16),
-        Number.parseInt(normalized.slice(5, 7), 16)
-    ];
-}
 
 /**
  * Interpret category text using its known scalar kind. Unrecognized numeric

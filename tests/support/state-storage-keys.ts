@@ -6,6 +6,7 @@
 export const APPLICATION_STORAGE_KEYS = [
     // Previously persisted directly by the omnibar component.
     "searchHistory",
+    "spatialExtentSettings",
     "autoZoomLevel",
     "background",
     "cameraView",
@@ -20,6 +21,9 @@ export const APPLICATION_STORAGE_KEYS = [
     "diagnosticsExportOptions",
     "diagnosticsLogFilter",
     "dialogLayouts",
+    "digitizationDirection",
+    "showOccludedVertices",
+    "mapSymbolScale",
     "distributionVersions",
     "dockActiveTabState",
     "dockAutoCollapse",
@@ -47,6 +51,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "locationSearchEnabled",
     "locationSearchResultLimit",
     "lod3TileThreshold",
+    "mapLayerLabelOverrides",
     "mapPresetSelection",
     "mapZoomStep",
     "mapsOpenState",
@@ -73,6 +78,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "tilePullCompressionEnabled",
     "tileSubsetRenderWorkerCount",
     "tilesLoadLimit",
+    "vertices",
     "viewIds",
     "viewPanelSizes",
     "viewSync",

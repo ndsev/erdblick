@@ -6,13 +6,15 @@ import {
     it,
     vi
 } from "vitest";
+import {vertexHoverLayer} from "../../../../app/mapview/deck/deck-vertex-hover.layer";
+import {MapSymbolScaleExtension} from "../../../../app/mapview/deck/map-symbol-scale.visualization";
 import {TextLayer} from "@deck.gl/layers";
 
 import {
     createGpuTextLayerHost,
-    DeckTextOverlayService,
+    DeckScreenOverlayService,
     GpuTextLayerHost,
-    isDeckTextOverlayLayer
+    isDeckScreenOverlayLayer
 } from "../../../../app/mapview/deck/gpu-text-layer.host";
 import {
     GpuLabelFlag,
@@ -188,9 +190,10 @@ describe("GpuTextLayerHost", () => {
             wordBreak: "break-all",
             maxWidth: 14
         });
-        // Physical labels keep their perspective; the screen-size correction
-        // applies only to labels authored in CSS pixels.
-        expect(layer.props.extensions).toEqual([]);
+        // A metric label still has pixel offsets. Only pixel-sized labels get
+        // the additional perspective correction in ScreenSpaceSizeExtension.
+        expect(layer.props.extensions).toHaveLength(1);
+        expect(layer.props.extensions[0].constructor).toBe(MapSymbolScaleExtension);
         expect(props.getSize(props.data[0])).toBe(18);
         expect(props.getAngle(props.data[0])).toBe(12);
         expect(props.getTextAnchor(props.data[0])).toBe("start");
@@ -280,7 +283,7 @@ describe("GpuTextLayerHost", () => {
         expect(host.props.drillPickEligible).toBe(true);
     });
 
-    it("classifies logical and direct Deck text roots for the final overlay", () => {
+    it("draws text and vertex handles in the final overlay", () => {
         const host = createGpuTextLayerHost(
             "text",
             {labels: () => []} as never,
@@ -288,14 +291,17 @@ describe("GpuTextLayerHost", () => {
         );
         const directText = new TextLayer({id: "direct-text", data: []});
 
-        expect(isDeckTextOverlayLayer(host)).toBe(true);
-        expect(isDeckTextOverlayLayer(directText)).toBe(true);
-        expect(isDeckTextOverlayLayer({id: "vector"} as never)).toBe(false);
+        expect(isDeckScreenOverlayLayer(host)).toBe(true);
+        expect(isDeckScreenOverlayLayer(directText)).toBe(true);
+        const point = new Float64Array([11, 48, 840]);
+        expect(isDeckScreenOverlayLayer(vertexHoverLayer(point, false, false, true))).toBe(true);
+        expect(isDeckScreenOverlayLayer(vertexHoverLayer(point, false, false, false))).toBe(false);
+        expect(isDeckScreenOverlayLayer({id: "vector"} as never)).toBe(false);
     });
 
     it("renders text after compositing while preserving scene color", () => {
         const render = vi.fn();
-        const service = new DeckTextOverlayService();
+        const service = new DeckScreenOverlayService();
         (service as any).pass = {render};
         const host = createGpuTextLayerHost(
             "text",
@@ -316,7 +322,7 @@ describe("GpuTextLayerHost", () => {
         const options = render.mock.calls[0][0];
         expect(options).toMatchObject({
             target: null,
-            pass: "text-overlay",
+            pass: "screen-overlay",
             isPicking: false,
             clearCanvas: true,
             clearColor: false,

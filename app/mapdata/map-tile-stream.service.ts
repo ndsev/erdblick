@@ -1,3 +1,5 @@
+import {MAP_TILE_STREAM_TYPE_STATUS, MAP_TILE_STREAM_HEADER_SIZE} from "./map-tile-stream.protocol";
+import {OutsideSpatialExtentError, type SpatialRequestContext} from "./spatial-extent.model";
 import type {InfoMessageRef} from "../diagnostics/info-message.model";
 import type {ConnectionDiagnostics} from "../diagnostics/diagnostics.model";
 import { Injectable, NgZone, OnDestroy } from "@angular/core";
@@ -39,6 +41,7 @@ import { MapDataService } from "./mapdata.service";
 import type { MapgetLayer } from "./mapget-layer.model";
 import {
     parseMapPartitionKey,
+    parseMapPartitionKeyOrNull,
     parsePartition,
     partitionJson,
     partitionKey,
@@ -85,6 +88,7 @@ export interface ObjectDiscoveryCoverage {
 }
 
 interface ObjectDiscoveryTileValue {
+    readonly excluded?: boolean;
     readonly objects: ReadonlyArray<{
         partition: ObjectPartitionId;
         bounds?: readonly [number, number, number, number];
@@ -93,6 +97,7 @@ interface ObjectDiscoveryTileValue {
 }
 
 interface ObjectDiscoveryCacheEntry {
+    policyRevision?: string;
     value?: ObjectDiscoveryTileValue;
     pending?: Promise<ObjectDiscoveryTileValue>;
 }
@@ -444,7 +449,8 @@ export class MapTileStreamService implements OnDestroy {
      */
     async discoverObjectPartitions(
         layer: MapgetLayer,
-        discoveryTileIds: readonly number[]
+        discoveryTileIds: readonly number[],
+        context?: SpatialRequestContext
     ): Promise<ObjectDiscoveryCoverage> {
         if (layer.partitionKind !== "object" ||
             layer.tileAssociationLevel === null) {
@@ -452,7 +458,8 @@ export class MapTileStreamService implements OnDestroy {
                 `Layer '${layer.key}' does not advertise object discovery.`
             );
         }
-        const uniqueTiles = [...new Set(discoveryTileIds.map(Number))];
+        const uniqueTiles = [...new Set(discoveryTileIds.map(Number))].filter(tile => !context ||
+            this.mapInfo.permitsSpatialTile(layer.mapId, layer.layerId, tile, context.policy));
         if (!uniqueTiles.length) {
             return { associations: [], expiresAtMs: null };
         }
@@ -464,20 +471,21 @@ export class MapTileStreamService implements OnDestroy {
         const now = Date.now();
         const missing = uniqueTiles.filter(tileId => {
             const entry = cache!.get(tileId);
-            return !entry?.pending && (!entry?.value ||
+            return entry?.policyRevision !== context?.revision || (!entry?.pending && (!entry?.value ||
                 (entry.value.expiresAtMs !== null &&
-                    now >= entry.value.expiresAtMs));
+                    now >= entry.value.expiresAtMs)));
         });
         for (let offset = 0; offset < missing.length; offset += 256) {
             const tileIds = missing.slice(offset, offset + 256);
-            const batch = this.fetchObjectDiscoveryBatch(layer, tileIds);
+            const batch = this.fetchObjectDiscoveryBatch(layer, tileIds, context);
             tileIds.forEach((tileId, index) => {
                 const pending = batch.then(values => values[index]);
-                const entry: ObjectDiscoveryCacheEntry = { pending };
+                const entry: ObjectDiscoveryCacheEntry = { pending, policyRevision: context?.revision };
                 cache!.set(tileId, entry);
                 pending.then(value => {
                     if (cache!.get(tileId) === entry) {
-                        cache!.set(tileId, { value });
+                        if (value.excluded) cache!.delete(tileId);
+                        else cache!.set(tileId, { value, policyRevision: context?.revision });
                     }
                 }).catch(() => {
                     if (cache!.get(tileId) === entry) {
@@ -545,7 +553,8 @@ export class MapTileStreamService implements OnDestroy {
     /** Load one server-limited discovery batch and validate every response slot. */
     private async fetchObjectDiscoveryBatch(
         layer: MapgetLayer,
-        tileIds: readonly number[]
+        tileIds: readonly number[],
+        context?: SpatialRequestContext
     ): Promise<ObjectDiscoveryTileValue[]> {
         const response = await fetch("/objects/discover", {
             method: "POST",
@@ -555,7 +564,8 @@ export class MapTileStreamService implements OnDestroy {
                     mapId: layer.mapId,
                     layerId: layer.layerId,
                     ...(layer.sourceId ? { sourceId: layer.sourceId } : {}),
-                    tileIds
+                    tileIds,
+                    ...(context ? {spatialExtentPolicy: context.policy} : {})
                 }]
             })
         });
@@ -596,6 +606,10 @@ export class MapTileStreamService implements OnDestroy {
                     `Object discovery for '${layer.key}' returned an ` +
                     "unexpected identity."
                 );
+            }
+            if (item.status === "outsideSpatialExtent") {
+                byTile.set(tileId, {objects: [], expiresAtMs: null, excluded: true});
+                continue;
             }
             if (item.status === "failed") {
                 throw new Error(
@@ -768,8 +782,12 @@ export class MapTileStreamService implements OnDestroy {
         name: string;
         sourceId?: string;
         incarnation?: number;
+        context?: SpatialRequestContext;
     }): TileAttachmentRef {
+        request.context ??= this.mapInfo.spatialRequestContextForViewId();
         const key = [
+            request.sourceId ?? "",
+            request.context.revision,
             request.mapId,
             request.layerId,
             partitionKey(request.partition),
@@ -832,24 +850,22 @@ export class MapTileStreamService implements OnDestroy {
         }
     }
 
-    /**
-     * Fetches complete models only for the explicitly requested feature IDs.
-     * The returned wrappers own their response blobs; this service retains none.
-     */
+    /** Fetch the current models from their declared partitions, in selection order. */
     async loadFeatures(
         tileFeatureIds: (TileFeatureId | null)[],
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()
     ): Promise<FeatureWrapper[]> {
         const finishLoading = this.beginInspectionLoad();
         try {
-            return await this.loadFeaturesOnce(tileFeatureIds, signal);
+            return await this.loadFeaturesOnce(tileFeatureIds, signal, context);
         } finally {
             finishLoading();
         }
     }
 
     private async loadFeaturesOnce(
-        tileFeatureIds: (TileFeatureId | null)[], signal?: AbortSignal
+        tileFeatureIds: (TileFeatureId | null)[], signal: AbortSignal | undefined, context: SpatialRequestContext
     ): Promise<FeatureWrapper[]> {
         signal?.throwIfAborted();
         const requested = tileFeatureIds.filter(
@@ -858,13 +874,11 @@ export class MapTileStreamService implements OnDestroy {
         if (!requested.length) {
             return [];
         }
-        const direct = await this.loadFeaturesFromDeclaredTiles(requested, signal);
-        const directByKey = new Map(direct.map(feature => [
-            this.featureIdentityKey(feature),
-            feature
-        ]));
+        const direct = await this.loadFeaturesFromDeclaredTiles(requested, signal, context);
+        const directByKey = new Map(direct.map(feature => [this.featureIdentityKey(feature), feature]));
         const missing = requested.filter(feature =>
-            !directByKey.has(this.featureIdentityKey(feature))
+            !directByKey.has(this.featureIdentityKey(feature)) &&
+            parseFeatureInspectionTarget(feature.featureId).scope !== "shapepoint"
         );
         if (!missing.length) {
             return requested.flatMap(feature => {
@@ -873,11 +887,11 @@ export class MapTileStreamService implements OnDestroy {
             });
         }
 
-        const relocated = await this.locateCanonicalFeatures(missing, signal);
+        const relocated = await this.locateCanonicalFeatures(missing, signal, context);
         const relocatedRequests = relocated
             .filter((value): value is TileFeatureId => !!value);
         const relocatedFeatures = relocatedRequests.length
-            ? await this.loadFeaturesFromDeclaredTiles(relocatedRequests, signal)
+            ? await this.loadFeaturesFromDeclaredTiles(relocatedRequests, signal, context)
             : [];
         const relocatedByKey = new Map(relocatedFeatures.map(feature => [
             this.featureIdentityKey(feature),
@@ -903,9 +917,11 @@ export class MapTileStreamService implements OnDestroy {
 
     private async loadFeaturesFromDeclaredTiles(
         requested: TileFeatureId[],
-        signal?: AbortSignal
+        signal: AbortSignal | undefined, context: SpatialRequestContext
     ): Promise<FeatureWrapper[]> {
         signal?.throwIfAborted();
+        if (requested.some(feature => !this.permitsFeatureKey(feature.mapTileKey, context)))
+            throw new OutsideSpatialExtentError();
         if (this.tilePipelinePaused) {
             this.showInfo(
                 "Tile pipeline is paused; cannot load inspection features."
@@ -916,6 +932,7 @@ export class MapTileStreamService implements OnDestroy {
         const groups = new Map<string, {
             mapId: string;
             layerId: string;
+            sourceId?: string;
             partitions: Map<string, {
                 partition: PartitionId;
                 ids: string[];
@@ -927,10 +944,12 @@ export class MapTileStreamService implements OnDestroy {
                 continue;
             }
             const [mapId, layerId, partition] = parsed;
-            const groupKey = `${mapId}\n${layerId}`;
+            const target = parseFeatureInspectionTarget(feature.featureId);
+            const sourceId = target.scope === "shapepoint" ? target.sourceId : undefined;
+            const groupKey = JSON.stringify([mapId, layerId, sourceId]);
             let group = groups.get(groupKey);
             if (!group) {
-                group = { mapId, layerId, partitions: new Map() };
+                group = { mapId, layerId, sourceId, partitions: new Map() };
                 groups.set(groupKey, group);
             }
             const key = partitionKey(partition);
@@ -939,7 +958,7 @@ export class MapTileStreamService implements OnDestroy {
                 entry = { partition, ids: [] };
                 group.partitions.set(key, entry);
             }
-            const baseId = stripFeatureInspectionTarget(feature.featureId);
+            const baseId = target.baseFeatureId;
             if (!entry.ids.includes(baseId)) {
                 entry.ids.push(baseId);
             }
@@ -962,21 +981,31 @@ export class MapTileStreamService implements OnDestroy {
         );
         transport.onFields = () =>
             this.mapInfo.invalidateFieldDictBlobCache();
-        const tiles = new Map<string, InspectionFeatureTile>();
+        transport.onFrame = (frame, type) => {
+            if (type !== MAP_TILE_STREAM_TYPE_STATUS) return;
+            const status = JSON.parse(new TextDecoder().decode(frame.subarray(MAP_TILE_STREAM_HEADER_SIZE)));
+            if (status.type === "mapget.spatialExtent.status" && status.excludedPartitions?.length)
+                throw new OutsideSpatialExtentError();
+        };
+        const tiles = new Map<string, InspectionFeatureTile[]>();
         transport.onFeatures = blob => {
             const tile = new InspectionFeatureTile(
                 this.mapInfo.tileLayerParser,
-                blob
+                blob, context
             );
-            tiles.set(tile.mapTileKey, tile);
+            const snapshots = tiles.get(tile.mapTileKey) ?? [];
+            snapshots.push(tile);
+            tiles.set(tile.mapTileKey, snapshots);
             for (const warning of tile.warnings) console.warn(`Tile warning (${tile.mapTileKey}): ${warning}`);
             if (tile.legalInfo) {
                 this.mapInfo.setLegalInfo(tile.mapName, tile.legalInfo);
             }
         };
         const requests = [...groups.values()].map(group => ({
+            spatialExtentPolicy: context.policy,
             mapId: group.mapId,
             layerId: group.layerId,
+            ...(group.sourceId ? {sourceId: group.sourceId} : {}),
             partitions: [...group.partitions.values()].map(entry =>
                 partitionJson(entry.partition)
             ),
@@ -1018,10 +1047,11 @@ export class MapTileStreamService implements OnDestroy {
                 timeoutPromise,
                 cancelled
             ]);
-            if (tiles.size < distinctPartitionCount) {
+            const received = [...tiles.values()].reduce((count, snapshots) => count + snapshots.length, 0);
+            if (received < distinctPartitionCount) {
                 console.warn(
                     "Inspection feature request returned fewer partitions than requested.",
-                    { requested: distinctPartitionCount, received: tiles.size }
+                    { requested: distinctPartitionCount, received }
                 );
             }
         } finally {
@@ -1034,10 +1064,17 @@ export class MapTileStreamService implements OnDestroy {
         }
 
         return requested.flatMap(feature => {
-            const tile = tiles.get(feature.mapTileKey);
-            return tile?.contains(feature.featureId)
-                ? [new FeatureWrapper(feature.featureId, tile)]
-                : [];
+            const target = parseFeatureInspectionTarget(feature.featureId);
+            for (const tile of tiles.get(feature.mapTileKey) ?? []) {
+                if (target.scope === "shapepoint" && tile.sourceId !== target.sourceId) continue;
+                // Read the optional geometry name during the same lookup that verifies the host.
+                const wrapper = tile.peekFeature(target.baseFeatureId, host => {
+                    const name = target.scope === "shapepoint" ? host.shapePointGeometryName(target.geometryOrdinal) : undefined;
+                    return new FeatureWrapper(feature.featureId, tile, name);
+                });
+                if (wrapper) return [wrapper];
+            }
+            return [];
         });
     }
 
@@ -1047,12 +1084,13 @@ export class MapTileStreamService implements OnDestroy {
      */
     private async locateCanonicalFeatures(
         requested: TileFeatureId[],
-        signal?: AbortSignal
+        signal: AbortSignal | undefined, context: SpatialRequestContext
     ): Promise<Array<TileFeatureId | null>> {
         const requests = requested.map(feature => {
             const parsed = this.parseMapPartitionKeySafe(feature.mapTileKey);
             return parsed
                 ? {
+                    spatialExtentPolicy: context.policy,
                     mapId: parsed[0],
                     layerId: parsed[1],
                     partition: partitionJson(parsed[2]),
@@ -1060,14 +1098,7 @@ export class MapTileStreamService implements OnDestroy {
                 }
                 : null;
         });
-        const validRequests = requests.filter(
-            (request): request is {
-                mapId: string;
-                layerId: string;
-                partition: PartitionId;
-                featureId: string;
-            } => !!request
-        );
+        const validRequests = requests.filter((value): value is NonNullable<typeof value> => value !== null);
         if (!validRequests.length) {
             return requested.map(() => null);
         }
@@ -1084,24 +1115,29 @@ export class MapTileStreamService implements OnDestroy {
                 );
             }
             const payload = await response.json() as {
+                spatialExtentExclusions?: string[][];
                 responses?: Array<Array<{
                     tileId?: string;
                     partitionKey?: string;
                     canonicalFeatureId?: string;
                 }>>;
             };
-            let validIndex = 0;
-            return requests.map((request): TileFeatureId | null => {
+            let nextResponseIndex = 0;
+            return requests.map((request, requestIndex): TileFeatureId | null => {
                 if (!request) {
                     return null;
                 }
-                const candidates = [...(payload.responses?.[validIndex++] ?? [])]
+                const responseIndex = nextResponseIndex++;
+                const matches = payload.responses?.[responseIndex] ?? [];
+                if (!matches.length && payload.spatialExtentExclusions?.[responseIndex]?.length)
+                    throw new OutsideSpatialExtentError();
+                const candidates = matches
                     .filter(candidate =>
                         typeof (candidate.partitionKey ?? candidate.tileId) ===
                         "string" &&
                         this.parseMapPartitionKeySafe(
                             candidate.partitionKey ?? candidate.tileId!
-                        ) !== null
+                        ) !== null && this.permitsFeatureKey(candidate.partitionKey ?? candidate.tileId!, context)
                     )
                     .sort((left, right) =>
                         String(left.partitionKey ?? left.tileId).localeCompare(
@@ -1117,34 +1153,39 @@ export class MapTileStreamService implements OnDestroy {
                 }
                 return {
                     mapTileKey,
-                    featureId: candidate.canonicalFeatureId ??
-                        request.featureId
+                    featureId: formatFeatureInspectionTarget({
+                        ...parseFeatureInspectionTarget(requested[requestIndex].featureId),
+                        baseFeatureId: candidate.canonicalFeatureId ?? request.featureId
+                    })
                 };
             });
         } catch (error) {
             signal?.throwIfAborted();
+            if (error instanceof OutsideSpatialExtentError) throw error;
             console.warn("Canonical feature locate failed.", error);
             return requested.map(() => null);
         }
     }
 
     /** Resolves a canonical feature string using the backend schema, preserving ambiguous matches for callers. */
-    async locateFeature(mapId: string, featureId: string, layerId?: string, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async locateFeature(mapId: string, featureId: string, layerId?: string, signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         const canonicalId = stripFeatureInspectionTarget(featureId);
         return this.locateFeatureRequest(JSON.stringify({ requests: [{
-            mapId, ...(layerId ? {layerId} : {}), featureId: canonicalId
-        }] }), canonicalId, signal);
+            mapId, ...(layerId ? {layerId} : {}), featureId: canonicalId, spatialExtentPolicy: context.policy
+        }] }), canonicalId, signal, context);
     }
 
     /** Resolve named foreign parts only against the target map, without importing its schema into the source. */
-    async locateFeatureReference(reference: NamedFeatureReference, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async locateFeatureReference(reference: NamedFeatureReference, signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         signal?.throwIfAborted();
         const referenceJson = namedFeatureReferenceJson(reference);
-        const key = this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson;
+        const key = context.revision + "\n" + this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson;
         const cached = this.locatedFeatureReferences.get(key);
-        if (cached) return cached;
-        const located = await this.locateFeatureRequest(`{"requests":[${referenceJson}]}`, undefined, signal);
-        if (key !== this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson)
+        if (cached) return cached.filter(target => this.permitsFeatureKey(target.mapTileKey, context));
+        const located = await this.locateFeatureRequest(`{"requests":[${referenceJson.slice(0, -1)},"spatialExtentPolicy":${JSON.stringify(context.policy)}}]}`, undefined, signal, context);
+        if (key !== context.revision + "\n" + this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson)
             throw new Error("Target datasource changed while locating the reference. Please retry.");
         if (located.length) {
             this.locatedFeatureReferences.set(key, located);
@@ -1155,15 +1196,16 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     /** Convert render picks to persistent canonical identities before inspection or hover publication. */
-    async resolveFeaturePicks(picks: FeaturePickTarget[], signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async resolveFeaturePicks(picks: FeaturePickTarget[], signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         const sourceMaps = [...new Set(picks.flatMap(pick => {
             const source = this.parseMapPartitionKeySafe(pick.mapTileKey);
             return source ? [source[0]] : [];
         }))];
         const sourceGeneration = this.mapInfo.schemaScopeSignature(sourceMaps);
         const groups = await Promise.all(picks.map(async pick => {
-            if (!pick.featureReference) return [pick];
-            const located = await this.locateFeatureReference(pick.featureReference, signal);
+            if (!pick.featureReference) return this.permitsFeatureKey(pick.mapTileKey, context) ? [pick] : [];
+            const located = await this.locateFeatureReference(pick.featureReference, signal, context);
             if (!located.length)
                 throw new Error(`Referenced ${pick.featureReference.typeId} is unavailable in ${pick.featureReference.mapId}.`);
             return located.map(target => this.applyPickedFeatureSelectors(target, pick));
@@ -1177,12 +1219,13 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     /** Synchronous navigation/mask checks may use resolved references, never guess unresolved IDs. */
-    cachedFeaturePicks(picks: FeaturePickTarget[]): TileFeatureId[] {
+    cachedFeaturePicks(picks: FeaturePickTarget[], context = this.mapInfo.spatialRequestContextForViewId()): TileFeatureId[] {
         return picks.flatMap(pick => {
-            if (!pick.featureReference) return [pick];
-            const key = this.mapInfo.schemaScopeSignature([pick.featureReference.mapId]) + "\n"
+            if (!pick.featureReference) return this.permitsFeatureKey(pick.mapTileKey, context) ? [pick] : [];
+            const key = context.revision + "\n" + this.mapInfo.schemaScopeSignature([pick.featureReference.mapId]) + "\n"
                 + namedFeatureReferenceJson(pick.featureReference);
             return (this.locatedFeatureReferences.get(key) ?? [])
+                .filter(target => this.permitsFeatureKey(target.mapTileKey, context))
                 .map(target => this.applyPickedFeatureSelectors(target, pick));
         });
     }
@@ -1202,7 +1245,7 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     /** Shared bounded locate response path; a foreign request has no canonical fallback string. */
-    private async locateFeatureRequest(body: string, fallbackId?: string, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    private async locateFeatureRequest(body: string, fallbackId: string | undefined, signal: AbortSignal | undefined, context: SpatialRequestContext): Promise<TileFeatureId[]> {
         signal?.throwIfAborted();
         const response = await fetch("/locate", {
             method: "POST", headers: { "Content-Type": "application/json" }, signal,
@@ -1212,19 +1255,27 @@ export class MapTileStreamService implements OnDestroy {
         const content = await response.text();
         signal?.throwIfAborted();
         if (content.length > 256 * 1024) throw new Error("Feature locate response exceeds the bound");
-        const payload: { responses?: Array<Array<{ partitionKey?: string; tileId?: string; canonicalFeatureId?: string }>> } = JSON.parse(content);
+        const payload: { spatialExtentExclusions?: string[][]; responses?: Array<Array<{ partitionKey?: string; tileId?: string; canonicalFeatureId?: string }>> } = JSON.parse(content);
         const candidates = payload.responses?.[0] ?? [];
+        if (!candidates.length && payload.spatialExtentExclusions?.[0]?.length) throw new OutsideSpatialExtentError();
         if (candidates.length > 100) throw new Error("Feature locate is ambiguous; provide a layer or partition");
         return candidates.flatMap(candidate => {
             const mapTileKey = candidate.partitionKey ?? candidate.tileId;
             const featureId = candidate.canonicalFeatureId ?? fallbackId;
-            return mapTileKey && typeof featureId === "string" && featureId && this.parseMapPartitionKeySafe(mapTileKey)
+            return mapTileKey && typeof featureId === "string" && featureId && this.parseMapPartitionKeySafe(mapTileKey) && this.permitsFeatureKey(mapTileKey, context)
                 ? [{ mapTileKey, featureId }] : [];
         });
     }
 
+    /** Apply the captured policy on both cached identities and outgoing payload requests. */
+    permitsFeatureKey(key: string, context: SpatialRequestContext): boolean {
+        const parsed = this.parseMapPartitionKeySafe(key);
+        return !parsed || parsed[2].kind !== "tile" ||
+            this.mapInfo.permitsSpatialTile(parsed[0], parsed[1], parsed[2].id, context.policy);
+    }
+
     private featureIdentityKey(feature: TileFeatureId): string {
-        return `${feature.mapTileKey}\n${stripFeatureInspectionTarget(feature.featureId)}`;
+        return JSON.stringify([feature.mapTileKey, feature.featureId]);
     }
 
     parseMapTileKeySafe(tileKey: string): [string, string, number] | null {
@@ -1238,11 +1289,7 @@ export class MapTileStreamService implements OnDestroy {
     parseMapPartitionKeySafe(
         key: string
     ): [string, string, PartitionId] | null {
-        try {
-            return parseMapPartitionKey(coreLib, key);
-        } catch (_error) {
-            return null;
-        }
+        return parseMapPartitionKeyOrNull(coreLib, key);
     }
 
     get tilePipelinePaused(): boolean {
@@ -1835,10 +1882,15 @@ export class MapTileStreamService implements OnDestroy {
             name: string;
             sourceId?: string;
             incarnation?: number;
+            context?: SpatialRequestContext;
         },
         signal: AbortSignal
     ): Promise<TileAttachmentValue | null> {
+        const context = request.context ?? this.mapInfo.spatialRequestContextForViewId();
+        if (request.partition.kind === "tile" && !this.mapInfo.permitsSpatialTile(request.mapId, request.layerId, request.partition.id, context.policy))
+            throw new OutsideSpatialExtentError();
         const query = new URLSearchParams({
+            spatialExtentPolicy: JSON.stringify(context.policy),
             mapId: request.mapId,
             layerId: request.layerId,
             partition: JSON.stringify(partitionJson(request.partition)),
@@ -2045,13 +2097,25 @@ export class MapTileStreamService implements OnDestroy {
         });
     }
 
+    /** Capture a logical view's policy once for a multi-step spatial action. */
+    captureSpatialRequestContext(viewId?: string): SpatialRequestContext {
+        return this.mapInfo.spatialRequestContextForViewId(viewId);
+    }
+
     /** Resolves only explicitly requested identities; never guesses between ambiguous backend matches. */
-    async resolveFeatureIdentities(features: Array<z.infer<typeof featureIdentitySchema>>, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async resolveFeatureIdentities(features: Array<z.infer<typeof featureIdentitySchema>>, signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         const result: TileFeatureId[] = [];
         for (const feature of features) {
             signal?.throwIfAborted();
             let featureId = feature.featureId;
-            if (feature.attributeIndex !== undefined || feature.relationIndex !== undefined || feature.validityIndex !== undefined) {
+            const numericEntry = feature.attributeIndex !== undefined || feature.relationIndex !== undefined || feature.validityIndex !== undefined;
+            const point = "shapePoint" in feature ? feature.shapePoint : undefined;
+            if (point) {
+                if (numericEntry || parseFeatureInspectionTarget(featureId).scope !== "feature")
+                    rejectAction("Supply shapePoint with the base feature ID and its partition.", "invalid_arguments");
+                featureId = formatFeatureInspectionTarget({scope: "shapepoint", baseFeatureId: featureId, ...point});
+            } else if (numericEntry) {
                 if (feature.attributeIndex !== undefined && feature.relationIndex !== undefined) rejectAction("attributeIndex and relationIndex are mutually exclusive", "invalid_arguments");
                 if (feature.attributeIndex === undefined && feature.relationIndex === undefined) rejectAction("validityIndex requires attributeIndex or relationIndex", "invalid_arguments");
                 const target = parseFeatureInspectionTarget(featureId);
@@ -2062,9 +2126,12 @@ export class MapTileStreamService implements OnDestroy {
             }
             if ("mapTileKey" in feature) {
                 if (!this.parseMapPartitionKeySafe(feature.mapTileKey) || !feature.mapTileKey.startsWith("Features:")) rejectAction("Invalid feature partition key", "invalid_arguments");
+                if (!this.permitsFeatureKey(feature.mapTileKey, context)) throw new OutsideSpatialExtentError();
                 result.push({ mapTileKey: feature.mapTileKey, featureId });
             } else {
-                const matches = await this.locateFeature(feature.mapId, featureId, feature.layerId, signal);
+                if (parseFeatureInspectionTarget(featureId).scope === "shapepoint")
+                    rejectAction("A saved vertex requires its original mapTileKey.", "invalid_arguments");
+                const matches = await this.locateFeature(feature.mapId, featureId, feature.layerId, signal, context);
                 signal?.throwIfAborted();
                 if (matches.length !== 1) rejectAction(matches.length ? "Feature identity is ambiguous; supply its partition" :
                     "Feature was not found. For a relation target, use viewer_list_layers to find a layer whose " +

@@ -13,6 +13,7 @@ import {TileSubsetGltfPresentation} from
 
 function fixture() {
     const attachmentRef: any = {
+        key: "provider/mesh.glb/1",
         state: "pending",
         ready: Promise.resolve({
             bytes: new Uint8Array([1, 2, 3]),
@@ -34,6 +35,7 @@ function fixture() {
         mapTileKey: "Features:Island-3D:Display3D:545666604"
     };
     const result = {
+        gltfPlacement: {origin: [13, 52, 7], nodeSelection: "subtree", metersPerUnit: null},
         glbAttachmentName: "display3d-545666604.glb",
         gltfNodes: {
             nodeIndices: new Uint32Array([4]),
@@ -51,7 +53,6 @@ function fixture() {
     const asset = {
         cacheKey: `${state.mapTileKey}:${result.glbAttachmentName}`,
         attachmentName: result.glbAttachmentName,
-        tilePosition: [0, 0, 0],
         byteLength: 3,
         sceneCount: 1,
         modelNodeCount: 1,
@@ -100,8 +101,7 @@ describe("TileSubsetGltfPresentation", () => {
 
         expect(await presentation.prepare(
             result as any,
-            null,
-            [13, 52, 7]
+            null
         )).toBeNull();
         expect(owner.retainAttachment).not.toHaveBeenCalled();
     });
@@ -119,8 +119,7 @@ describe("TileSubsetGltfPresentation", () => {
 
         const prepared = await presentation.prepare(
             result as any,
-            device as any,
-            [13, 52, 7]
+            device as any
         );
 
         expect(owner.retainAttachment).toHaveBeenCalledWith(
@@ -128,9 +127,8 @@ describe("TileSubsetGltfPresentation", () => {
             "display3d-545666604.glb"
         );
         expect(prepared?.attachmentRef).toBe(attachmentRef);
-        expect(assetStore.retain).toHaveBeenCalledWith(expect.objectContaining({
-            tilePosition: [13, 52, 7]
-        }));
+        expect(assetStore.retain).toHaveBeenCalledWith(expect.objectContaining({cacheKey: attachmentRef.key}));
+        expect(prepared?.placement.origin).toEqual([13, 52, 7]);
         presentation.discard(prepared);
         expect(assetRef.release).toHaveBeenCalledOnce();
         expect(attachmentRef.release).toHaveBeenCalledOnce();
@@ -151,8 +149,7 @@ describe("TileSubsetGltfPresentation", () => {
 
         const preparing = presentation.prepare(
             result as any,
-            {} as any,
-            [13, 52, 7]
+            {} as any
         );
         presentation.destroy(null);
 
@@ -172,8 +169,7 @@ describe("TileSubsetGltfPresentation", () => {
         const device = {};
         const prepared = await presentation.prepare(
             result as any,
-            device as any,
-            [13, 52, 7]
+            device as any
         );
         const registry = {
             upsertShared: vi.fn(),
@@ -197,11 +193,48 @@ describe("TileSubsetGltfPresentation", () => {
             flatTint: false
         })]);
         expect(registry.upsertShared).toHaveBeenCalledTimes(2);
+        const [mesh, proxy] = registry.upsertShared.mock.calls.map(([key, ownerId, contribution, create]) =>
+            create(key, new Map([[ownerId, contribution]])).layer.props);
+        expect(mesh).toMatchObject({
+            pickable: true, navigationAnchorEligible: true, markerAnchorEligible: true, hoverIdentityEligible: false
+        });
+        expect(proxy).toMatchObject({pickable: true, drillPickEligible: true, hoverIdentityEligible: true});
+        expect(proxy.navigationAnchorEligible).toBeFalsy();
+        expect(proxy.markerAnchorEligible).toBeFalsy();
 
         presentation.destroy(registry as any);
 
         expect(registry.removeShared).toHaveBeenCalledTimes(2);
         expect(assetRef.release).toHaveBeenCalledOnce();
         expect(attachmentRef.release).toHaveBeenCalledOnce();
+    });
+
+    it("separates placed meshes across revisions while preserving each proxy's map origin", async () => {
+        const {presentation, result, assetStore} = fixture();
+        const registry = {upsertShared: vi.fn(), removeShared: vi.fn()};
+        const proxyOrigin: [number, number, number] = [10, 51, 0];
+        const install = async (longitude: number, unit: number) => {
+            const bridge = {...result, gltfPlacement: {
+                origin: [longitude, 52, -12.5], nodeSelection: "mesh", metersPerUnit: unit
+            }};
+            const prepared = await presentation.prepare(bridge as any, {} as any);
+            return presentation.install(registry as any, bridge as any, proxyOrigin, null, vi.fn(),
+                {pickable: true, drillPickEligible: true}, prepared)!;
+        };
+        const first = await install(13, 1);
+        const token = presentation.installInteraction(registry as any, first,
+            {id: "selection", effect: {opacity: 1, tintMix: 1, edgeWidth: 0, haloRadius: 0, haloOpacity: 0,
+                stripeSpacing: 0, stripeWidth: 0, stripeOpacity: 0, stripeAngle: 0, stripeOffset: 0, stripeSoftness: 0},
+            order: 2}, () => true)!;
+        expect(registry.upsertShared.mock.calls.at(-1)![0]).toBe(first.key);
+        expect(registry.upsertShared.mock.calls.at(-1)![2].placement).toEqual(first.placement);
+        const next = await install(14, 0.01);
+        expect(assetStore.retain.mock.calls[0][0].cacheKey).toBe(assetStore.retain.mock.calls[1][0].cacheKey);
+        expect(next.key).not.toBe(first.key);
+        expect(registry.removeShared).toHaveBeenCalledWith(first.key, "owner");
+        expect(registry.upsertShared.mock.calls.at(-1)![2].coordinateOrigin).toEqual(proxyOrigin);
+        presentation.reconcileInteractions(registry as any, new Set());
+        expect(registry.removeShared).toHaveBeenCalledWith(first.key, "owner/interaction/selection");
+        expect(token).toBeTruthy();
     });
 });

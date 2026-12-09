@@ -1,3 +1,8 @@
+import {SearchGradientResolver} from "./search-gradient.model";
+import {searchStyleFieldCandidates, type FeatureSearchStyleFieldInventory} from "./search.model";
+import {searchStyleRuleAppliesTo} from "./search-definition.model";
+import type {SpatialRequestContext} from "../mapdata/spatial-extent.model";
+import type {Viewport} from "../../build/libs/core/erdblick-core";
 import type {SearchPreparation, SearchInterpretation} from "./search-preparation.model";
 import {combinePreparedSearchAutoStyles, preparedSearchAutoStyleRules} from "./feature-search-auto-style.util";
 import { Injectable } from "@angular/core";
@@ -100,7 +105,11 @@ interface SearchSubsetIngestionTask {
 }
 
 /** Runtime controller alone can mutate the per-session result owner. */
-interface RuntimeSearchSession extends FeatureSearchSession { readonly results: SearchResults; }
+interface RuntimeSearchSession extends FeatureSearchSession {
+    readonly results: SearchResults;
+    readonly gradientResolver: SearchGradientResolver;
+    styleInventories: Partial<Record<"feature" | "attribute", FeatureSearchStyleFieldInventory>>;
+}
 
 @Injectable({ providedIn: 'root' })
 /**
@@ -202,13 +211,14 @@ export class SearchService implements AppActionContributor {
         this.viewState.viewStateChanged.subscribe(() => {
             this.searchRenderDecisionCache.clear();
             for (const session of this.searchSessions) {
-                if (session.definition.autoUpdate) {
+                if (session.definition.autoUpdate && !session.definition.paused) {
                     this.pendingCoverageRefreshIds.add(session.id);
                 }
             }
             this.scheduleSearchPresentationReconcile();
         });
         this.mapInfo.layerStateChanged.subscribe((reason) => {
+            if (reason !== "spatial-extent-display") this.scheduleSearchPresentationReconcile();
             if (reason === "datasources" && this.stateService.ready.getValue()) {
                 if (this.invalidateChangedSchemaAnalysis()) {
                     this.reconcilePersistedFeatureSearchState(this.state.featureSearches);
@@ -323,7 +333,52 @@ export class SearchService implements AppActionContributor {
             throw new Error(session.schemaAnalysis.error
                 || "Search scope is still being resolved. Please save again when the search is ready.");
         }
-        return structuredClone({...resolved, searchStyleRules: [...rules]});
+        const projected = this.projectGradientRules(session, rules);
+        if (session.gradientProjections?.some(projection => projection && projection.status !== "ready"))
+            throw new Error("An automatic gradient is unresolved or updating. Wait for a complete range, or choose Custom before exporting.");
+        return structuredClone({...resolved, searchStyleRules: projected});
+    }
+
+    /** Resolves ordinary stops once for rendering, editor previews and frozen style exports. */
+    private projectGradientRules(session: RuntimeSearchSession, rules: readonly FeatureSearchStyleRule[]): FeatureSearchStyleRule[] {
+        const results = session.results;
+        const summaryReady = results.valueSummaries.revision === results.valueSummaryRevision
+            && ["ready", "empty"].includes(results.valueSummaries.status);
+        const complete = !session.paused && results.canSummarizeSessionValues() && summaryReady;
+        session.gradientResolver.retain(rules.length);
+        session.gradientProjections = rules.map((rule, index) => {
+            if (rule.color.mode !== "gradient") return undefined;
+            const expression = rule.color.field.trim();
+            const branches = (session.preparation?.branches ?? []).filter(branch => searchStyleRuleAppliesTo(rule, branch));
+            const fields = Object.entries(session.styleInventories).flatMap(([scope, inventory]) =>
+                searchStyleFieldCandidates(inventory!).filter(field => field.path === expression && field.contexts.some(context =>
+                    branches.some(branch => branch.scope === scope && branch.mapId === context.mapId && branch.layerId === context.layerId
+                        && (!session.definition.selectedFeatureTypes.length || !context.featureType
+                            || session.definition.selectedFeatureTypes.includes(context.featureType)))))
+                    .map(field => ({...field, label: field.path, value: field.path})));
+            const summaries = rule.color.rangeMode === "present" && complete
+                ? [...results.searchResultTilesBySourceKey.values()].flatMap(contribution =>
+                branches.some(branch => branch.mapId === contribution.sourceMapId && branch.layerId === contribution.sourceLayerId
+                    && branch.scope === contribution.scope)
+                    ? (contribution.valueSummary?.resultFields ?? []).filter(field => field.expression.trim() === expression).map(field => field.summary)
+                    : []) : [];
+            return session.gradientResolver.resolve(index, rule.color, {
+                signature: JSON.stringify([session.schemaAnalysis.signature, expression, rule.applicability, branches]),
+                fields, summaries, complete,
+                error: results.valueSummaries.error || (results.errors.size ? "The search contains errors; a complete Present range is unavailable." : undefined)
+            });
+        });
+        return rules.map((rule, index) => {
+            const projection = session.gradientProjections![index];
+            return projection && projection.mode !== "custom"
+                ? {...rule, color: {...rule.color, stops: projection.stops}} : rule;
+        });
+    }
+
+    /** Requests the existing summary pipeline only for an active Present-range consumer. */
+    private requestAutomaticGradientSummaries(session: RuntimeSearchSession): void {
+        if (!session.paused && session.definition.searchStyleRules.some(rule =>
+            rule.color.mode === "gradient" && rule.color.rangeMode === "present")) this.requestValueSummaries(session.id);
     }
 
     /** Starts lazy native aggregation of withFields and trace values for the Diagnostics tab. */
@@ -413,7 +468,7 @@ export class SearchService implements AppActionContributor {
     }
 
     /** Returns map-overlay search descriptors without materializing every per-result point. */
-    getSearchResultOverlayLayers(): FeatureSearchOverlayLayer[] {
+    getSearchResultOverlayLayers(viewIndex?: number): FeatureSearchOverlayLayer[] {
         return this.searchSessions
             .filter(session => session.definition.showResultsOnMap)
             .map(session => ({
@@ -424,10 +479,20 @@ export class SearchService implements AppActionContributor {
                 selectedViewIndices: [...session.definition.selectedViewIndices],
                 renderStrategy: session.definition.renderStrategy,
                 styleRuleCount: session.definition.searchStyleRules.length,
-                pointBuckets: session.results.getSessionSearchResultPointBuckets(),
+                pointBuckets: session.results.getSessionSearchResultPointBuckets().filter(bucket =>
+                    viewIndex === undefined || this.sourceContributionInView(bucket.sourceTileKey, viewIndex)),
                 densityIndex: session.results.searchResultDensityIndex
             }))
             .filter(layer => layer.pointBuckets.length > 0);
+    }
+
+    /** Route point and density ownership through the same policy group as detailed subsets. */
+    private sourceContributionInView(sourceTileKey: string, viewIndex: number): boolean {
+        for (const presentation of this.searchPresentations.values()) {
+            if (sourceTileKey.startsWith(presentation.key + "\n"))
+                return presentation.viewIds.includes(this.viewSettings.viewIdAt(viewIndex));
+        }
+        return false;
     }
 
     /** Reconciles persisted feature-search definitions with runtime sessions. */
@@ -1210,6 +1275,8 @@ export class SearchService implements AppActionContributor {
         const paused = definition.paused;
         const session: RuntimeSearchSession = {
             results: new SearchResults(new SearchResultDensityIndex()),
+            gradientResolver: new SearchGradientResolver(),
+            styleInventories: {},
             id: definition.id,
             layoutId: SearchService.layoutIdForSearch(definition.id),
             definition,
@@ -1242,6 +1309,12 @@ export class SearchService implements AppActionContributor {
     } = {}): void {
         const forceGenerationIds = new Set(options.forceGenerationIds ?? []);
         const updateCoverageIds = new Set(options.updateCoverageIds ?? []);
+        // Only an explicit area refresh replaces a frozen geographic scope.
+        for (const key of this.spatialSearchScopes.keys()) {
+            const [sessionId, viewId] = JSON.parse(key) as string[];
+            if (updateCoverageIds.has(sessionId) || !this.getInternalSession(sessionId) ||
+                !this.viewSettings.viewIds.includes(viewId)) this.spatialSearchScopes.delete(key);
+        }
         for (const id of this.pendingForcedGenerationIds) {
             forceGenerationIds.add(id);
         }
@@ -1279,7 +1352,8 @@ export class SearchService implements AppActionContributor {
             if (!session ||
                 !session.definition.enabled ||
                 !session.definition.showResultsOnMap ||
-                !session.definition.selectedViewIndices.includes(viewIndex)) {
+                !session.definition.selectedViewIndices.includes(viewIndex) ||
+                !presentation.viewIds.includes(this.viewSettings.viewIdAt(viewIndex))) {
                 continue;
             }
             result.push(presentation.styledLayer);
@@ -1313,6 +1387,7 @@ export class SearchService implements AppActionContributor {
             !session.definition.enabled ||
             !session.definition.showResultsOnMap ||
             !session.definition.selectedViewIndices.includes(viewIndex) ||
+            !presentation?.viewIds.includes(this.viewSettings.viewIdAt(viewIndex)) ||
             !session.definition.renderStrategy.showHighFiGeometry ||
             session.definition.searchStyleRules.length === 0) {
             this.searchRenderDecisionCache.set(cacheKey, false);
@@ -1363,7 +1438,19 @@ export class SearchService implements AppActionContributor {
                 : branch.featureTypes,
             resultFields: featureSearchResultFields(definition, branch.scope)
         })) ?? [definition]);
-        for (const definition of prepared) {
+        const scoped = prepared.flatMap(definition => {
+            const groups = new Map<string, {context: SpatialRequestContext; views: number[]}>();
+            for (const viewIndex of definition.selectedViewIndices) {
+                const context = this.mapInfo.spatialRequestContext(viewIndex);
+                const key = JSON.stringify(context.policy);
+                const group = groups.get(key) ?? {context, views: []};
+                group.views.push(viewIndex);
+                groups.set(key, group);
+            }
+            return [...groups].map(([policyKey, group]) => ({...definition, selectedViewIndices: group.views,
+                policyKey, requestContext: group.context}));
+        });
+        for (const definition of scoped) {
             for (const ref of definition.selectedMapLayers) {
                 const mapgetLayer = this.mapInfo.mapgetLayer(ref.mapId, ref.layerId);
                 if (!mapgetLayer) {
@@ -1376,9 +1463,11 @@ export class SearchService implements AppActionContributor {
                 if (featureTypes === null) {
                     continue;
                 }
-                const key = this.searchPresentationKey(definition.id, mapgetLayer) + "\n" + (definition.branchKey ?? "");
+                const key = this.searchPresentationKey(definition.id, mapgetLayer) + "\n" + (definition.branchKey ?? "") + "\n" + definition.policyKey;
                 desiredKeys.add(key);
                 const definitionSignature = JSON.stringify({
+                    spatialRevision: definition.requestContext.revision,
+                    viewIds: definition.selectedViewIndices.map(index => this.viewSettings.viewIdAt(index)),
                     query: definition.backendQuery,
                     scope: definition.concreteScope,
                     featureTypes,
@@ -1386,6 +1475,14 @@ export class SearchService implements AppActionContributor {
                     rules: definition.searchStyleRules
                 });
                 let presentation = this.searchPresentations.get(key);
+                if (presentation && presentation.mapgetLayer === mapgetLayer &&
+                    presentation.definitionSignature !== definitionSignature) {
+                    try {
+                        presentation.updateStyle(definition, this.mapInfo, featureTypes, definitionSignature);
+                    } catch (error) {
+                        this.reportSearchError(this.getInternalSession(definition.id), String(error));
+                    }
+                }
                 if (!presentation ||
                     presentation.mapgetLayer !== mapgetLayer ||
                     presentation.definitionSignature !== definitionSignature) {
@@ -1396,7 +1493,7 @@ export class SearchService implements AppActionContributor {
                             definition,
                             mapgetLayer,
                             featureTypes,
-                            definitionSignature
+                            definitionSignature, definition.requestContext
                         );
                     } catch (error) {
                         const session = this.getInternalSession(definition.id);
@@ -1417,10 +1514,12 @@ export class SearchService implements AppActionContributor {
                     presentation.styledLayer.refresh();
                 }
 
-                presentation.styledLayer.setSuspended(definition.paused);
+                const resuming = presentation.styledLayer.filterRef.suspended && !definition.paused;
+                presentation.setSuspended(definition.paused);
                 const shouldUpdateCoverage =
                     !presentation.coverage ||
-                    definition.autoUpdate ||
+                    resuming ||
+                    (definition.autoUpdate && !definition.paused) ||
                     updateCoverageIds.has(definition.id);
                 if (shouldUpdateCoverage) {
                     if (presentation.setCoverage(this.searchCoverageRequest(definition, presentation))) {
@@ -1444,10 +1543,11 @@ export class SearchService implements AppActionContributor {
     /** Creates one resource owner and routes its events into the current search run. */
     private createSearchPresentation(
         key: string, definition: FeatureSearchResolvedDefinition, mapgetLayer: MapgetLayer,
-        featureTypes: string[], definitionSignature: string
+        featureTypes: string[], definitionSignature: string, requestContext: SpatialRequestContext
     ): SearchPresentation {
         const presentation = new SearchPresentation({
-            key, definition, mapgetLayer, featureTypes, definitionSignature,
+            key, definition, mapgetLayer, featureTypes, definitionSignature, requestContext,
+            viewIds: definition.selectedViewIndices.map(index => this.viewSettings.viewIdAt(index)),
             instanceId: `${definition.id}:${++this.searchPresentationRevision}`
         }, this.mapInfo, this.tileStream,
             (owner, event) => this.handleSearchStyledLayerEvent(owner, event),
@@ -1493,42 +1593,40 @@ export class SearchService implements AppActionContributor {
         }
     }
 
-    /** Stable union of selected-view coverage; request order remains significant. */
+    /** Captured geographic scopes are independent of policy-group subscription lifetimes. */
+    private readonly spatialSearchScopes = new Map<string, {viewport: Viewport; levels: number[]}>();
+
+    /** Reapply each owner's policy to its captured area before unioning eligible roots. */
     private searchCoverageRequest(
         definition: FeatureSearchResolvedDefinition,
         presentation: SearchPresentation
     ): SearchCoverageRequest {
         const layer = presentation.mapgetLayer;
-        if (layer.partitionKind === "object") {
-            const level = layer.tileAssociationLevel;
-            const discoveryTileIds = level === null ? [] : [...new Set(definition.selectedViewIndices.flatMap(
-                viewIndex => this.viewState.visibleSearchTileIdsForLevel(viewIndex, level)))];
-            return {kind: "object", discoveryTileIds};
-        }
-        const tileIds: number[] = [];
-        const seen = new Set<number>();
-        for (const viewIndex of definition.selectedViewIndices) {
-            const levels = definition.selectedTileLevels.length
-                ? definition.selectedTileLevels
-                : [this.viewState.autoSearchTileLevel(
-                    viewIndex,
-                    layer.mapId,
-                    layer.layerId
-                )].filter((level): level is number => level !== null);
-            for (const level of levels) {
-                for (const tileId of this.viewState.visibleSearchTileIdsForLevel(
-                    viewIndex,
-                    level
-                )) {
-                    if (seen.has(tileId)) {
-                        continue;
-                    }
-                    seen.add(tileId);
-                    tileIds.push(tileId);
-                }
+        const tileIds = new Set<number>();
+        for (const viewId of presentation.viewIds) {
+            const viewIndex = this.viewSettings.viewIds.indexOf(viewId);
+            const view = this.viewState.viewVisualizationState[viewIndex];
+            if (!view) continue;
+            const key = JSON.stringify([definition.id, viewId, layer.mapId, layer.layerId]);
+            let scope = this.spatialSearchScopes.get(key);
+            if (!scope || (definition.autoUpdate && !definition.paused)) {
+                const levels = layer.partitionKind === "object" ?
+                    (layer.tileAssociationLevel === null ? [] : [layer.tileAssociationLevel]) :
+                    definition.selectedTileLevels.length ? definition.selectedTileLevels :
+                    [this.viewState.autoSearchTileLevel(viewIndex, layer.mapId, layer.layerId)]
+                        .filter((level): level is number => level !== null);
+                scope = {viewport: {...view.viewport}, levels: [...levels]};
+                this.spatialSearchScopes.set(key, scope);
+            }
+            for (const level of scope.levels) {
+                const policy = presentation.requestContext.policy;
+                const selected = this.mapInfo.tileLayerParser.selectCoverageTileIds(layer.mapId, layer.layerId,
+                    scope.viewport, level, 1 << 20, policy.maps[layer.mapId] ?? policy.defaultLimit) as number[];
+                for (const tile of selected) tileIds.add(tile);
             }
         }
-        return {kind: "tile", tileIds};
+        return layer.partitionKind === "object" ? {kind: "object", discoveryTileIds: [...tileIds]} :
+            {kind: "tile", tileIds: [...tileIds]};
     }
     private searchPresentationKey(searchId: string, layer: MapgetLayer): string {
         return `${searchId}\n${layer.mapId}\n${layer.layerId}`;
@@ -1601,6 +1699,8 @@ export class SearchService implements AppActionContributor {
 
     /** Clears one session and installs a fresh search group for the supplied query. */
     private resetSessionSearch(session: RuntimeSearchSession, definition: FeatureSearchStateEntry): void {
+        for (const key of this.spatialSearchScopes.keys())
+            if ((JSON.parse(key) as string[])[0] === session.id) this.spatialSearchScopes.delete(key);
         session.definition = definition;
         session.schemaAnalysis = this.initialSchemaAnalysis(definition);
         session.preparation = undefined;
@@ -1664,9 +1764,11 @@ export class SearchService implements AppActionContributor {
             // replacement needs a choice or schema. Do not dispatch the draft.
             return session.lastResolvedDefinition ? {...session.lastResolvedDefinition, autoUpdate: false, paused: true} : null;
         }
+        this.requestAutomaticGradientSummaries(session);
         const concreteScope = session.schemaAnalysis.concreteScope;
         const resolved = {
             ...session.definition, concreteScope,
+            searchStyleRules: this.projectGradientRules(session, session.definition.searchStyleRules),
             backendQuery: session.schemaAnalysis.normalizedQuery,
             resultFields: featureSearchResultFields(session.definition, concreteScope),
             branches: session.preparation.branches
@@ -1762,11 +1864,14 @@ export class SearchService implements AppActionContributor {
             this.progress.next(session);
             const automatic = !session.definition.searchStyleRules.some(rule => !rule.autoGenerated);
             const branchStyles: FeatureSearchStyleRule[][] = [];
+            const inventories: RuntimeSearchSession["styleInventories"] = {};
+            await Promise.all((["feature", "attribute"] as const).map(async scope => {
+                const branches = preparation.branches.filter(branch => branch.scope === scope);
+                if (branches.length) inventories[scope] = await this.searchSchema.requestPreparedSearchStyleFields(
+                    branches, {recursive: true, values: "scalar"});
+            }));
             if (automatic) {
-                const attributeBranches = preparation.branches.filter(branch => branch.scope === "attribute");
-                const inventory = attributeBranches.length
-                    ? await this.searchSchema.requestPreparedSearchStyleFields(attributeBranches, {recursive: true, values: "scalar"})
-                    : undefined;
+                const inventory = inventories.attribute;
                 for (const branch of preparation.branches) {
                     const attributeScopes = branch.attributeScopes;
                     const branchAnalysis = {
@@ -1824,6 +1929,7 @@ export class SearchService implements AppActionContributor {
             // leaving startTime at zero reports time since the Unix epoch.
             this.resetServerSearchProgress(session, 0);
             session.preparation = preparation;
+            session.styleInventories = inventories;
             const scopes = preparation.branches.flatMap(branch => branch.attributeScopes);
             session.schemaAnalysis = {
                 ...analysis,
@@ -2076,6 +2182,8 @@ export class SearchService implements AppActionContributor {
             traces,
             ...(errors.length > 0 ? { error: errors.slice(0, 3).join("\n") } : {})
         };
+        this.projectGradientRules(finalSession, finalSession.definition.searchStyleRules);
+        this.scheduleSearchPresentationReconcile();
         this.progress.next(finalSession);
     }
 
@@ -2218,6 +2326,7 @@ export class SearchService implements AppActionContributor {
         const payloadBase: SearchResultTilePayload = {
             searchId: session.id,
             presentationKey: presentation.key,
+            scope: presentation.scope,
             refresh: session.refresh,
             mapId: state.mapId,
             layerId: state.layerId,
@@ -2329,6 +2438,7 @@ export class SearchService implements AppActionContributor {
         this.addServerSearchResultTile({
             searchId: session.id,
             presentationKey: presentation.key,
+            scope: presentation.scope,
             refresh: session.refresh,
             mapId: task.state.mapId,
             layerId: task.state.layerId,
@@ -2478,6 +2588,7 @@ export class SearchService implements AppActionContributor {
         }
 
         const contribution: SearchResultTileContribution = {
+            scope: payload.scope,
             refresh,
             sourceTileKey: contributionKey,
             sourceMapId: payload.sourceMapId,
@@ -2561,7 +2672,13 @@ export class SearchService implements AppActionContributor {
     /** Refresh current presentation ingress before asking the result owner whether its run is complete. */
     private updateSessionCompletion(session: RuntimeSearchSession): boolean {
         this.updateSearchResultIngressProgress(session);
-        return session.results.updateSessionCompletion(session.paused);
+        const completed = session.results.updateSessionCompletion(session.paused);
+        if (completed && session.definition.searchStyleRules.some(rule =>
+            rule.color.mode === "gradient" && rule.color.rangeMode === "present")) {
+            this.requestAutomaticGradientSummaries(session);
+            this.scheduleSearchPresentationReconcile();
+        }
+        return completed;
     }
 
 
@@ -3510,6 +3627,9 @@ const searchStyleRuleSchema = z.strictObject({
             field: text,
             customField: z.boolean().optional(),
             stops: searchColorStopsSchema,
+            rangeMode: z.enum(["full", "present", "custom"]).optional(),
+            paletteId: text.optional(),
+            reverse: z.boolean().optional(),
             // Raw exceptional-value colors follow the same portable contract
             // as the UI and YAML; no schema identity is stored in a scale.
             specials: searchColorStopsSchema.optional(),

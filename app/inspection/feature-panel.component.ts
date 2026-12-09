@@ -12,27 +12,22 @@ import { TreeTableNode } from "primeng/api";
 import { Subscription } from "rxjs";
 import { Feature } from '../../build/libs/core/erdblick-core';
 import { coreLib } from "../integrations/wasm.adapter";
-import { FeatureWrapper, IncomingInspectionResult } from "../mapdata/feature-inspection.adapter";
+import { FeatureWrapper, IncomingInspectionResult, readFeatureInspectionModel } from "../mapdata/feature-inspection.adapter";
 import { MapDataService } from "../mapdata/mapdata.service";
 import {
+    formatFeatureInspectionTarget,
     hasFeatureInspectionValidity,
     isFeatureInspectionSubTarget,
+    parseFeatureInspectionTarget,
     stripFeatureInspectionTarget,
     stripFeatureInspectionValidity,
+    stripShapePointSample,
+    type FeatureInspectionTarget,
+    type ShapePointSampleLocator,
     type NamedFeatureReference
 } from "./feature-identity.model";
-import { InspectionPanelModel } from "./inspection.model";
+import { InspectionPanelModel, type InspectionValueBubble } from "./inspection.model";
 import { Column, FeatureFilterOptions, InspectionTreeComponent } from "./inspection-tree.component";
-
-/** Click target metadata emitted by C++ for propagated scalar value pills. */
-interface InspectionValueBubble {
-    label: string;
-    targetNodeId?: string;
-    hoverTargetNodeId?: string;
-    kind?: string;
-    colorKey?: string;
-    children?: InspectionValueBubble[];
-}
 
 /** Non-interactive key-column badge emitted by C++ for node metadata. */
 interface InspectionKeyBubble {
@@ -49,6 +44,14 @@ interface InspectionModelData {
     scalarType?: unknown;
     info?: string;
     hoverId?: string;
+    referenceHoverId?: string;
+    geometryOrdinal?: number;
+    pointIndex?: number;
+    sampleLocator?: ShapePointSampleLocator;
+    originalPointCount?: number;
+    previewGeometryOrdinal?: number;
+    reopenFeature?: boolean;
+    sourceNodeId?: string;
     geoJsonPath?: string;
     mapId?: string;
     mapTileKey?: string;
@@ -90,7 +93,6 @@ interface IncomingSectionState {
             <inspection-tree [treeData]="treeData" [columns]="columns" [panelId]="panel().id"
                              [geoJson]="geoJson"
                              [featureIds]="featureIds"
-                             [firstHighlightedItemIndex]="firstHighlightedItemIndex"
                              [filterText]="filterText()" (filterTextChange)="filterTextChange.emit($event)"
                              [showFilter]="showFilter()"
                              [enableSourceDataNavigation]="enableSourceDataNavigation()"
@@ -121,7 +123,6 @@ export class FeaturePanelComponent implements OnDestroy {
     featureIds: string[] = [];
     selectedFeatures?: FeatureWrapper[];
     loading: boolean = false;
-    firstHighlightedItemIndex?: number;
     private rebuildQueued = false;
     private destroyed = false;
     private catalogSubscription?: Subscription;
@@ -129,13 +130,26 @@ export class FeaturePanelComponent implements OnDestroy {
 
     /** Keep source fidelity and incomplete-data notices visible beside inspection/export controls. */
     get selectionWarnings(): string[] {
-        return [...new Set((this.selectedFeatures ?? []).flatMap(feature => feature.featureTile.warnings))];
+        return [...new Set([...(this.panel().unavailablePoints ?? []),
+            ...(this.selectedFeatures ?? []).flatMap(feature => feature.featureTile.warnings)])];
     }
 
-    /** Export the full current selection, skipping wrappers whose native tile was released. */
+    /** A point selection exports its current host from the selected datasource. */
     private exportGeoJson(): string {
-        const features = (this.selectedFeatures ?? []).map(wrapper =>
-            this.inspectionFeature(wrapper).peek((feature: Feature) => feature.geojson() as string)).filter(value => value !== null);
+        const features = (this.selectedFeatures ?? []).flatMap(wrapper => {
+            const target = parseFeatureInspectionTarget(wrapper.featureId);
+            if (target.scope === "shapepoint" &&
+                wrapper.featureTile.sourceId !== target.sourceId) {
+                return [];
+            }
+            const snapshot = target.scope === "shapepoint" ? wrapper : this.inspectionFeature(wrapper);
+            const json = snapshot.peek(feature => {
+                if (target.scope === "shapepoint" &&
+                    !feature.shapePointPosition(target.geometryOrdinal, target.pointIndex, target.sourceId)) return null;
+                return feature.geojson() as string;
+            });
+            return json === null ? [] : [json];
+        });
         return `{"type":"FeatureCollection","features":[${features.join(",")}]}`;
     }
 
@@ -223,7 +237,6 @@ export class FeaturePanelComponent implements OnDestroy {
         if (!this.selectedFeatures.length) {
             this.featureIds = [];
             this.treeData = [];
-            this.firstHighlightedItemIndex = undefined;
             return;
         }
 
@@ -234,16 +247,19 @@ export class FeaturePanelComponent implements OnDestroy {
 
         const selectedFeatureInspectionModels: InspectionModelData[][] = [];
         this.selectedFeatures.forEach(featureWrapper => {
+            const target = parseFeatureInspectionTarget(featureWrapper.featureId);
+            let model: InspectionModelData[] = [];
             try {
-                this.inspectionFeature(featureWrapper).peek((feature: Feature) => {
-                    const model = feature.inspectionModel() as InspectionModelData[];
-                    const incoming = this.incomingSection(featureWrapper);
+                const point = target.scope === "shapepoint" ? target : undefined;
+                const snapshot = point ? featureWrapper : this.inspectionFeature(featureWrapper);
+                snapshot.peek((feature: Feature) => {
+                    model = readFeatureInspectionModel(feature, target);
+                    const incoming = point ? undefined : this.incomingSection(featureWrapper);
                     if (incoming) {
                         // Keep Geometry last, including while incoming relations are loading.
                         const geometryIndex = model.findIndex(section => section.geoJsonPath === "geometry");
                         model.splice(geometryIndex < 0 ? model.length : geometryIndex, 0, incoming);
                     }
-                    selectedFeatureInspectionModels.push(model);
                 });
             } catch (error) {
                 console.error("Failed to read inspection model for selected feature.", {
@@ -253,6 +269,7 @@ export class FeaturePanelComponent implements OnDestroy {
                     error
                 });
             }
+            selectedFeatureInspectionModels.push(model);
         });
         let nextTreeData: TreeTableNode[] = [];
         try {
@@ -266,7 +283,7 @@ export class FeaturePanelComponent implements OnDestroy {
         }
 
         this.restoreTreeExpansionState(nextTreeData, previousExpansionState);
-        this.firstHighlightedItemIndex = this.highlightSelectedInspectionTarget(nextTreeData);
+        this.highlightSelectedInspectionTarget(nextTreeData);
         this.treeData = nextTreeData;
         this.inspectionTree?.refreshLayout();
     }
@@ -380,21 +397,28 @@ export class FeaturePanelComponent implements OnDestroy {
     }
 
     /** Marks and expands the inspection row or subtree addressed by a suffixed selected feature id. */
-    private highlightSelectedInspectionTarget(nodes: TreeTableNode[]): number | undefined {
-        const selectedTargetIds = (this.selectedFeatures ?? [])
-            .map(feature => feature.featureId)
-            .filter(isFeatureInspectionSubTarget);
-        const exactTargetIds = new Set(selectedTargetIds);
-        const parentTargetIds = new Set(selectedTargetIds
-            .map(stripFeatureInspectionValidity)
-            .filter(isFeatureInspectionSubTarget));
+    private highlightSelectedInspectionTarget(nodes: TreeTableNode[]): void {
+        // Adjacent source partitions can each own a copy of the same feature.
+        // Its vertex ordinals and attribute occurrences belong to that copy.
+        type TargetTiles = Map<string, Set<string>>;
+        const exactTargetIds: TargetTiles = new Map();
+        const parentTargetIds: TargetTiles = new Map();
+        const addTarget = (targets: TargetTiles, id: string, tile: string) => {
+            if (!isFeatureInspectionSubTarget(id)) return;
+            const tiles = targets.get(id);
+            if (tiles) tiles.add(tile);
+            else targets.set(id, new Set([tile]));
+        };
+        for (const {featureId, mapTileKey} of this.selectedFeatures ?? []) {
+            addTarget(exactTargetIds, featureId, mapTileKey);
+            addTarget(parentTargetIds, stripShapePointSample(stripFeatureInspectionValidity(featureId)), mapTileKey);
+        }
         if (!exactTargetIds.size) {
-            return undefined;
+            return;
         }
 
-        let highlightedNode: TreeTableNode | undefined;
-        let highlightedParents: TreeTableNode[] = [];
         let selectedHighlightTarget: string | undefined;
+        let selectedTile: string | undefined;
         let selectedHighlightMode: "soft" | "strong" = "soft";
         const rowTargetsForNode = (node: TreeTableNode): string[] => {
             const data = node.data as Record<string, unknown> | undefined;
@@ -406,30 +430,27 @@ export class FeaturePanelComponent implements OnDestroy {
         };
         const findTarget = (
             node: TreeTableNode,
-            parents: TreeTableNode[],
-            targetIds: ReadonlySet<string>
+            targetIds: TargetTiles
         ): boolean => {
             const rowTargets = rowTargetsForNode(node);
-            const matchedTarget = rowTargets.find(target => targetIds.has(target));
+            const matchedTarget = rowTargets.find(target => targetIds.get(target)?.has(node.data?.mapTileKey));
             const rowMatches = matchedTarget !== undefined;
-            if (rowMatches && !highlightedNode) {
-                highlightedNode = node;
-                highlightedParents = parents;
+            if (rowMatches && selectedHighlightTarget === undefined) {
                 selectedHighlightTarget = matchedTarget;
-                selectedHighlightMode = matchedTarget &&
-                    hasFeatureInspectionValidity(matchedTarget)
+                selectedTile = node.data.mapTileKey;
+                selectedHighlightMode = hasFeatureInspectionValidity(matchedTarget) || node.data?.sampleLocator
                     ? "strong"
                     : "soft";
-                for (const parent of parents) {
-                    parent.expanded = true;
-                }
+                // The table can restore a different set of expanded rows. Keep the
+                // selected node itself so it can find its final scroll position.
+                node.data.inspectionFocus = true;
                 node.expanded = true;
                 return true;
             }
 
             let childMatches = false;
             for (const child of node.children ?? []) {
-                childMatches = findTarget(child, [...parents, node], targetIds) || childMatches;
+                childMatches = findTarget(child, targetIds) || childMatches;
             }
             if (childMatches) {
                 node.expanded = true;
@@ -437,22 +458,18 @@ export class FeaturePanelComponent implements OnDestroy {
             return rowMatches || childMatches;
         };
 
-        const findInTree = (targetIds: ReadonlySet<string>) => {
+        const findInTree = (targetIds: TargetTiles) => {
             for (const node of nodes) {
-                findTarget(node, [], targetIds);
+                findTarget(node, targetIds);
             }
         };
         findInTree(exactTargetIds);
-        if (!highlightedNode) {
+        if (selectedHighlightTarget === undefined) {
             findInTree(parentTargetIds);
         }
-        if (!highlightedNode || !selectedHighlightTarget) {
-            return undefined;
+        if (selectedHighlightTarget === undefined) {
+            return;
         }
-        for (const parent of highlightedParents) {
-            parent.expanded = true;
-        }
-        highlightedNode.expanded = true;
 
         const applySelectionHighlight = (nodeList: TreeTableNode[]) => {
             for (const node of nodeList) {
@@ -462,7 +479,7 @@ export class FeaturePanelComponent implements OnDestroy {
                     data?.["strongHoverGroupId"] === selectedHighlightTarget
                     : data?.["hoverId"] === selectedHighlightTarget ||
                     data?.["softHoverGroupId"] === selectedHighlightTarget;
-                if (rowTargetMatches) {
+                if (rowTargetMatches && data?.["mapTileKey"] === selectedTile) {
                     node.data = {
                         ...(node.data ?? {}),
                         selectionHighlight: selectedHighlightMode
@@ -472,24 +489,33 @@ export class FeaturePanelComponent implements OnDestroy {
             }
         };
         applySelectionHighlight(nodes);
+    }
 
-        let visibleIndex = 0;
-        const visibleIndexOf = (nodeList: TreeTableNode[]): number | undefined => {
-            for (const node of nodeList) {
-                if (node === highlightedNode) {
-                    return visibleIndex;
-                }
-                visibleIndex += 1;
-                if (node.expanded && node.children?.length) {
-                    const childIndex = visibleIndexOf(node.children);
-                    if (childIndex !== undefined) {
-                        return childIndex;
-                    }
-                }
+    /**
+     * A property container hovers the union of its references, not its whole attribute.
+     * Raw fields of a record with one location describe that location too.
+     * An unrelated list entry must never borrow a sibling's locations or the attribute fallback.
+     */
+    private groupPropertyReferences(node: TreeTableNode, model: InspectionModelData): void {
+        let targets = model.referenceHoverId ? new Set([model.referenceHoverId]) : undefined;
+        for (const child of node.children ?? []) {
+            for (const id of child.data?.referenceHoverIds ?? []) {
+                (targets ??= new Set()).add(id);
             }
-            return undefined;
+        }
+        if (!targets) return;
+        const ids = [...targets];
+        node.data.referenceHoverIds = ids;
+        const isList = (model.type & coreLib.ValueType.ARRAY.value) !== 0;
+        const peerIds = model.referenceHoverId || (!isList && ids.length === 1) ? ids : [];
+        const bindRawFields = (child: TreeTableNode, inherited: string[]): void => {
+            if (child.data.hoverId || child.data.referenceHoverIds) return;
+            // A list without its own references cannot borrow other entries' slots.
+            const childIds = child.data.type === coreLib.ValueType.ARRAY.value ? [] : inherited;
+            child.data.referenceHoverIds = childIds;
+            child.children?.forEach(grandchild => bindRawFields(grandchild, childIds));
         };
-        return visibleIndexOf(nodes);
+        node.children?.forEach(child => bindRawFields(child, peerIds));
     }
 
     /** Converts the WASM inspection model into PrimeNG tree nodes and annotates hover/highlight groups. */
@@ -497,8 +523,11 @@ export class FeaturePanelComponent implements OnDestroy {
         interface HoverAnnotationContext {
             mapTileKey: string;
             mapId?: string;
+            feature?: FeatureWrapper;
+            vertex?: Extract<FeatureInspectionTarget, {scope: "shapepoint"}>;
             softHoverGroupId?: string;
             strongHoverGroupId?: string;
+            vertexPosition?: [number, number, number];
             nodePath: string;
             nodeIdPrefix: string;
         }
@@ -565,18 +594,6 @@ export class FeaturePanelComponent implements OnDestroy {
                 let value = data?.value;
                 if (valueType === coreLib.ValueType.NULL.value && data?.children === undefined) {
                     value = "NULL";
-                } else if ((valueType & coreLib.ValueType.ARRAY.value)
-                    && (valueType & coreLib.ValueType.NUMBER.value)
-                    && Array.isArray(value)) {
-                    for (let i = 0; i < value.length; i++) {
-                        if (!Number.isInteger(value[i])) {
-                            const strValue = String(value[i]);
-                            const index = strValue.indexOf(".");
-                            if (index !== -1 && strValue.length - index - 1 > 8) {
-                                value[i] = Number(value[i]).toFixed(8);
-                            }
-                        }
-                    }
                 }
 
                 if (valueType & coreLib.ValueType.ARRAY.value) {
@@ -610,6 +627,44 @@ export class FeaturePanelComponent implements OnDestroy {
                 if (data?.hasOwnProperty("hoverId")) {
                     node.data["hoverId"] = data.hoverId;
                 }
+                if (data.sourceNodeId) node.data["sourceNodeId"] = context.nodeIdPrefix + data.sourceNodeId;
+                const feature = context.feature;
+                if (feature && data.previewGeometryOrdinal !== undefined) {
+                    const ordinal = data.previewGeometryOrdinal;
+                    // Read every original coordinate on demand, including those omitted from
+                    // a large point collection's tree. The buffer outlives the borrowed feature.
+                    node.data["geometryPreview"] = () =>
+                        feature.peek(native => native.geometryVertexPositions(ordinal)) ?? new Float64Array();
+                }
+                if (feature && data.previewGeometryOrdinal !== undefined && data.originalPointCount) {
+                    node.data["inspectedFeatureId"] = feature.featureId;
+                    node.data["pointRange"] = {
+                        count: data.originalPointCount, geometryOrdinal: data.previewGeometryOrdinal,
+                        baseFeatureId: stripFeatureInspectionTarget(feature.featureId),
+                        sourceId: feature.featureTile.sourceId
+                    };
+                }
+                let vertex = context.vertex;
+                if (data.geometryOrdinal !== undefined && data.pointIndex !== undefined && feature) {
+                    vertex = {
+                        scope: "shapepoint", baseFeatureId: stripFeatureInspectionTarget(feature.featureId),
+                        geometryOrdinal: data.geometryOrdinal, pointIndex: data.pointIndex,
+                        sourceId: feature.featureTile.sourceId
+                    };
+                    const target = formatFeatureInspectionTarget(vertex);
+                    node.data["hoverId"] = target;
+                    node.data["pointTarget"] = target;
+                    node.data["inspectedFeatureId"] = feature.featureId;
+                    node.data["pointSelected"] = target === feature.featureId;
+                } else if (data.sampleLocator && vertex && feature) {
+                    // The native row and GPU pick carry the same source locator. Sorting
+                    // siblings or displaying equal values cannot redirect the selection.
+                    const target = formatFeatureInspectionTarget({...vertex, sampleLocator: data.sampleLocator});
+                    node.data["sampleLocator"] = data.sampleLocator;
+                    node.data["hoverId"] = target;
+                    node.data["inspectedFeatureId"] = feature.featureId;
+                    node.data["pointSelected"] = target === feature.featureId;
+                }
                 if (data?.hasOwnProperty("mapId")) {
                     node.data["mapId"] = data.mapId;
                 }
@@ -635,16 +690,25 @@ export class FeaturePanelComponent implements OnDestroy {
 
                 let nextSoftHoverGroupId = context.softHoverGroupId;
                 let nextStrongHoverGroupId = context.strongHoverGroupId;
-                if (typeof data?.hoverId === "string") {
-                    if (hasFeatureInspectionValidity(data.hoverId)) {
+                const hoverId = node.data["hoverId"];
+                if (typeof hoverId === "string") {
+                    if (data.sampleLocator && vertex) {
+                        nextSoftHoverGroupId = formatFeatureInspectionTarget(vertex);
+                        nextStrongHoverGroupId = hoverId;
+                    } else if (hasFeatureInspectionValidity(hoverId)) {
                         nextSoftHoverGroupId =
-                            stripFeatureInspectionValidity(data.hoverId);
-                        nextStrongHoverGroupId = data.hoverId;
+                            stripFeatureInspectionValidity(hoverId);
+                        nextStrongHoverGroupId = hoverId;
                     } else {
-                        nextSoftHoverGroupId = data.hoverId;
+                        nextSoftHoverGroupId = hoverId;
                         nextStrongHoverGroupId = undefined;
                     }
                 }
+                // Coordinate and measurement children inherit the exact vertex they describe.
+                // A nested attribute or source reference starts its own hover group.
+                const vertexPosition = node.data["pointTarget"] ? data.value
+                    : hoverId && !data.sampleLocator ? undefined : context.vertexPosition;
+                if (vertexPosition) node.data["vertexPosition"] = vertexPosition;
                 if (nextSoftHoverGroupId) {
                     node.data["softHoverGroupId"] = nextSoftHoverGroupId;
                 }
@@ -656,6 +720,9 @@ export class FeaturePanelComponent implements OnDestroy {
                     Array.isArray(data?.children) ? data.children : [],
                     {
                         mapTileKey: node.data["mapTileKey"],
+                        feature: context.feature,
+                        vertex,
+                        vertexPosition,
                         mapId: typeof node.data["mapId"] === "string" ? node.data["mapId"] : context.mapId,
                         softHoverGroupId: nextSoftHoverGroupId,
                         strongHoverGroupId: nextStrongHoverGroupId,
@@ -670,6 +737,11 @@ export class FeaturePanelComponent implements OnDestroy {
                     }
                 }
                 node.children = children;
+                // Stop at the attribute itself: its normal hover includes assignment
+                // geometry as well as tagged locations. Only raw property trees narrow it.
+                if (!hoverId && nextSoftHoverGroupId) {
+                    this.groupPropertyReferences(node, data);
+                }
                 treeNodes.push(node);
             }
             return treeNodes;
@@ -686,6 +758,9 @@ export class FeaturePanelComponent implements OnDestroy {
             }
             const mapTileKey = this.selectedFeatures?.[featureIndex]?.mapTileKey ?? "";
             const mapId = this.selectedFeatures?.[featureIndex]?.featureTile.mapName ?? "";
+            const wrapper = this.selectedFeatures?.[featureIndex];
+            const snapshot = wrapper && parseFeatureInspectionTarget(wrapper.featureId).scope !== "shapepoint"
+                ? this.inspectionFeature(wrapper) : wrapper;
             const nodeIdPrefix = `feature-${featureIndex}:`;
             for (const section of inspectionModels) {
                 const node: TreeTableNode = {};
@@ -701,6 +776,12 @@ export class FeaturePanelComponent implements OnDestroy {
                     nodeId: sectionNodeId,
                     mapId
                 };
+                if (section.reopenFeature && wrapper) {
+                    node.data["reopenPointTarget"] = {
+                        mapTileKey, inspectedFeatureId: wrapper.featureId,
+                        pointTarget: stripFeatureInspectionTarget(wrapper.featureId)
+                    };
+                }
                 if (section?.hasOwnProperty("info")) {
                     node.data["info"] = section.info;
                 }
@@ -719,6 +800,7 @@ export class FeaturePanelComponent implements OnDestroy {
                     {
                         mapTileKey,
                         mapId,
+                        feature: snapshot,
                         nodePath: sectionNodeId,
                         nodeIdPrefix
                     }

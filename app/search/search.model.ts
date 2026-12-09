@@ -150,6 +150,7 @@ export interface SearchResultTileEntry {
 
 /** Compact list-ingestion payload derived from an immutable search subset. */
 export interface SearchResultTilePayload {
+    scope?: "feature" | "attribute";
     /** Distinguishes feature and attribute outputs for one source partition. */
     presentationKey?: string;
     searchId: string;

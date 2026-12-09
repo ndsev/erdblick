@@ -1,4 +1,5 @@
 import {MapAvailabilityError} from "./map-availability.model";
+import type {SpatialExtentSettings, SpatialRequestContext, SpatialExtentPolicy} from "./spatial-extent.model";
 import type {InfoMessageRef} from "../diagnostics/info-message.model";
 import { type ConnectionRetryPolicy, connectionRetryPolicySchema } from "./connection-retry-policy.model";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
@@ -14,7 +15,7 @@ import {
     takeUntil
 } from "rxjs";
 import { z } from "zod";
-import type { FeatureLayerStyle, TileLayerParser } from "../../build/libs/core/erdblick-core";
+import type { CoverageSummary, FeatureLayerStyle, TileLayerParser } from "../../build/libs/core/erdblick-core";
 import {
     catalogPage,
     ControlReadContext,
@@ -62,6 +63,13 @@ interface SourceCatalogEntryUpdate {
     statusMessage?: string;
     progress?: number | null;
     retrying?: boolean;
+}
+
+/** Published scalar status for one accepted metadata generation, shared by all views. */
+interface SpatialExtentMetadata {
+    generation: number;
+    layers: ReadonlyMap<string, Readonly<CoverageSummary>>;
+    incomplete: boolean;
 }
 
 /** One concrete option/view pair invalidated by an atomic style-option transaction. */
@@ -138,6 +146,7 @@ export class MapDataService implements AppActionContributor {
     /** Per-map model generations exclude progress updates and other maps becoming ready. */
     private readonly mapMetadataGenerations = new Map<string, number>();
     private nextMetadataGeneration = 0;
+    private readonly spatialExtentMetadata = new Map<string, SpatialExtentMetadata>();
 
     /** Map-local parser metadata used only by subset render workers. */
     private readonly renderDataSourceInfoBlobCache = new Map<string, Uint8Array>();
@@ -182,6 +191,67 @@ export class MapDataService implements AppActionContributor {
             this.configureTreeParameters();
             this.layerStateChanged.next("external-state");
         });
+    }
+
+    /** Read one map's effective view preference without changing persisted state. */
+    spatialExtentSettings(viewIndex: number, mapId: string): SpatialExtentSettings {
+        return this.state.spatialExtentSettings(viewIndex, mapId);
+    }
+
+    /** Publish policy changes through the same reconciliation signal as layer settings. */
+    setSpatialExtentSettings(viewIndex: number, mapId: string, patch: Partial<SpatialExtentSettings>): void {
+        const before = this.spatialExtentSettings(viewIndex, mapId);
+        const after = {...before, ...patch};
+        this.state.setSpatialExtentSettings(viewIndex, mapId, after);
+        this.syncViewsIfEnabled(viewIndex);
+        this.layerStateChanged.next(before.limitToSpatialExtent !== after.limitToSpatialExtent ? "spatial-extent-policy" : "spatial-extent-display");
+    }
+
+    /** Capture all destination-map preferences for one asynchronous request owner. */
+    spatialRequestContext(viewIndex: number): SpatialRequestContext {
+        const maps: Record<string, boolean> = {};
+        for (const mapId of [...this.maps.maps.keys()].sort())
+            if (!this.spatialExtentSettings(viewIndex, mapId).limitToSpatialExtent) maps[mapId] = false;
+        const policy: SpatialExtentPolicy = {defaultLimit: true, maps};
+        return {viewId: this.viewSettings.viewIdAt(viewIndex), policy,
+            revision: JSON.stringify([policy, this.nextMetadataGeneration])};
+    }
+
+    /** Resolve a persisted owner through the same surviving-view fallback as panel state. */
+    spatialRequestContextForViewId(viewId?: string): SpatialRequestContext {
+        const index = viewId ? this.viewSettings.viewIds.indexOf(viewId) : -1;
+        return this.spatialRequestContext(index >= 0 ? index : this.viewSettings.focusedView);
+    }
+
+    /** Native metadata is the only authority for proven spatial exclusions. */
+    permitsSpatialTile(mapId: string, layerId: string, tileId: number, policy: SpatialExtentPolicy): boolean {
+        return !(policy.maps[mapId] ?? policy.defaultLimit) ||
+            this.tileLayerParser.permitsCoverageTile(mapId, layerId, tileId);
+    }
+
+    /** Read published metadata only; UI evaluation must never populate a native cache. */
+    spatialExtentSummary(mapId: string, layerId: string): Readonly<CoverageSummary> | undefined {
+        const metadata = this.spatialExtentMetadata.get(mapId);
+        return metadata?.generation === this.mapMetadataGeneration(mapId) ? metadata.layers.get(layerId) : undefined;
+    }
+
+    /** Include hidden spatial layers, independently of display and request preferences. */
+    hasIncompleteSpatialExtent(mapId: string): boolean {
+        const metadata = this.spatialExtentMetadata.get(mapId);
+        return metadata?.generation === this.mapMetadataGeneration(mapId) && metadata.incomplete;
+    }
+
+    /** Normalize once at installation, before ready rows become visible to subscribers. */
+    private projectSpatialExtentMetadata(source: MapInfoItem, generation: number): SpatialExtentMetadata {
+        const layers = new Map<string, Readonly<CoverageSummary>>();
+        let incomplete = false;
+        for (const [layerId, info] of Object.entries(source.layers)) {
+            if (info.serviceMetadata) continue;
+            const summary = Object.freeze(this.tileLayerParser.coverageSummary(source.mapId, layerId));
+            layers.set(layerId, summary);
+            incomplete ||= !summary.complete;
+        }
+        return {generation, layers, incomplete};
     }
 
     /** Returns the mutable map tree owned by the map info service. */
@@ -488,8 +558,8 @@ export class MapDataService implements AppActionContributor {
                 const signature = JSON.stringify(metadata);
                 const retained = this.readySourceMetadata.get(signature) ?? metadata;
                 nextMetadata.set(signature, retained);
-                // Preserve existing layer identities across fresh HTTP objects.
-                return { ...source, layers: retained.layers };
+                // Presentation metadata stays fresh; native models use the canonical metadata below.
+                return source;
             });
             this.catalogMetadata = nextMetadata;
             this.sourceCatalogRevisionValue = revision;
@@ -531,11 +601,12 @@ export class MapDataService implements AppActionContributor {
     /** Removes lifecycle decoration from the metadata identity and native input. */
     private sourceMetadata(source: MapInfoItem): MapInfoItem {
         const metadata = { ...source };
-        for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage"]) {
+        for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage", "mapLabel"]) {
             delete metadata[field];
         }
         metadata.layers = Object.fromEntries(Object.entries(metadata.layers).map(([id, layer]) => {
             const model = { ...layer };
+            delete model.layerLabel;
             delete model["incomingRelationTargetTypes"];
             delete model["incomingRelationCoverageUnknown"];
             return [id, model];
@@ -557,6 +628,9 @@ export class MapDataService implements AppActionContributor {
                 // Invalidate pending work now, including while the replacement
                 // schema is still downloading. Readiness is published below.
                 this.mapMetadataGenerations.set(mapId, ++this.nextMetadataGeneration);
+                // Notifications may synchronously read status while the old
+                // parser is still installed. Never let them republish it.
+                this.spatialExtentMetadata.delete(mapId);
                 this.renderDataSourceInfoBlobCache.delete(mapId);
             }
             this.dataSourceInfoChanged.next(mapIds);
@@ -583,8 +657,12 @@ export class MapDataService implements AppActionContributor {
                         uint8ArrayToWasmOrThrow(bytes => this.tileLayerParser.installMapSchema(bytes, artifact.schemaId), artifact.bytes);
                     }
                     this.applyNativeCatalogChanges([], [metadata]);
+                    const generation = this.nextMetadataGeneration + 1;
+                    const spatial = this.projectSpatialExtentMetadata(metadata, generation);
                     this.readySourceMetadata.set(signature, metadata);
-                    this.mapMetadataGenerations.set(metadata.mapId, ++this.nextMetadataGeneration);
+                    this.nextMetadataGeneration = generation;
+                    this.mapMetadataGenerations.set(metadata.mapId, generation);
+                    this.spatialExtentMetadata.set(metadata.mapId, spatial);
                     this.renderDataSourceInfoBlobCache.delete(metadata.mapId);
                 } catch (error) {
                     return { ...source, schemaStatus: "failed", schemaMessage: String(error) };
@@ -803,7 +881,8 @@ export class MapDataService implements AppActionContributor {
             if (!isDataSourceCatalogEntryReady(source) || source.addOn) {
                 continue;
             }
-            for (const layer of Object.values(source.layers ?? {})) {
+            const metadata = this.readySourceMetadata.get(JSON.stringify(this.sourceMetadata(source))) ?? source;
+            for (const layer of Object.values(metadata.layers ?? {})) {
                 if (layer.type === "SourceData") {
                     continue;
                 }
@@ -985,7 +1064,7 @@ export class MapDataService implements AppActionContributor {
         }
     }
 
-    /** Copies one view's background-layer selection and opacity to the other views. */
+    /** Copies imagery, opacity and base colour when the user synchronizes layers. */
     syncBackgroundSettingsFromView(viewIndex: number): boolean {
         const numViews = this.viewSettings.numViews;
         if (viewIndex < 0 || viewIndex >= numViews) {
@@ -998,8 +1077,9 @@ export class MapDataService implements AppActionContributor {
                 continue;
             }
             const targetBackground = this.viewSettings.getBackgroundState(targetIndex);
-            if (targetBackground.layerId !== sourceBackground.layerId || targetBackground.opacity !== sourceBackground.opacity) {
-                this.viewSettings.setBackgroundState(targetIndex, sourceBackground.layerId, sourceBackground.opacity);
+            if (targetBackground.layerId !== sourceBackground.layerId || targetBackground.opacity !== sourceBackground.opacity ||
+                targetBackground.color !== sourceBackground.color) {
+                this.viewSettings.setBackgroundState(targetIndex, sourceBackground.layerId, sourceBackground.opacity, sourceBackground.color);
                 changed = true;
             }
         }
@@ -1207,18 +1287,20 @@ export class MapDataService implements AppActionContributor {
     }
 
     /** Returns every map that could expose source-data for a tile id at the matching level. */
-    findSourceDataMapsForTileId(tileId: number): Array<{ id: string, name: string }> {
+    findSourceDataMapsForTileId(tileId: number, viewId?: string): Array<{ id: string, name: string }> {
         const level = coreLib.getTileLevel(tileId);
+        const policy = this.spatialRequestContextForViewId(viewId).policy;
         const result: Array<{ id: string, name: string }> = [];
         for (const mapInfo of this.maps.maps.values()) {
             for (const layerInfo of mapInfo.layers.values()) {
-                if (layerInfo.type != "SourceData") {
+                if (layerInfo.type != "SourceData" || layerInfo.info.serviceMetadata) {
                     continue;
                 }
                 if (layerInfo.info.zoomLevels.length && !layerInfo.info.zoomLevels.includes(level)) {
                     continue;
                 }
-                result.push({ id: mapInfo.id, name: mapInfo.id });
+                if (!this.permitsSpatialTile(mapInfo.id, layerInfo.id, tileId, policy)) continue;
+                result.push({ id: mapInfo.id, name: mapInfo.displayLabel });
                 break;
             }
         }
@@ -1238,7 +1320,8 @@ export class MapDataService implements AppActionContributor {
             }
             return [...dataLayers].map(layerId => ({
                 id: layerId,
-                name: this.layerNameForSourceDataLayerId(layerId, isMetadata)
+                name: map.layers.get(layerId)?.labelIsSet ? map.layers.get(layerId)!.displayLabel
+                    : this.layerNameForSourceDataLayerId(layerId, isMetadata)
             })).sort((a, b) => a.name.localeCompare(b.name));
         }
         return [];
