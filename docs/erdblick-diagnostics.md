@@ -35,12 +35,14 @@ Click the indicator to open the progress popover. It shows:
 - backend and rendering progress counters
 - shortcuts to **Open Statistics**, **Open Log**, and **Export**
 
-Individual failed datasource rows remain red in Maps & Layers. Unsupported
-datasources receive no automatic retry. Eligible SmartLayer initialization
-failures use server backoff (5, 10, 20, 40, then 60 seconds by default), while
-browser **Preferences → Connection** controls backend reconnection and transient
-catalog HTTP recovery. Fixing or removing a failed source restores the main
-indicator once no current failure remains; the historical error badge may remain.
+When the popover reports an unavailable datasource, open **Maps & Layers** and
+look for its red row. An unsupported datasource needs an operator to fix or remove it. For
+eligible SmartLayer initialization failures, the server retries after 5, 10,
+20 and 40 seconds, then every 60 seconds by default. **Preferences → Connection**
+controls the browser's retry timing for backend connections and catalog HTTP
+requests. Once the last source recovers or is removed, the dot shows the
+current connection status. Click the separate error badge to open the error log
+and read earlier failures.
 
 <!-- mcp:
 title: "Tile loading error overlays"

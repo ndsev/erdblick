@@ -374,7 +374,7 @@ hint: "viewer_get_search exposes status/errors, not the Diagnostics/Values histo
 <!-- --8<-- [start:diagnostics] -->
 The **Diagnostics** tab explains what the current search did and helps tune queries.
 
-- **Messages** lists backend or parser diagnostics. When a message offers a fix, click **Fix** to rewrite the query in the input.
+- **Messages** lists backend or parser diagnostics. When a message offers a fix, click **Fix** to rewrite the query in the input. A completed search displays up to 25 execution messages here. To see further warnings from that run, click the diagnostics indicator and choose **Open Log**.
 - **Query** shows the active query, effective scope, elapsed time, searched feature count, matched result count, and schema-derived notes when they are available. The execution timer starts after preparation, when the selected interpretation and initial visualization are ready to dispatch.
 - **Values** summarizes result fields and `trace()` output. Cards include sample counts, missing/null counts, kind counts, ordinary numeric min/max/average values, histograms, and trace call timings. Different source types appear in separate cards even for the same expression. Named exceptional values stay in histograms and are counted separately from ordinary measurements; bitmasks retain their exact hexadecimal values.
 

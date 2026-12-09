@@ -1,9 +1,9 @@
 import {ImageSource, WMSImageSource} from '@loaders.gl/wms';
 
 /**
- * loaders.gl 4.4 WMS implements ImageSource structurally but extends DataSource.
- * Deck's WMS layer requires the runtime ImageSource base from this same module.
- * Keep configured request construction/decoding in loaders.gl.
+ * Give Deck's WMSLayer an object that passes its runtime ImageSource check.
+ * In loaders.gl 4.4 the configured WMSImageSource extends DataSource. Delegating
+ * both requests to it preserves its WMS parameters, headers and response decoding.
  */
 export class DeckWmsImageSource extends ImageSource {
     /** Bind the fully configured loaders.gl source to Deck's runtime base class. */
@@ -14,7 +14,7 @@ export class DeckWmsImageSource extends ImageSource {
         return this.source.getMetadata();
     }
 
-    /** Delegate viewport requests without changing version, CRS or authentication. */
+    /** Fetch the viewport image using the source's WMS version, CRS and request headers. */
     getImage(parameters: Parameters<WMSImageSource['getImage']>[0]): ReturnType<WMSImageSource['getImage']> {
         return this.source.getImage(parameters);
     }

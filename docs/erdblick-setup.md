@@ -105,7 +105,7 @@ The `config/` directory used to build or host erdblick controls UI-side metadata
   - `surveys`: optional array configuring the in-app survey banner (`id`, `link`, `linkHtml`, optional `start`/`end` dates, `emoji`, and `background`); omit or leave empty to disable surveys.
   - `backgroundLayers`: optional array of raster backgrounds shown in the Maps panel. Supported types are:
     - `xyz`: tiled raster sources with `urlTemplate`, `minZoom`, `maxZoom`, `tileSize`, optional `extent`, optional HTTP `headers`, and `defaultOpacity`. If `maxZoom` is omitted, erdblick now allows XYZ sources up to level 22; cap public providers explicitly when they stop earlier.
-    - `wms`: deck.gl `WMSLayer` sources with `url`, `layers`, optional `version`, `crs`, `format`, `transparent`, optional HTTP `headers`, optional `vendorParameters`, and `defaultOpacity`.
+    - `wms`: Web Map Service backgrounds with `url`, `layers`, optional `version`, `crs`, `format`, `transparent`, optional HTTP `headers`, optional `vendorParameters`, and `defaultOpacity`.
   - `defaultBackgroundLayerId`: optional id of the background enabled by default for new views.
   - `coordinates-enabled`: optional boolean default for the browser-local **Show coordinates** preference. The bundled default is `true`. This controls only the coordinate readout; marker enable/reset and focus controls remain available.
   - `coordinates-legal-terms`: optional browser-reachable JSON, YAML, or YML document containing a non-empty `legal-terms` string. Supplying it forces the initial coordinate display off until the user accepts the terms.
@@ -158,15 +158,16 @@ Packaging-specific conveniences, such as MapViewer's `/custom-styles` mounts, na
 
 Background-layer URLs follow normal browser semantics. Relative and root-relative paths such as `bundle/images/backgrounds/world-overview/{z}/{x}/{y}.jpg` or `/imagery/ortho/{z}/{x}/{y}.jpg` work immediately when your web server exposes those paths. Raw server filesystem paths are not supported in `config.json`; publish them through static aliases or reverse-proxy routes instead.
 
-If an XYZ or WMS background needs HTTP authentication, add a `headers` object to that background entry. Erdblick attaches those headers to tile, metadata, and WMS image requests. The remote service must still allow those custom headers via CORS if it is served from another origin.
+For a background that requires authentication, configure `headers` on its entry.
+Erdblick sends them with XYZ tile requests and with both WMS requests. If the
+service is on another origin, its CORS policy must allow the viewer's origin
+and the configured headers.
 
-WMS backgrounds are marked experimental in the UI because they rely on deck.gl's experimental `WMSLayer`. They are available only in 2D; changing that view to 3D hides the WMS background until it returns to 2D. Selecting a WMS background sends `GetCapabilities` and `GetMap` requests using the configured version, CRS and headers.
-
-The Deck integration wraps loaders.gl's configured WMS source in the runtime
-`ImageSource` base required by the installed Deck version. When changing these
-dependencies, verify actual initialization and image rendering with
-`wms-background.spec.ts`; a structurally compatible object or deduplicated
-dependency tree alone does not establish runtime compatibility.
+Select a WMS background in a **2D** view. Erdblick requests the service
+description (`GetCapabilities`) and map images (`GetMap`) for the configured
+layers, version and coordinate system. Switching to **3D** hides the imagery.
+Switching back to **2D** shows the selected background again. WMS backgrounds
+are marked **experimental** in the layer picker.
 
 ## Browser and platform notes
 

@@ -1996,7 +1996,7 @@ export class SearchService implements AppActionContributor {
         console.warn(`Search '${session.id}': ${message}`);
     }
 
-    /** Aggregate diagnostics for the current completed search, retaining all warnings in Logs. */
+    /** Log each distinct execution warning for this run before limiting the list shown in Search Diagnostics. */
     private updateDiagnosticsForCompletedSearch(session: RuntimeSearchSession): void {
         const messages = coreLib.simfilGetDiagnostics(
             session.definition.query,
