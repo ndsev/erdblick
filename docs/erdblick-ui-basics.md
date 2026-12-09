@@ -311,6 +311,27 @@ setting, and retained tiles refresh according to their own lifetimes. Inspect
 the diagnostics popover for the failing connection or source before changing
 these controls.
 
+### Map & Layer Labels
+
+Use **Preferences → Map & Layer Labels** to give technical IDs readable captions.
+Choose Map or Layer, select an existing map ID (and layer ID where applicable),
+and enter a label. The dropdowns also accept patterns: `*` matches any sequence,
+including map-group slashes; `\*` matches a literal asterisk. Matching uses the full
+ID and is case-sensitive. An exact target wins over wildcard targets; ties use
+the last matching rule. Match counts help find patterns that currently match no
+source. Such rules remain saved for sources that return later.
+
+Use **+ Add mapping** and the trash button to edit the draft, then **Apply** or
+**Discard changes**. Closing Preferences discards unapplied changes. Personal
+labels take precedence over datasource labels and stay in this browser; URLs and
+shared snapshots omit them.
+
+The Maps panel displays a map label only on the leaf, keeping groups unchanged.
+Hover or focus its information icon to see the original ID. Layer icons include
+the owning map ID. Filtering accepts both captions and technical IDs. SourceData
+and metadata choices use effective captions too. These changes do not rename a
+local document, change requests, reset selected features or rerun searches.
+
 <!-- mcp:
 title: "Hover label fields"
 keywords: ["hover", "HUD", "label", "field", "display key", "speed limit"]

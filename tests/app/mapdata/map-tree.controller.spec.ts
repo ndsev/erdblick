@@ -248,6 +248,7 @@ describe("style option groups", () => {
         const numViewsState = new BehaviorSubject(1);
         const viewIdsState = new BehaviorSubject(["0"]);
         const stateService = {
+            mapLayerLabelOverrides: new BehaviorSubject([]),
             withSystemStateMutation: (edit: () => void) => edit(),
             ready,
             numViewsState,
@@ -369,6 +370,7 @@ describe("layer presets in the map tree", () => {
         const numViewsState = new BehaviorSubject(2);
         const selections: Array<Record<string, Record<string, { styleId: string; presetId: string }>>> = [{}, {}];
         const stateService = {
+            mapLayerLabelOverrides: new BehaviorSubject([]),
             withSystemStateMutation: (edit: () => void) => edit(),
             ready,
             numViewsState,
@@ -593,6 +595,7 @@ describe("map presets in the map tree", () => {
             layerPresets: [{ layerId: "Unrelated", styleId: ref.styleId, presetId: ref.presetId }]
         };
         const stateService = {
+            mapLayerLabelOverrides: new BehaviorSubject([]),
             withSystemStateMutation: (edit: () => void) => edit(),
             ready: new BehaviorSubject(true),
             numViewsState: new BehaviorSubject(1),

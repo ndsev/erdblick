@@ -70,6 +70,8 @@ interface BackgroundLayerOption {
 /** Searchable metadata-layer choice shown by a map node. */
 interface MetadataLayerOption {
     label: string;
+    layerId: string;
+    labelIsSet: boolean;
     mapTileKey: string;
 }
 
@@ -322,7 +324,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                        [options]="metadataLayerOptions.get(node.id) ?? []"
                                                        optionLabel="label"
                                                        [filter]="true"
-                                                       filterBy="label"
+                                                       filterBy="label,layerId"
                                                        filterPlaceHolder="Search metadata"
                                                        ariaFilterLabel="Search metadata"
                                                        emptyFilterMessage="No matching metadata"
@@ -332,6 +334,12 @@ const MAP_FILTER_DELAY_MS = 300;
                                                 <ng-template let-option pTemplate="item">
                                                     <span class="metadata-layer-option"
                                                           [title]="option.label">{{ option.label }}</span>
+                                                    @if (option.labelIsSet) {
+                                                        <i class="pi pi-info-circle" tabindex="0"
+                                                           [pTooltip]="node.id + ' / ' + option.layerId" tooltipEvent="both"
+                                                           [attr.aria-label]="node.id + ' / ' + option.layerId"
+                                                           (click)="$event.stopPropagation()"></i>
+                                                    }
                                                 </ng-template>
                                             </p-listbox>
                                         </p-popover>
@@ -360,8 +368,13 @@ const MAP_FILTER_DELAY_MS = 300;
                                                             [name]="index + '_' + node.id" tabindex="0"/>
                                                 <label [for]="index + '_' + node.id"
                                                        [ngClass]="{'disabled-label': dataSourceStatus(node.info) !== 'ready'}">
-                                                    {{ removeGroupPrefix(node.id) }}
+                                                    {{ node.displayLabel }}
                                                 </label>
+                                                @if (node.labelIsSet) {
+                                                    <i class="pi pi-info-circle" tabindex="0" [pTooltip]="node.id"
+                                                       tooltipEvent="both" [attr.aria-label]="node.id"
+                                                       (click)="$event.stopPropagation()"></i>
+                                                }
                                             </span>
                                             <div class="map-controls">
                                                 @if (node.mapPresets.length > 0) {
@@ -412,7 +425,12 @@ const MAP_FILTER_DELAY_MS = 300;
                                                                 [binary]="true"
                                                                 [inputId]="index + '_' + node.key"
                                                                 [name]="index + '_' + node.key" tabindex="0"/>
-                                                    <label [for]="index + '_' + node.key">{{ node.id }}</label>
+                                                    <label [for]="index + '_' + node.key">{{ node.displayLabel }}</label>
+                                                    @if (node.labelIsSet) {
+                                                        <i class="pi pi-info-circle" tabindex="0" [pTooltip]="node.mapId + ' / ' + node.id"
+                                                           tooltipEvent="both" [attr.aria-label]="node.mapId + ' / ' + node.id"
+                                                           (click)="$event.stopPropagation()"></i>
+                                                    }
                                                 </span>
                                             </div>
                                             <div class="tree-node-controls">
@@ -601,7 +619,7 @@ export class MapPanelComponent implements OnDestroy {
         // A catalog refresh replaces the tree after this panel may already be
         // open. Observe the replacement's completed option updates, rather than
         // racing its subscriptions to the style and preset catalogs.
-        this.mapService.maps$.pipe(switchMap(tree => tree.styleOptionsChanged.pipe(
+        this.mapService.maps$.pipe(switchMap(tree => tree.presentationChanged.pipe(
             startWith(undefined),
             map(() => tree)
         ))),
@@ -680,7 +698,8 @@ export class MapPanelComponent implements OnDestroy {
 
         this.subscriptions.push(
             // Replace metadata menus from the current catalog so removed maps disappear.
-            this.mapService.maps$.subscribe(mapTree => {
+            this.mapService.maps$.pipe(switchMap(tree => tree.presentationChanged.pipe(
+                startWith(undefined), map(() => tree)))).subscribe(mapTree => {
                 this.metadataLayerOptions.clear();
                 for (const [_, mapItem] of mapTree.maps) {
                     this.metadataLayerOptions.set(
@@ -688,6 +707,8 @@ export class MapPanelComponent implements OnDestroy {
                         this.mapService.findLayersForMapId(mapItem.id, true)
                             .map(layer => ({
                                 label: layer.name,
+                                layerId: layer.id,
+                                labelIsSet: !!mapItem.layers.get(layer.id)?.labelIsSet,
                                 mapTileKey: coreLib.getSourceDataLayerKey(mapItem.id, layer.id, 0)
                             }))
                     );

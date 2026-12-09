@@ -81,6 +81,7 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                 <p-tablist>
                     <p-tab value="general" data-testid="preferences-tab-general">General</p-tab>
                     <p-tab value="inspection" data-testid="preferences-tab-inspection">Inspect & Search</p-tab>
+                    <p-tab value="map-layer-labels" data-testid="preferences-tab-map-layer-labels">Map &amp; Layer Labels</p-tab>
                     <p-tab value="hover-labels" data-testid="preferences-tab-hover-labels">Hover Labels</p-tab>
                     <p-tab value="rendering" data-testid="preferences-tab-rendering">Rendering</p-tab>
                     <p-tab value="storage" data-testid="preferences-tab-storage">Storage</p-tab>
@@ -348,6 +349,9 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                         </section>
                     </p-tabpanel>
 
+                    <p-tabpanel value="map-layer-labels">
+                        @if (dialogVisible) { <map-layer-labels-preferences /> }
+                    </p-tabpanel>
                     <p-tabpanel value="hover-labels">
                         <div class="hover-label-preferences" data-testid="hover-label-preferences">
                             <div class="button-container">

@@ -136,6 +136,7 @@ import { MapViewComponent } from "./mapview/view.component";
 import { JumpTargetService } from "./navigation/jump.service";
 import { OmnibarComponent } from "./omnibar/omnibar.component";
 import { AdvancedPreferencesComponent } from "./preferences/advanced-preferences.component";
+import { MapLayerLabelsComponent } from "./preferences/map-layer-labels.component";
 import { PreferencesComponent } from "./preferences/preferences.component";
 import { FeatureSearchExportDialogComponent } from "./search/feature-search-export-dialog.component";
 import { SearchCompletionPopupComponent } from "./search/search-completion-popup.component";
@@ -301,6 +302,7 @@ export const initializeServices = () => {
         MapDisplayOptionDirective,
         MapDisplayOptionsComponent,
         MapSymbolScaleComponent,
+        MapLayerLabelsComponent,
         StyleDocumentEditorComponent,
         BrowserModule,
         BrowserAnimationsModule,

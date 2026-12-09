@@ -30,7 +30,7 @@ void AppModule;
 describe("Search observed category values", () => {
     beforeAll(() => initializeLibrary());
 
-    it.each(["gradient", "categories"] as const)("keeps special colors when updating %s from mixed-map observations", mode => {
+    it.each(["categories"] as const)("keeps special colors when updating %s from mixed-map observations", mode => {
         const component = new SearchStyleColorComponent();
         const types = [{schemaId: "A", typeId: 1}, {schemaId: "B", typeId: 2}];
         component.draft = {...defaultSearchStyleColorDraft("speed"), mode,

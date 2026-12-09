@@ -488,8 +488,8 @@ export class MapDataService implements AppActionContributor {
                 const signature = JSON.stringify(metadata);
                 const retained = this.readySourceMetadata.get(signature) ?? metadata;
                 nextMetadata.set(signature, retained);
-                // Preserve existing layer identities across fresh HTTP objects.
-                return { ...source, layers: retained.layers };
+                // Presentation metadata stays fresh; native models use the canonical metadata below.
+                return source;
             });
             this.catalogMetadata = nextMetadata;
             this.sourceCatalogRevisionValue = revision;
@@ -531,11 +531,12 @@ export class MapDataService implements AppActionContributor {
     /** Removes lifecycle decoration from the metadata identity and native input. */
     private sourceMetadata(source: MapInfoItem): MapInfoItem {
         const metadata = { ...source };
-        for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage"]) {
+        for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage", "mapLabel"]) {
             delete metadata[field];
         }
         metadata.layers = Object.fromEntries(Object.entries(metadata.layers).map(([id, layer]) => {
             const model = { ...layer };
+            delete model.layerLabel;
             delete model["incomingRelationTargetTypes"];
             delete model["incomingRelationCoverageUnknown"];
             return [id, model];
@@ -803,7 +804,8 @@ export class MapDataService implements AppActionContributor {
             if (!isDataSourceCatalogEntryReady(source) || source.addOn) {
                 continue;
             }
-            for (const layer of Object.values(source.layers ?? {})) {
+            const metadata = this.readySourceMetadata.get(JSON.stringify(this.sourceMetadata(source))) ?? source;
+            for (const layer of Object.values(metadata.layers ?? {})) {
                 if (layer.type === "SourceData") {
                     continue;
                 }
@@ -1219,7 +1221,7 @@ export class MapDataService implements AppActionContributor {
                 if (layerInfo.info.zoomLevels.length && !layerInfo.info.zoomLevels.includes(level)) {
                     continue;
                 }
-                result.push({ id: mapInfo.id, name: mapInfo.id });
+                result.push({ id: mapInfo.id, name: mapInfo.displayLabel });
                 break;
             }
         }
@@ -1239,7 +1241,8 @@ export class MapDataService implements AppActionContributor {
             }
             return [...dataLayers].map(layerId => ({
                 id: layerId,
-                name: this.layerNameForSourceDataLayerId(layerId, isMetadata)
+                name: map.layers.get(layerId)?.labelIsSet ? map.layers.get(layerId)!.displayLabel
+                    : this.layerNameForSourceDataLayerId(layerId, isMetadata)
             })).sort((a, b) => a.name.localeCompare(b.name));
         }
         return [];

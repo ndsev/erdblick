@@ -13,6 +13,7 @@ import {
     dataSourceProgressPercent,
     sortDataSourceCatalogEntries
 } from "./source-catalog.model";
+import {resolveDisplayLabels} from "./display-labels.adapter";
 import { Subject, Subscription } from "rxjs";
 import { filter, take } from "rxjs/operators";
 import {
@@ -171,6 +172,8 @@ export class LayerTreeNode {
     id: string;
     type: string;
     info: LayerInfoItem;
+    displayLabel: string;
+    labelIsSet: boolean;
     mapId: string;
     key: string;
     viewConfig: LayerViewConfig[] = [];  // This is an array, because the values are stored per MapView.
@@ -182,6 +185,8 @@ export class LayerTreeNode {
         this.info = layerInfo;
         this.mapId = mapId;
         this.id = layerInfo.layerId;
+        this.displayLabel = layerInfo.layerLabel?.trim() || this.id;
+        this.labelIsSet = !!layerInfo.layerLabel?.trim();
         this.key = `${mapId}/${layerInfo.layerId}`;
         this.type = layerInfo.type;
     }
@@ -192,6 +197,8 @@ export class MapTreeNode {
     id: string;
     type: string = "Map";
     info: MapInfoItem;
+    displayLabel: string;
+    labelIsSet: boolean;
     key: string;
     onlyFeatureLayers: LayerTreeNode[];
     layers: Map<string, LayerTreeNode> = new Map();
@@ -206,6 +213,8 @@ export class MapTreeNode {
         this.info = mapInfo;
         this.key = mapInfo.mapId;
         this.id = mapInfo.mapId;
+        this.displayLabel = mapInfo.mapLabel?.trim() || removeGroupPrefix(this.id);
+        this.labelIsSet = !!mapInfo.mapLabel?.trim();
         this.layers = new Map(Object.entries(mapInfo.layers).map(([_, layerInfo]) =>
             [layerInfo.layerId, new LayerTreeNode(layerInfo, mapInfo.mapId)])
         );
@@ -358,7 +367,9 @@ function mapTreeNodeMatches(node: MapTreeSourceNode, query: string): boolean {
         || preset.name.toLocaleLowerCase().includes(query))) {
         return true;
     }
-    return node.id.toLocaleLowerCase().includes(query);
+    return node.id.toLocaleLowerCase().includes(query)
+        || ((node instanceof MapTreeNode || node instanceof LayerTreeNode)
+            && node.displayLabel.toLocaleLowerCase().includes(query));
 }
 
 /** Clones a complete display subtree while retaining references to its underlying control state. */
@@ -458,8 +469,8 @@ export interface ResolvedMapPresetComponent {
 export class MapLayerTree {
     nodes: (GroupTreeNode | MapTreeNode)[] = [];
 
-    /** Announces rebuilt option rows only after their per-view values are configured. */
-    readonly styleOptionsChanged = new Subject<void>();
+    /** Announces completed changes to labels and configured style option rows. */
+    readonly presentationChanged = new Subject<void>();
     private mapsForMapIds: Map<string, MapTreeNode> = new Map();
     private sizeOfTree: number = 0;
     private readonly subscriptions = new Subscription();
@@ -473,6 +484,7 @@ export class MapLayerTree {
         public readonly viewSettings: MapViewState,
         public readonly layerState: MapDataState) {
         this.initializeMapGroups(mapInfo);
+        this.subscriptions.add(this.layerState.mapLayerLabelOverrides.subscribe(() => this.refreshLabels()));
         this.subscriptions.add(
             this.stateService.ready.pipe(filter(ready => ready), take(1))
                 .subscribe(() => this.refreshStyleOptions())
@@ -487,17 +499,34 @@ export class MapLayerTree {
         }));
     }
 
+    /** Updates only captions; map, layer, filter, selection and native identities stay intact. */
+    private refreshLabels(): void {
+        const nodes = [...this.maps.values()]
+            .filter(map => dataSourceCatalogStatus(map.info) === "ready")
+            .flatMap(map => [map, ...map.layers.values()]);
+        const resolution = resolveDisplayLabels(this.layerState.mapLayerLabelOverrides.getValue(),
+            nodes.map(node => node instanceof MapTreeNode
+                ? {mapId: node.id} : {mapId: node.mapId, layerId: node.id}));
+        nodes.forEach((node, index) => {
+            const label = resolution.labels[index] || (node instanceof MapTreeNode
+                ? node.info.mapLabel : node.info.layerLabel)?.trim();
+            node.labelIsSet = !!label;
+            node.displayLabel = label || (node instanceof MapTreeNode ? removeGroupPrefix(node.id) : node.id);
+        });
+        this.presentationChanged.next();
+    }
+
     /** Releases state and style subscriptions when the datasource catalog replaces this tree. */
     destroy(): void {
         this.subscriptions.unsubscribe();
-        this.styleOptionsChanged.complete();
+        this.presentationChanged.complete();
     }
 
     /** Publishes a complete option update to panels observing this particular tree. */
     private refreshStyleOptions(): void {
         this.initializeStyleOptions([...this.styleService.styles.values()]);
         this.configureTreeParameters();
-        this.styleOptionsChanged.next();
+        this.presentationChanged.next();
     }
 
     /** Exposes the flat map lookup used by callers that already know the map id. */

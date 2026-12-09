@@ -5,6 +5,7 @@ import {
     retryDelaySchema,
     retryMultiplierSchema
 } from "./connection-retry-policy.model";
+import {displayLabelRuleSchema, type DisplayLabelRule} from "./display-labels.model";
 import { Injectable } from "@angular/core";
 import { z } from "zod";
 import { MapViewState } from "../mapview/mapview.state";
@@ -82,6 +83,14 @@ export class MapDataState {
             }
         });
     }
+
+    readonly mapLayerLabelOverrides = this.persistence.registerState<DisplayLabelRule[]>({
+        name: "mapLayerLabelOverrides",
+        defaultValue: [],
+        schema: z.array(displayLabelRuleSchema).max(512),
+        snapshotPersist: false,
+        configDefault: false
+    });
 
     hasAuthoritativeUrlLayerList = false;
 

@@ -119,7 +119,13 @@ ds = mapget.DataSourceServer(
                             "type": "object",
                             "x-mapget": {"metaType": "Attribute", "attributeTypeCode": "SPEED_LIMIT"},
                             "properties": {"attributeValue": {
-                                "type": "object", "properties": {"speed": {"type": "integer", "minimum": 0, "maximum": 255}},
+                                "type": "object", "properties": {"speed": {
+                                    "type": "integer", "minimum": 0, "maximum": 255,
+                                    "x-mapget": {"numericDomain": {
+                                        "encoding": "integer", "minimum": 0, "maximum": 255,
+                                        "ordinaryRanges": [{"minimum": 0, "maximum": 255}], "complete": True,
+                                    }},
+                                }},
                             }},
                         },
                         "WarningSign": {

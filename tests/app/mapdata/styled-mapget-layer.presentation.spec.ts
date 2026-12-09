@@ -131,3 +131,25 @@ describe("StyledMapgetLayer presentation refs", () => {
         });
     });
 });
+
+describe("StyledMapgetLayer material changes", () => {
+    it("changes render identity without a filter refresh and rejects changed channels", () => {
+        const layer = Object.create(StyledMapgetLayer.prototype) as any;
+        layer.disposed = false;
+        layer.filterPlan = {valid: true, channels: [{id: "results", query: "true"}], issues: []};
+        layer.filterRef = {generation: 7, refresh: vi.fn()};
+        layer.events = new Subject();
+        layer.tileStates = new Map([["tile", {}]]);
+        const changed = vi.fn();
+        layer.events.subscribe(changed);
+        const style = {source: "new palette", sourceRef: {sourceHash: "new"}};
+        expect(layer.updateStyle(style, structuredClone(layer.filterPlan))).toBe(true);
+        expect(layer.renderStyleKey).toBe("new:11");
+        expect(layer.filterRef.generation).toBe(7);
+        expect(layer.filterRef.refresh).not.toHaveBeenCalled();
+        expect(layer.tileStates.size).toBe(1);
+        expect(changed).toHaveBeenCalledWith({type: "style-changed"});
+        expect(layer.updateStyle({source: "rejected"}, {...layer.filterPlan, channels: []})).toBe(false);
+        expect(layer.style).toBe(style);
+    });
+});

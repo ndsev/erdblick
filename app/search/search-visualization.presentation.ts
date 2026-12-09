@@ -31,8 +31,9 @@ export class SearchPresentation {
     readonly key: string;
     readonly sessionId: string;
     readonly mapgetLayer: MapgetLayer;
-    readonly definitionSignature: string;
-    readonly compiled: CompiledFeatureSearchStyle;
+    definitionSignature: string;
+    compiled: CompiledFeatureSearchStyle;
+    readonly scope: "feature" | "attribute";
     readonly styledLayer: StyledMapgetLayer;
     private readonly subscription: Subscription;
     coverage: FilterSubscriptionCoverage | null = null;
@@ -54,6 +55,7 @@ export class SearchPresentation {
         private readonly onError: (message: string) => void
     ) {
         const {key, definition, mapgetLayer, featureTypes, definitionSignature, instanceId} = options;
+        this.scope = definition.concreteScope;
         this.key = key;
         this.sessionId = definition.id;
         this.mapgetLayer = mapgetLayer;
@@ -77,6 +79,21 @@ export class SearchPresentation {
             throw error;
         }
         this.subscription = this.styledLayer.events.subscribe(event => onEvent(this, event));
+    }
+
+    /** Keeps delivered results and coverage when only the compiled rendering material changes. */
+    updateStyle(definition: FeatureSearchResolvedDefinition, mapInfo: MapDataService,
+                featureTypes: string[], signature: string): boolean {
+        const next = compileFeatureSearchStyle(definition, this.mapgetLayer, mapInfo, featureTypes);
+        if (!this.styledLayer.updateStyle(next.style, next.filterPlan)) {
+            next.style.featureLayerStyle.delete();
+            return false;
+        }
+        const previous = this.compiled;
+        this.compiled = next;
+        this.definitionSignature = signature;
+        previous.style.featureLayerStyle.delete();
+        return true;
     }
 
     /** Applies a view-derived request and returns whether transport coverage changed. */

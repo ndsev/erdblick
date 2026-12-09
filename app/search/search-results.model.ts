@@ -82,6 +82,7 @@ export interface SearchRequestProgress {
 }
 
 export interface SearchResultTileContribution {
+    scope?: "feature" | "attribute";
     refresh: number;
     sourceTileKey: string;
     sourceMapId: string;

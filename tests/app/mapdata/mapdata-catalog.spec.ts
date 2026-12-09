@@ -404,6 +404,31 @@ describe("MapDataService incremental catalog startup", () => {
         }
     });
 
+    it("refreshes captions without retiring parser, tile or source identities", async () => {
+        const {service, resets, reload, dispose} = fixture();
+        try {
+            const first = source("Group/First", 0);
+            await reload([first]);
+            const layer = service.mapgetLayer(first.mapId, "Road");
+            const metadata = service.getDataSourceInfoJson();
+            resets.mockClear();
+            first.mapLabel = "Friendly map";
+            first.layers["Road"].layerLabel = "Road network";
+            await reload([first]);
+            expect(service.mapgetLayer(first.mapId, "Road")).toBe(layer);
+            expect(service.getDataSourceInfoJson()).toEqual(metadata);
+            expect(resets).not.toHaveBeenCalled();
+            expect(service.maps.maps.get(first.mapId)?.displayLabel).toBe("Friendly map");
+            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road network");
+            service.state.mapLayerLabelOverrides.next([{mapId: first.mapId, layerId: "Road", layerLabel: "Personal"}]);
+            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Personal");
+            expect(service.mapgetLayer(first.mapId, "Road")).toBe(layer);
+            expect(resets).not.toHaveBeenCalled();
+            service.state.mapLayerLabelOverrides.next([]);
+            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road network");
+        } finally { dispose(); }
+    });
+
     it("retains existing layer identity and parser state when other maps become ready", async () => {
         const { service, resets, reload, dispose } = fixture();
         const first = source("First", 0);

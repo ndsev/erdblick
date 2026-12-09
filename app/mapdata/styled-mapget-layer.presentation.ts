@@ -51,7 +51,7 @@ import {
  */
 export class StyledMapgetLayer {
     readonly ownerId: string;
-    readonly renderStyleKey: string;
+    renderStyleKey: string;
     readonly events = new Subject<StyledMapgetLayerEvent>();
     readonly tileStates = new Map<string, FilterTileState>();
     readonly filterPlan: StyleFilterPlan;
@@ -70,7 +70,7 @@ export class StyledMapgetLayer {
     constructor(
         readonly identity: StyledMapgetLayerIdentity,
         readonly mapgetLayer: MapgetLayer,
-        readonly style: ErdblickStyle,
+        public style: ErdblickStyle,
         options: Record<string, boolean | number | string>,
         readonly mapInfo: MapDataService,
         private readonly tileStream: MapTileStreamService,
@@ -114,6 +114,16 @@ export class StyledMapgetLayer {
             },
             `styled:${this.ownerId}`
         );
+    }
+
+    /** Replaces rendering material only when the exact backend channel contract is unchanged. */
+    updateStyle(style: ErdblickStyle, plan: StyleFilterPlan): boolean {
+        this.assertLive();
+        if (!plan.valid || JSON.stringify(plan.channels) !== JSON.stringify(this.filterPlan.channels)) return false;
+        this.style = style;
+        this.renderStyleKey = `${style.sourceRef.sourceHash ?? sipHash64Hex(style.source)}:${style.source.length}`;
+        this.events.next({type: "style-changed"});
+        return true;
     }
 
     get generation(): number {

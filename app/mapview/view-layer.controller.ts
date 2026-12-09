@@ -781,6 +781,13 @@ export class ViewLayerController {
         if (!owned) {
             return;
         }
+        if (event.type === "style-changed") {
+            // Disposal cancels outstanding packets before the new style can publish.
+            this.clearOwnedVisualizations(owned);
+            this.reconcileOwnedVisualizations(owned);
+            this.occupancyChanged.next();
+            return;
+        }
         if (event.type === "tile-ready") {
             this.diagnostics.notifyTileChanged(this.viewIndex, layer, event.state);
             this.reconcileReadyTile(owned, event.state);
