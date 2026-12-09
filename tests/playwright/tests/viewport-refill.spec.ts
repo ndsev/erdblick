@@ -99,18 +99,26 @@ test('one slow installation keeps its window while independent large and small v
         const readSlow = await start(slow.page, 'true');
         await expect.poll(() => slow.offers[0]?.searchOutputs, poll).toBe(128);
         const [readLarge, readSmall] = await Promise.all([start(large.page, 'tileId % 64 == 0'), start(small.page, 'true')]);
-        await expect.poll(readSmall, poll).toMatchObject({done: 1, total: 1, matches: 60, complete: true, errors: []});
-        const slowAtSmallCompletion = await readSlow();
+        const [slowAtSmallCompletion, , sample] = await Promise.all([
+            (async () => {
+                await expect.poll(readSmall, poll).toMatchObject({done: 1, total: 1, matches: 60, complete: true, errors: []});
+                return readSlow();
+            })(),
+            expect.poll(readLarge, poll).toMatchObject({done: 238, total: 238, matches: 182, complete: true, errors: []}),
+            (async () => {
+                await expect.poll(async () => (await readSlow()).done, poll).toBeGreaterThan(0);
+                // Observe beyond both the quiet timer (100 ms) and its maximum wait (500 ms).
+                await slow.page.waitForTimeout(650);
+                const progress = await readSlow();
+                return {progress, offers: [...slow.offers], observedAtMs: Date.now()};
+            })()
+        ]);
         expect(slowAtSmallCompletion.complete).toBe(false);
-        await expect.poll(readLarge, poll).toMatchObject({done: 238, total: 238, matches: 182, complete: true, errors: []});
+        expect(sample.progress).toMatchObject({total: 238, errors: []});
+        expect(sample.progress.done).toBeGreaterThan(0);
+        expect(sample.progress.done).toBeLessThan(16);
+        expect(sample.offers).toHaveLength(1);
         await expect.poll(() => large.offers.at(-1)?.entries, poll).toBe(0);
-        await expect.poll(async () => (await readSlow()).done, poll).toBeGreaterThan(0);
-        // Observe beyond both the quiet timer (100 ms) and its maximum wait (500 ms).
-        await slow.page.waitForTimeout(650);
-        const slowProgress = await readSlow();
-        expect(slowProgress.total).toBe(238);
-        expect(slowProgress.done).toBeLessThan(16);
-        expect(slow.offers).toHaveLength(1);
         for (const viewer of [large, small, slow]) {
             expect(viewer.offers.every(offer => offer.entries <= 128 && !offer.indexed)).toBe(true);
         }
@@ -120,7 +128,8 @@ test('one slow installation keeps its window while independent large and small v
         await slowContext.close();
         await expect.poll(() => accounting(request), poll).toEqual(idlePair);
         await testInfo.attach('three-viewer-replacements', {contentType: 'application/json', body: JSON.stringify({
-            slowAtSmallCompletion, slowProgress, slow: slow.offers, large: large.offers, small: small.offers,
+            slowAtSmallCompletion, sample, laterSlowOffers: slow.offers.slice(sample.offers.length),
+            large: large.offers, small: small.offers,
             beforeClose, afterClose: await accounting(request)
         }, null, 2)});
     } finally {
