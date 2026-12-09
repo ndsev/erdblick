@@ -161,6 +161,18 @@ endpoint, including camera targeting, synchronization and stale-session rejectio
 It does not replace OAuth/Keycloak deployment acceptance. Use an unused
 `EB_APP_PORT` and a fresh `EB_PLAYWRIGHT_COVERAGE_DIR` for independent local runs.
 
+To replay viewport admission, run the two Chromium cases on a dedicated local server.
+They use the real grid datasource, three independent browser sessions and a throttled
+payload consumer. The Playwright attachments record outgoing request sizes, retained
+search outputs, server accounting after disconnect, and elapsed time from a camera
+change to the first changed replacement.
+
+```bash
+EB_VIEWPORT_ADMISSION_REPLAY=1 EB_MAPGET_MCP_LOCAL=1 \
+EB_MAPGET_CONFIG=tests/playwright/fixtures/mapget-native-grid.yaml \
+  npm run test:integration -- tests/playwright/tests/viewport-refill.spec.ts --project='' --workers=1
+```
+
 When `MAPGET_BIN` is the integrated MapViewer host, its production style catalog
 replaces the standalone defaults. Use the existing development map and matching
 layer selectors so the tile/render assertions exercise a configured style:
