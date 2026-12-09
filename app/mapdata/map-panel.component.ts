@@ -1,5 +1,5 @@
 import {stylePickerColor} from "../mapstyle/style-color.util";
-import { Component, ViewChild } from "@angular/core";
+import { Component, OnDestroy, output, ViewChild } from "@angular/core";
 import { MenuItem, TreeNode } from "primeng/api";
 import { Menu } from "primeng/menu";
 import { Popover } from "primeng/popover";
@@ -133,71 +133,86 @@ const MAP_FILTER_DELAY_MS = 300;
                                             {{ syncedOptions[index] ? "sync" : "sync_disabled" }}
                                         </span>
                                     </p-button>
-                                    <p-button onEnterClick (click)="toggleTileGridPopover($event, tileGridPopover)"
-                                              (mousedown)="$event.stopPropagation()"
-                                              [attr.data-testid]="getTileGridButtonTestId(index)"
-                                              [styleClass]="tileBordersEnabled[index] ? 'map-controls-button p-button-success' : 'map-controls-button p-button-primary'"
-                                              [style]="{'padding-left': '0', 'padding-right': '0'}"
-                                              icon="" label="" pTooltip="Configure tile grid"
-                                              tooltipPosition="bottom" tabindex="0">
-                                        <span class="material-symbols-outlined" style="font-size: 1.2em; margin: 0 auto;">
-                                            {{ tileBordersEnabled[index] ? "border_outer" : "border_clear" }}
-                                        </span>
-                                    </p-button>
-                                    <p-button onEnterClick (click)="toggleBackgroundPopover($event, backgroundPopover)"
-                                              (mousedown)="$event.stopPropagation()"
-                                              class="background-opacity-button"
-                                              [attr.data-testid]="getBackgroundButtonTestId(index)"
-                                              [styleClass]="backgroundLayerIds[index] !== null ? 'map-controls-button p-button-success' : 'map-controls-button p-button-primary'"
-                                              [style]="{'padding-left': '0', 'padding-right': '0'}"
-                                              icon="" label="" pTooltip="Configure background layer"
-                                              tooltipPosition="bottom" tabindex="0">
-                                        <span class="material-symbols-outlined" style="font-size: 1.2em; margin: 0 auto;">
-                                            opacity
-                                        </span>
-                                    </p-button>
-                                    @if (viewIndices.length > 1) {
-                                        <p-button onEnterClick (click)="removeView($event, index)" class="close-view-button"
-                                                  [attr.data-testid]="'close-view-button-' + index"
-                                                  icon="pi pi-times" label="" pTooltip="Remove the view from comparison"
-                                                  [styleClass]="'map-controls-button p-button-secondary'"
-                                                  tooltipPosition="bottom" tabindex="0">
-                                        </p-button>
-                                    }
-                                    <p-popover #tileGridPopover [baseZIndex]="30000">
-                                        <div class="tile-grid-popover" [attr.data-testid]="getTileGridPopoverTestId(index)">
-                                            <div class="tile-grid-toggle-row">
-                                                <label [for]="'tile-grid-enabled-' + index">Tile Grid</label>
-                                                <p-toggleswitch [ngModel]="tileBordersEnabled[index]"
-                                                                (ngModelChange)="setViewTileBorders(index, $event)"
-                                                                [inputId]="'tile-grid-enabled-' + index"
-                                                                [attr.data-testid]="getTileGridEnabledTestId(index)"/>
+                                    <map-display-options [viewIndex]="index"
+                                                         (menuToggle)="toggleViewPopover($event.event, $event.popover)"
+                                                         (generalPreferencesRequested)="generalPreferencesRequested.emit()"
+                                                         (menuHidden)="viewPopoverHidden($event)">
+                                        <ng-template mapDisplayOption="vertices" label="Vertices" icon="polyline"
+                                                     [enabled]="viewSettings.verticesState.getValue(index)"
+                                                     (enabledChange)="viewSettings.verticesState.next(index, $event)">
+                                            <div class="map-header-switch-row">
+                                                <label [for]="'occluded-vertices-' + index">Show occluded vertices</label>
+                                                <p-toggleswitch [inputId]="'occluded-vertices-' + index"
+                                                                [ngModel]="viewSettings.showOccludedVerticesState.getValue(index)"
+                                                                (ngModelChange)="viewSettings.showOccludedVerticesState.next(index, $event)"/>
                                             </div>
-                                            <div class="tile-grid-mode-row" [ngClass]="{'disabled': !tileBordersEnabled[index]}">
-                                                <span>Mode</span>
-                                                <div class="tile-grid-radio-group">
-                                                    <div class="tile-grid-radio-option">
-                                                        <p-radiobutton [ngModel]="tileGridModes[index]"
-                                                                       (ngModelChange)="setTileGridMode(index, $event)"
-                                                                       value="nds"
-                                                                       [name]="'tile-grid-mode-' + index"
-                                                                       [inputId]="'tile-grid-mode-nds-' + index"
-                                                                       [disabled]="!tileBordersEnabled[index]"
-                                                                       [attr.data-testid]="getTileGridModeTestId(index, 'nds')"/>
-                                                        <label [for]="'tile-grid-mode-nds-' + index">NDS</label>
+                                        </ng-template>
+                                        <ng-template mapDisplayOption="digitization-direction" label="Digitization direction" icon="arrow_forward"
+                                                     [enabled]="viewSettings.digitizationDirectionState.getValue(index)"
+                                                     (enabledChange)="viewSettings.digitizationDirectionState.next(index, $event)"/>
+                                        <ng-template mapDisplayOption="background" label="Background" icon="opacity"
+                                                     [enabled]="isBackgroundEnabled(index)" (enabledChange)="setBackgroundEnabled(index, $event)">
+                                            <p-select class="background-layer-select" ariaLabel="Background layer"
+                                                      [attr.data-testid]="getBackgroundSelectTestId(index)"
+                                                      [options]="backgroundOptions[index]"
+                                                      [(ngModel)]="backgroundLayerIds[index]"
+                                                      (ngModelChange)="updateBackgroundLayer(index)"
+                                                      optionLabel="label"
+                                                      optionValue="value"
+                                                      optionDisabled="disabled"
+                                                      [disabled]="!isBackgroundEnabled(index) || !backgroundOptions[index]?.length"
+                                                      placeholder="Select Background"
+                                                      appendTo="self"
+                                                      tabindex="0">
+                                                <ng-template let-option pTemplate="selectedItem">
+                                                    <div class="background-option">
+                                                        <span class="background-option-label">{{ option?.label ?? 'Select Background' }}</span>
+                                                        @if (option?.experimental) {
+                                                            <span class="background-badges" [pTooltip]="wmsExperimentalTooltip" tooltipPosition="bottom">
+                                                                <p-tag severity="warn" value="EXPERIMENTAL" />
+                                                            </span>
+                                                        }
                                                     </div>
-                                                    <div class="tile-grid-radio-option">
-                                                        <p-radiobutton [ngModel]="tileGridModes[index]"
-                                                                       (ngModelChange)="setTileGridMode(index, $event)"
-                                                                       value="xyz"
-                                                                       [name]="'tile-grid-mode-' + index"
-                                                                       [inputId]="'tile-grid-mode-xyz-' + index"
-                                                                       [disabled]="!tileBordersEnabled[index]"
-                                                                       [attr.data-testid]="getTileGridModeTestId(index, 'xyz')"/>
-                                                        <label [for]="'tile-grid-mode-xyz-' + index">XYZ</label>
+                                                </ng-template>
+                                                <ng-template let-option pTemplate="item">
+                                                    <div class="background-option">
+                                                        <span class="background-option-label">{{ option.label }}</span>
+                                                        @if (option.experimental) {
+                                                            <span class="background-badges">
+                                                                <p-tag severity="warn" value="EXPERIMENTAL" />
+                                                                <span class="material-symbols-outlined background-info"
+                                                                      [pTooltip]="wmsExperimentalTooltip"
+                                                                      tooltipPosition="bottom">info</span>
+                                                            </span>
+                                                        }
                                                     </div>
-                                                </div>
+                                                </ng-template>
+                                            </p-select>
+                                            <div class="map-appearance-row">
+                                                <p-colorpicker [ngModel]="viewSettings.backgroundState.getValue(index).color"
+                                                               (ngModelChange)="setBackgroundColor(index, $event)"
+                                                               [pt]="{preview: {'aria-label': 'Background color', title: 'Background color'}}"
+                                                               format="hex" appendTo="self"
+                                                               [overlayOptions]="{autoZIndex: true, baseZIndex: 30010}"
+                                                               [attr.data-testid]="'background-color-' + index"/>
+                                                <span class="opacity-value">{{ backgroundOpacityValue[index] }}%</span>
+                                                <p-slider ariaLabel="Background opacity" [(ngModel)]="backgroundOpacityValue[index]"
+                                                          (ngModelChange)="updateBackgroundLayer(index)"
+                                                          [disabled]="!isBackgroundEnabled(index)"
+                                                          [attr.data-testid]="getBackgroundOpacitySliderTestId(index)"/>
                                             </div>
+                                        </ng-template>
+                                        <ng-template #gridModeControl>
+                                            <p-selectbutton class="grid-mode-select" [options]="gridModeOptions"
+                                                            optionLabel="label" optionValue="value" [allowEmpty]="false"
+                                                            [ariaLabelledBy]="'tile-grid-enabled-' + index + '-label'"
+                                                            [attr.data-testid]="'tile-grid-mode-' + index"
+                                                            [ngModel]="tileBordersEnabled[index] ? tileGridModes[index] : 'off'"
+                                                            (ngModelChange)="selectGridMode(index, $event)"/>
+                                        </ng-template>
+                                        <ng-template mapDisplayOption="tile-grid" label="Tile Grid" [headerControl]="gridModeControl"
+                                                     [icon]="tileBordersEnabled[index] ? 'border_outer' : 'border_clear'"
+                                                     [enabled]="tileBordersEnabled[index]" (enabledChange)="setViewTileBorders(index, $event)">
                                             <div class="tile-grid-level-row" [ngClass]="{'disabled': !tileBordersEnabled[index]}">
                                                 <label [for]="'tile-grid-level-' + index">Level</label>
                                                 <div class="tile-grid-level-controls">
@@ -230,93 +245,35 @@ const MAP_FILTER_DELAY_MS = 300;
                                                               tabindex="0"/>
                                                 </div>
                                             </div>
-                                            <div class="tile-grid-appearance-row" [ngClass]="{'disabled': !tileBordersEnabled[index]}">
-                                                <p-colorpicker class="tile-grid-color-picker"
+                                            <div class="map-appearance-row" [ngClass]="{'disabled': !tileBordersEnabled[index]}">
+                                                <p-colorpicker [pt]="{preview: {'aria-label': 'Tile grid color', title: 'Tile grid color'}}"
                                                                [ngModel]="tileGridColors[index]"
                                                                (ngModelChange)="setTileGridColor(index, $event)"
                                                                format="hex"
-                                                               appendTo="body"
+                                                               appendTo="self"
                                                                [overlayOptions]="{autoZIndex: true, baseZIndex: 30010}"
                                                                [disabled]="!tileBordersEnabled[index]"
                                                                [attr.data-testid]="getTileGridColorTestId(index)"/>
-                                                <span class="tile-grid-opacity-value">{{ tileGridOpacities[index] }}%</span>
-                                                <p-slider class="tile-grid-opacity-slider"
+                                                <span class="opacity-value">{{ tileGridOpacities[index] }}%</span>
+                                                <p-slider ariaLabel="Tile grid opacity"
                                                           [ngModel]="tileGridOpacities[index]"
                                                           (ngModelChange)="setTileGridOpacity(index, $event)"
                                                           orientation="horizontal"
                                                           [min]="0"
                                                           [max]="100"
                                                           [disabled]="!tileBordersEnabled[index]"
-                                                          [attr.data-testid]="getTileGridOpacityTestId(index)"
-                                                          tabindex="-1"/>
+                                                          [attr.data-testid]="getTileGridOpacityTestId(index)"/>
                                             </div>
-                                        </div>
-                                    </p-popover>
-                                    <p-popover #backgroundPopover [baseZIndex]="30000">
-                                        <div class="background-settings-popover" [attr.data-testid]="getBackgroundPopoverTestId(index)">
-                                            <div class="background-toggle-row">
-                                                <label [for]="'background-enabled-' + index">Background</label>
-                                                <p-toggleswitch [ngModel]="isBackgroundEnabled(index)"
-                                                                (ngModelChange)="setBackgroundEnabled(index, $event)"
-                                                                [inputId]="'background-enabled-' + index"
-                                                                [attr.data-testid]="getBackgroundEnabledTestId(index)"/>
-                                            </div>
-                                            <p-select class="background-layer-select"
-                                                      [attr.data-testid]="getBackgroundSelectTestId(index)"
-                                                      [options]="backgroundOptions[index]"
-                                                      [(ngModel)]="backgroundLayerIds[index]"
-                                                      (ngModelChange)="updateBackgroundLayer(index)"
-                                                      optionLabel="label"
-                                                      optionValue="value"
-                                                      optionDisabled="disabled"
-                                                      [disabled]="!isBackgroundEnabled(index) || !backgroundOptions[index]?.length"
-                                                      placeholder="Select Background"
-                                                      appendTo="body"
-                                                      tabindex="0">
-                                                <ng-template let-option pTemplate="selectedItem">
-                                                    <div class="background-option">
-                                                        <span class="background-option-label">{{ option?.label ?? 'Select Background' }}</span>
-                                                        @if (option?.experimental) {
-                                                            <span class="background-badges">
-                                                                <p-tag severity="warn" value="EXPERIMENTAL" />
-                                                            </span>
-                                                        }
-                                                    </div>
-                                                </ng-template>
-                                                <ng-template let-option pTemplate="item">
-                                                    <div class="background-option">
-                                                        <span class="background-option-label">{{ option.label }}</span>
-                                                        @if (option.experimental) {
-                                                            <span class="background-badges">
-                                                                <p-tag severity="warn" value="EXPERIMENTAL" />
-                                                                <span class="material-symbols-outlined background-info"
-                                                                      [pTooltip]="wmsExperimentalTooltip"
-                                                                      tooltipPosition="bottom">info</span>
-                                                            </span>
-                                                        }
-                                                    </div>
-                                                </ng-template>
-                                            </p-select>
-                                            @if (backgroundDetails[index]) {
-                                                <div class="background-details">
-                                                    <span class="material-symbols-outlined background-info">info</span>
-                                                    <span>{{ backgroundDetails[index] }}</span>
-                                                </div>
-                                            }
-                                            @if (backgroundLayerIds[index] !== null) {
-                                                <div class="background-opacity-row">
-                                                    <span class="background-opacity-value">{{ backgroundOpacityValue[index] }}%</span>
-                                                    <p-slider [(ngModel)]="backgroundOpacityValue[index]"
-                                                              (ngModelChange)="updateBackgroundLayer(index)"
-                                                              orientation="horizontal"
-                                                              class="background-opacity-slider"
-                                                              [attr.data-testid]="getBackgroundOpacitySliderTestId(index)"
-                                                              tabindex="-1">
-                                                    </p-slider>
-                                                </div>
-                                            }
-                                        </div>
-                                    </p-popover>
+                                        </ng-template>
+                                    </map-display-options>
+                                    @if (viewIndices.length > 1) {
+                                        <p-button onEnterClick (click)="removeView($event, index)" class="close-view-button"
+                                                  [attr.data-testid]="'close-view-button-' + index"
+                                                  icon="pi pi-times" label="" pTooltip="Remove the view from comparison"
+                                                  [styleClass]="'map-controls-button p-button-secondary'"
+                                                  tooltipPosition="bottom" tabindex="0">
+                                        </p-button>
+                                    }
                                 </div>
                             </div>
                         </p-accordion-header>
@@ -547,6 +504,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                              (focusin)="activateStyleOptionGroup(node, index)"
                                              (focusout)="deactivateStyleOptionGroup($event, node, index)">
                                         <span class="checkbox-entry oblique"
+                                              [pTooltip]="node.info.description" tooltipPosition="bottom" tooltipEvent="both"
                                               [ngClass]="{'disabled': !mapService.maps.getMapLayerVisibility(index, node.mapId, node.layerId)}">
                                             @if (node.type === 'Bool') {
                                             <p-checkbox
@@ -625,7 +583,7 @@ const MAP_FILTER_DELAY_MS = 300;
  * Renders the maps-and-layers panel and translates its UI controls into map-service and
  * app-state updates for the active views, including tile-grid and background-layer controls.
  */
-export class MapPanelComponent {
+export class MapPanelComponent implements OnDestroy {
     protected readonly wmsExperimentalTooltip = WMS_BACKGROUND_EXPERIMENTAL_TOOLTIP;
 
     mapFilterText = "";
@@ -677,8 +635,13 @@ export class MapPanelComponent {
     backgroundLayerIds: Array<string | null> = [null];
     backgroundOpacityValue: number[] = [100];
     backgroundOptions: BackgroundLayerOption[][] = [[]];
-    backgroundDetails: string[] = [""];
+    readonly generalPreferencesRequested = output<void>();
+    readonly gridModeOptions = [
+        {label: "Off", value: "off"}, {label: "XYZ", value: "xyz"}, {label: "NDS", value: "nds"}
+    ];
     lastEnabledBackgroundLayerIds: Array<string | null> = [];
+    private openViewPopover?: Popover;
+    private outsideViewPopoverClick?: AbortController;
     tileBordersEnabled: boolean[] = [];
     tileGridModes: TileGridMode[] = [];
     tileGridAutoLevels: boolean[] = [false];
@@ -825,7 +788,7 @@ export class MapPanelComponent {
         );
 
         this.subscriptions.push(
-            this.layout.mapsOpenState.subscribe(isOpen => this.layerDialogVisible = isOpen)
+            this.layout.mapsOpenState.subscribe(isOpen => this.setMapsPanelVisible(isOpen))
         );
     }
 
@@ -884,8 +847,6 @@ export class MapPanelComponent {
             this.viewSettings.getBackgroundOpacity(index));
         this.backgroundOptions = Array.from({ length: numViews }, (_, index) =>
             this.createBackgroundOptions(index, backgroundLayers));
-        this.backgroundDetails = Array.from({ length: numViews }, (_, index) =>
-            this.backgroundDetailText(index, backgroundLayers));
         this.backgroundLayerIds.forEach((layerId, index) => {
             if (layerId !== null) {
                 this.lastEnabledBackgroundLayerIds[index] = layerId;
@@ -903,25 +864,6 @@ export class MapPanelComponent {
             disabled: !is2d && layer.type === "wms",
             experimental: layer.type === "wms"
         }));
-    }
-
-    /** Summarizes attribution and capability notes for the currently selected background layer. */
-    private backgroundDetailText(viewIndex: number, backgroundLayers: readonly BackgroundLayerConfig[]): string {
-        const selectedLayer = backgroundLayers.find(layer => layer.id === this.backgroundLayerIds[viewIndex]);
-        if (!selectedLayer) {
-            return "";
-        }
-        const details: string[] = [];
-        if (selectedLayer.type === "wms") {
-            details.push(WMS_BACKGROUND_EXPERIMENTAL_TOOLTIP);
-        }
-        if (selectedLayer?.type === "wms" && !this.viewSettings.mode2dState.getValue(viewIndex)) {
-            details.push("WMS backgrounds are currently limited to 2D views.");
-        }
-        if (selectedLayer.attribution) {
-            details.push(selectedLayer.attribution);
-        }
-        return details.join(' • ');
     }
 
     /** Opens the bulk layer-toggle menu for one map or layer row. */
@@ -1078,6 +1020,13 @@ export class MapPanelComponent {
         this.viewState.syncBackgroundSettings(viewIndex);
     }
 
+    /** Changing the canvas colour never implicitly enables or replaces the imagery. */
+    setBackgroundColor(viewIndex: number, color: string) {
+        const {layerId, opacity} = this.viewSettings.getBackgroundState(viewIndex);
+        this.viewSettings.setBackgroundState(viewIndex, layerId, opacity, color);
+        this.viewState.syncBackgroundSettings(viewIndex);
+    }
+
     /** Returns whether the selected view currently has a background layer enabled. */
     isBackgroundEnabled(viewIndex: number): boolean {
         return this.backgroundLayerIds[viewIndex] !== null;
@@ -1102,16 +1051,45 @@ export class MapPanelComponent {
         this.updateBackgroundLayer(viewIndex);
     }
 
-    /** Opens or closes the popup tile-grid controls for the selected view. */
-    toggleTileGridPopover(event: MouseEvent, popover: Popover) {
-        event.stopPropagation();
-        popover.toggle(event);
+    /** Release the document listener and state observers when the panel is removed. */
+    ngOnDestroy(): void {
+        this.dismissViewPopover();
+        for (const subscription of this.subscriptions) subscription.unsubscribe();
     }
 
-    /** Opens or closes the popup background controls for the selected view. */
-    toggleBackgroundPopover(event: MouseEvent, popover: Popover) {
+    /** A single open popup can belong to either view. Capture outside presses before
+     * the map canvas or an accordion button consumes the event. Nested pickers
+     * open inside their owning popup so using them keeps the popup open. */
+    toggleViewPopover(event: MouseEvent, popover: Popover): void {
         event.stopPropagation();
-        popover.toggle(event);
+        const wasOpen = popover.overlayVisible;
+        this.dismissViewPopover();
+        if (wasOpen) return;
+
+        popover.show(event);
+        this.openViewPopover = popover;
+        this.outsideViewPopoverClick = new AbortController();
+        const trigger = event.currentTarget as HTMLElement;
+        const doc = trigger.ownerDocument;
+        doc.addEventListener("pointerdown", outside => {
+            const target = outside.target;
+            if (!(target instanceof Node) || trigger.contains(target) || popover.container?.contains(target)) return;
+            this.dismissViewPopover();
+        }, {capture: true, signal: this.outsideViewPopoverClick.signal});
+    }
+
+    /** PrimeNG also closes popups on Escape. Ignore delayed hide events from an earlier popup. */
+    viewPopoverHidden(popover: Popover): void {
+        if (this.openViewPopover === popover && !popover.overlayVisible) {
+            this.outsideViewPopoverClick?.abort();
+            this.openViewPopover = undefined;
+        }
+    }
+
+    private dismissViewPopover(): void {
+        this.outsideViewPopoverClick?.abort();
+        this.openViewPopover?.hide();
+        this.openViewPopover = undefined;
     }
 
     /** Opens the selected tile-zero metadata layer and closes its picker. */
@@ -1140,31 +1118,6 @@ export class MapPanelComponent {
         return `background-select-${viewIndex}`;
     }
 
-    /** Returns the stable test id for one background enable switch. */
-    getBackgroundEnabledTestId(viewIndex: number): string {
-        return `background-enabled-${viewIndex}`;
-    }
-
-    /** Returns the stable test id for one tile-grid toolbar button. */
-    getTileGridButtonTestId(viewIndex: number): string {
-        return `tile-grid-button-${viewIndex}`;
-    }
-
-    /** Returns the stable test id for one tile-grid popover. */
-    getTileGridPopoverTestId(viewIndex: number): string {
-        return `tile-grid-popover-${viewIndex}`;
-    }
-
-    /** Returns the stable test id for one tile-grid enable switch. */
-    getTileGridEnabledTestId(viewIndex: number): string {
-        return `tile-grid-enabled-${viewIndex}`;
-    }
-
-    /** Returns the stable test id for one tile-grid mode option. */
-    getTileGridModeTestId(viewIndex: number, mode: TileGridMode): string {
-        return `tile-grid-mode-${mode}-${viewIndex}`;
-    }
-
     /** Returns the stable test id for one tile-grid level input. */
     getTileGridLevelTestId(viewIndex: number): string {
         return `tile-grid-level-${viewIndex}`;
@@ -1185,16 +1138,6 @@ export class MapPanelComponent {
         return `tile-grid-opacity-${viewIndex}`;
     }
 
-    /** Returns the stable test id for one background toolbar button. */
-    getBackgroundButtonTestId(viewIndex: number): string {
-        return `background-button-${viewIndex}`;
-    }
-
-    /** Returns the stable test id for one background settings popover. */
-    getBackgroundPopoverTestId(viewIndex: number): string {
-        return `background-popover-${viewIndex}`;
-    }
-
     /** Returns the stable test id for one background opacity slider. */
     getBackgroundOpacitySliderTestId(viewIndex: number): string {
         return `background-opacity-slider-${viewIndex}`;
@@ -1206,10 +1149,12 @@ export class MapPanelComponent {
         this.tileBordersEnabled[viewIndex] = this.mapService.maps.getViewTileBorderState(viewIndex);
     }
 
-    /** Sets the tile-grid overlay labeling mode. */
-    setTileGridMode(viewIndex: number, mode: TileGridMode) {
-        this.tileGridModes[viewIndex] = mode;
-        this.viewState.setViewTileGridMode(viewIndex, mode);
+    /** Off retains the last coordinate mode for the header's quick toggle. */
+    selectGridMode(viewIndex: number, mode: TileGridMode | "off") {
+        this.stateService.transaction(() => {
+            if (mode !== "off") this.viewState.setViewTileGridMode(viewIndex, mode);
+            this.setViewTileBorders(viewIndex, mode !== "off");
+        });
         this.refreshTileGridControls();
     }
 
@@ -1475,6 +1420,7 @@ export class MapPanelComponent {
 
     /** Keeps direct PrimeNG dialog closes, Escape, shortcuts, and the main-bar button in one state path. */
     protected setMapsPanelVisible(isVisible: boolean) {
+        if (!isVisible) this.dismissViewPopover();
         this.layerDialogVisible = isVisible;
         if (this.layout.mapsOpenState.getValue() !== isVisible) {
             this.layout.mapsOpenState.next(isVisible);

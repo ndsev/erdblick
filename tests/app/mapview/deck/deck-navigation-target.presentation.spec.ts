@@ -38,9 +38,11 @@ interface DeckViewTestInternals {
         bearing: number;
         maxPitch: number;
     };
-    lastCanvasCssSize?: { width: number; height: number };
-    clippedLayoutCanvasCssSize?: { width: number; height: number };
-    prepareForNavigation(): void;
+    canvasLayout: {
+        readonly cssSize?: {width: number; height: number};
+        rememberSize(width: number, height: number): void;
+        prepareForNavigation(): void;
+    };
 }
 
 interface MarkerTestInternals extends DeckViewTestInternals {
@@ -298,7 +300,7 @@ describe("Deck navigation target and layout", () => {
     it("centers explicit navigation in the visible area after the inspection dock clips the canvas", () => {
         const view = createView();
         const internals = view as unknown as DeckViewTestInternals;
-        internals.lastCanvasCssSize = { width: 1000, height: 700 };
+        internals.canvasLayout.rememberSize(1000, 700);
         const deck = installDeckMock(view, 1000, 700);
         const container = document.createElement("div");
         container.id = "canvas";
@@ -310,12 +312,11 @@ describe("Deck navigation target and layout", () => {
         const requestAnimationFrame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(17);
         try {
             view.prepareForLayoutResize({ width: 640, height: 700 });
-            expect(internals.clippedLayoutCanvasCssSize).toEqual({ width: 1000, height: 700 });
+            expect(internals.canvasLayout.cssSize).toEqual({ width: 1000, height: 700 });
 
-            internals.prepareForNavigation();
+            internals.canvasLayout.prepareForNavigation();
 
-            expect(internals.clippedLayoutCanvasCssSize).toBeUndefined();
-            expect(internals.lastCanvasCssSize).toEqual({ width: 640, height: 700 });
+            expect(internals.canvasLayout.cssSize).toEqual({ width: 640, height: 700 });
             expect(deck.setProps).toHaveBeenLastCalledWith({
                 width: 640,
                 height: 700,
@@ -340,7 +341,7 @@ describe("Deck navigation target and layout", () => {
             maxPitch: 85
         };
         const initialState = { ...internals.viewState };
-        internals.lastCanvasCssSize = { width: 1000, height: 700 };
+        internals.canvasLayout.rememberSize(1000, 700);
         const deck = installDeckMock(view, 1000, 700);
         const resizeCallbacks: FrameRequestCallback[] = [];
         const requestAnimationFrame = vi.spyOn(window, "requestAnimationFrame")
@@ -353,7 +354,7 @@ describe("Deck navigation target and layout", () => {
             view.prepareForLayoutResize({ width: 640, height: 700 });
 
             expect(internals.viewState).toEqual(initialState);
-            expect(internals.clippedLayoutCanvasCssSize).toEqual({ width: 1000, height: 700 });
+            expect(internals.canvasLayout.cssSize).toEqual({ width: 1000, height: 700 });
             expect(deck.setProps).toHaveBeenNthCalledWith(1, {
                 width: 1000,
                 height: 700,
@@ -364,7 +365,6 @@ describe("Deck navigation target and layout", () => {
 
             view.prepareForLayoutResize({ width: 1000, height: 700 });
             expect(internals.viewState).toEqual(initialState);
-            expect(internals.clippedLayoutCanvasCssSize).toBeUndefined();
             expect(deck.setProps).toHaveBeenNthCalledWith(2, {
                 width: 1000,
                 height: 700,

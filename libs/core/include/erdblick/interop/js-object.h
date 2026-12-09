@@ -11,7 +11,7 @@
 #include "nlohmann/json.hpp"
 #endif
 
-namespace mapget { class FeatureId; }
+namespace mapget { class FeatureId; struct ShapePointSampleLocator; }
 
 namespace erdblick
 {
@@ -71,6 +71,9 @@ struct JsValue
      * subsequent target-map locate preserves both their value and their type.
      */
     static JsValue fromFeatureId(mapget::FeatureId const& reference);
+
+    /** A pick and its matching inspection row export the same source locator. */
+    static JsValue fromSampleLocator(mapget::ShapePointSampleLocator const& locator);
 
     /**
      * Construct an Object as a new JS or JSON dictionary with provided initializers.

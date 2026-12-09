@@ -683,7 +683,7 @@ describe("McpActionService", () => {
         ["app.preferences.navigation", { zoomStep: 0.2, featureZoomClearance: 12 }],
         ["app.preferences.inspection", { limit: 8, drillPickRadius: 4, expandByDefault: true, varyColors: false, varyOutlines: true, varyStriping: true }],
         ["app.preferences.hover", { enabled: true, fields: [{ expression: "a.b", customExpression: false, displayKey: "B" }] }],
-        ["app.preferences.rendering", { antialiasing: false, semanticCompositing: false, contactShading: false, tileLimit: 1024, renderWorkers: 2 }],
+        ["app.preferences.rendering", { symbolScale: 1.5, antialiasing: false, semanticCompositing: false, contactShading: false, tileLimit: 1024, renderWorkers: 2 }],
         ["app.marker", { enabled: true, position: { lon: 11, lat: 48, alt: 12 } }],
         ["app.viewSync", ["lay"]]
     ])("round-trips %s through the normal state owner", (control, value) => {

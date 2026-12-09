@@ -9,6 +9,7 @@ import { z } from "zod";
 import { DEFAULT_EM_HEIGHT, DEFAULT_EM_WIDTH } from "../layout/layout.model";
 import { Boolish } from "../appstate/appstate.model";
 import { AppStateService } from "../appstate/appstate.service";
+import { persistedInspectionFeatures } from "./feature-identity.model";
 import {
     DEFAULT_DRILL_PICK_RADIUS,
     DEFAULT_HOVER_LABEL_FIELDS,
@@ -43,12 +44,12 @@ export class InspectionState {
         defaultValue: [],
         schema: z.array(z.string()),
         toStorage: (value: InspectionPanelModel<TileFeatureId>[]) => {
-            return value.map((state) => {
+            return this.persistedSelection(value).map((state) => {
                 let s = `${state.id}~${state.locked ? 1 : 0}${state.focused ? "f" : ""}~`;
                 if (state.sourceData) {
                     s += `${state.sourceData.mapTileKey}~${state.sourceData.address ?? ""}~`;
                 }
-                s += `${state.features.map((id) => `${id.mapTileKey}~${id.featureId}`).join("~")}~`;
+                s += `${state.features.map(id => `${id.mapTileKey}~${id.featureId}`).join("~")}~`;
                 // Remove # character from hex color
                 const color = state.color.startsWith("#") ? state.color.slice(1) : state.color;
                 s += `${state.size[0]}:${state.size[1]}~${color}~${state.undocked ? 1 : 0}`;
@@ -111,7 +112,7 @@ export class InspectionState {
 
                 result.push(newPanelState);
             }
-            return result;
+            return this.persistedSelection(result);
         },
         urlParamName: "sel",
         urlIncludeInVisualizationOnly: false
@@ -217,6 +218,11 @@ export class InspectionState {
             })
         ])
     });
+
+    /** URL and storage codecs share this boundary. In-session picks retain their exact reading. */
+    persistedSelection(panels: InspectionPanelModel<TileFeatureId>[]) {
+        return panels.map(panel => ({...panel, features: persistedInspectionFeatures(panel.features)}));
+    }
 
     get selection() {
         return this.selectionState.getValue();

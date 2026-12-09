@@ -167,31 +167,78 @@
   }
 }
 
-.tile-grid-popover,
-.background-settings-popover {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75em;
-  min-width: 13rem;
-  padding: 0.25em;
+.p-popover.map-display-popover {
+  margin: 0;
+  --pointer-x: var(--pointer-offset);
+  --pointer-y: -0.5px;
+  &::before, &::after { display: none; }
+
+  // The two outer edges of this square continue the popup border into its pointer.
+  .map-display-pointer {
+    position: absolute;
+    pointer-events: none;
+    left: var(--pointer-x);
+    top: var(--pointer-y);
+    width: 0.65rem;
+    height: 0.65rem;
+    background: var(--p-popover-background);
+    border: solid var(--p-popover-border-color);
+    border-width: 1px 0 0 1px;
+    transform: translate(-50%, -50%) rotate(var(--pointer-rotation, 45deg));
+  }
+
+  &[data-placement='above'] {
+    --pointer-y: calc(100% + 0.5px);
+    --pointer-rotation: 225deg;
+  }
+  &[data-placement='right'] {
+    --pointer-x: -0.5px;
+    --pointer-y: var(--pointer-offset);
+    --pointer-rotation: -45deg;
+  }
+  &[data-placement='left'] {
+    --pointer-x: calc(100% + 0.5px);
+    --pointer-y: var(--pointer-offset);
+    --pointer-rotation: 135deg;
+  }
+
+  &[data-constrained] .p-popover-content {
+    max-height: var(--menu-height);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
-.tile-grid-toggle-row,
-.tile-grid-mode-row,
+.map-display-settings {
+  display: grid;
+  gap: 0.65rem;
+  width: min(18rem, calc(100vw - 3rem));
+  padding: 0.25em;
+
+  // The thumb is centred on the track endpoint at minimum and maximum.
+  p-slider { margin-inline: calc(var(--p-slider-handle-width) / 2); }
+}
+
+.map-display-section {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--p-content-border-color);
+
+  > .map-header-switch-row:first-child > :is(label, span) { font-weight: 600; }
+}
+
+.map-header-switch-row,
 .tile-grid-level-row,
-.tile-grid-appearance-row,
-.background-toggle-row,
-.background-opacity-row,
-.background-details {
+.map-appearance-row {
   display: flex;
   align-items: center;
   gap: 0.75em;
 }
 
-.tile-grid-toggle-row,
-.tile-grid-mode-row,
-.tile-grid-level-row,
-.background-toggle-row {
+.map-header-switch-row,
+.tile-grid-level-row {
   justify-content: space-between;
 }
 
@@ -237,67 +284,43 @@
   }
 }
 
-.tile-grid-appearance-row {
-  .tile-grid-color-picker,
-  .tile-grid-color-picker .p-colorpicker,
-  .tile-grid-color-picker .p-colorpicker input,
-  .tile-grid-color-picker .p-colorpicker-preview {
+.map-appearance-row {
+  p-colorpicker, .p-colorpicker-preview {
     flex: 0 0 auto;
     height: 1.5em;
     width: 1.5em;
   }
 
-  .tile-grid-opacity-value {
-    min-width: 2.75rem;
+  .p-colorpicker-preview { border: 1px solid var(--p-form-field-border-color); }
+
+  .opacity-value {
+    width: 2.75rem;
+    font-variant-numeric: tabular-nums;
     font-size: 0.85rem;
     font-weight: 600;
   }
 
-  .tile-grid-opacity-slider {
-    flex: 1 1 auto;
+  p-slider { flex: 1 1 auto; min-width: 0; }
+}
+
+.grid-mode-select {
+  .p-togglebutton {
+    width: 3rem;
     min-width: 0;
+    padding: 0.12rem;
   }
+  .p-togglebutton-content { padding: 0.15rem 0.25rem; }
 }
+.map-display-section .background-layer-select { width: 100%; }
 
-.tile-grid-radio-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.75em;
-}
-
-.tile-grid-radio-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3em;
-}
-
-.background-settings-popover {
-  width: 16rem;
-
-  .background-layer-select {
-    width: 100%;
-  }
-
-  .background-opacity-row {
-    align-items: center;
-  }
-
-  .background-opacity-value {
-    min-width: 2.75rem;
-    font-size: 0.85rem;
-    font-weight: 600;
-  }
-
-  .background-opacity-slider {
-    flex: 1 1 auto;
-  }
-
-  .background-details {
-    align-items: flex-start;
-    color: var(--p-surface-500);
-    font-size: 0.8rem;
-    line-height: 1.3;
-  }
+.map-display-settings .map-display-more {
+  justify-self: stretch;
+  min-height: 1.75rem;
+  padding-block: 0.125rem;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  --p-button-text-primary-color: var(--p-primary-active-color);
+  --p-button-text-primary-hover-background: color-mix(in srgb, currentColor 16%, transparent);
+  --p-button-text-primary-active-background: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 .background-option {

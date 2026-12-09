@@ -985,7 +985,7 @@ export class MapDataService implements AppActionContributor {
         }
     }
 
-    /** Copies one view's background-layer selection and opacity to the other views. */
+    /** Copies imagery, opacity and base colour when the user synchronizes layers. */
     syncBackgroundSettingsFromView(viewIndex: number): boolean {
         const numViews = this.viewSettings.numViews;
         if (viewIndex < 0 || viewIndex >= numViews) {
@@ -998,8 +998,9 @@ export class MapDataService implements AppActionContributor {
                 continue;
             }
             const targetBackground = this.viewSettings.getBackgroundState(targetIndex);
-            if (targetBackground.layerId !== sourceBackground.layerId || targetBackground.opacity !== sourceBackground.opacity) {
-                this.viewSettings.setBackgroundState(targetIndex, sourceBackground.layerId, sourceBackground.opacity);
+            if (targetBackground.layerId !== sourceBackground.layerId || targetBackground.opacity !== sourceBackground.opacity ||
+                targetBackground.color !== sourceBackground.color) {
+                this.viewSettings.setBackgroundState(targetIndex, sourceBackground.layerId, sourceBackground.opacity, sourceBackground.color);
                 changed = true;
             }
         }

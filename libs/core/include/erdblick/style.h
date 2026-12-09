@@ -1,5 +1,7 @@
 #pragma once
 
+#include "string-hash.h"
+
 #include <cstdint>
 #include "buffer.h"
 #include "rule.h"
@@ -51,6 +53,9 @@ struct FeatureStyleOption
     NativeJsValue defaultValue_;
     std::string description_;
     bool internal_ = false;
+    /** True when a point rule names this Boolean option in selected-feature-option.
+     * Enabling it moves that rule's coverage from the viewport to the inspected features. */
+    bool restrictsPointRulesToSelection_ = false;
 
     /** Convert a persisted string value into the option's typed runtime representation. */
     template <class LambdaT>
@@ -147,6 +152,16 @@ public:
     /** Return the structured validation report from the last parse. */
     [[nodiscard]] NativeJsValue validationReport() const;
 
+    /**
+     * Describe the source geometries painted by the ordinary feature rules in this view.
+     * The Maps & Styles vertex toggle unions these selectors across enabled sheets so
+     * coincident paints request one set of vertex handles. Each selector carries its
+     * host type, geometry type mask, optional geometry name and host predicate.
+     * Rule order, first-of exclusions, local options and the current LOD determine
+     * visibility. Hover and point styles contribute their own separate graphics.
+     */
+    std::string geometryDisplaySelectors(std::string const& featureTypesJson, std::string const& optionsJson, uint8_t lod) const;
+
     /** Return the rules in source order. */
     [[nodiscard]] const std::vector<FeatureStyleRule>& rules() const;
 
@@ -218,34 +233,6 @@ private:
         std::array<std::array<RuleIndexList, kLodCount>, kHighlightModeCount> byModeAndLod{};
     };
 
-    /** Heterogeneous hash for the feature-type cache. */
-    struct TransparentStringHash {
-        using is_transparent = void;
-        size_t operator()(std::string_view value) const noexcept {
-            return std::hash<std::string_view>{}(value);
-        }
-        size_t operator()(std::string const& value) const noexcept {
-            return std::hash<std::string_view>{}(value);
-        }
-    };
-
-    /** Heterogeneous equality predicate for the feature-type cache. */
-    struct TransparentStringEqual {
-        using is_transparent = void;
-        bool operator()(std::string const& lhs, std::string const& rhs) const noexcept {
-            return lhs == rhs;
-        }
-        bool operator()(std::string_view lhs, std::string_view rhs) const noexcept {
-            return lhs == rhs;
-        }
-        bool operator()(std::string const& lhs, std::string_view rhs) const noexcept {
-            return std::string_view(lhs) == rhs;
-        }
-        bool operator()(std::string_view lhs, std::string const& rhs) const noexcept {
-            return lhs == std::string_view(rhs);
-        }
-    };
-
     std::vector<FeatureStyleRule> rules_;
     std::vector<FeatureStyleOption> options_;
     std::vector<FeatureStylePreset> presets_;
@@ -259,7 +246,7 @@ private:
     std::optional<std::array<uint32_t, kLodCount - 1U>> lodThresholds_;
     uint32_t highlightModeMask_ = 0;
     std::array<std::optional<InteractionEffect>, 2> interactionEffects_{};
-    mutable std::unordered_map<std::string, RuleIndexCacheEntry, TransparentStringHash, TransparentStringEqual>
+    mutable std::unordered_map<std::string, RuleIndexCacheEntry, TransparentStringHash, std::equal_to<>>
         ruleIndicesByTypeCache_;
 };
 

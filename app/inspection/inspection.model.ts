@@ -23,10 +23,26 @@ export const DEFAULT_HIGHLIGHT_COLORS = [
     "#58cf08"
 ]
 
+/** Click target metadata emitted by C++ for propagated scalar value pills. */
+export interface InspectionValueBubble {
+    label: string;
+    targetNodeId?: string;
+    hoverTargetNodeId?: string;
+    kind?: string;
+    colorKey?: string;
+    children?: InspectionValueBubble[];
+}
+
 /** Canonical frontend selection identity for one feature inside one map tile. */
 export interface TileFeatureId {
     featureId: string;
     mapTileKey: string;
+}
+
+/** The picked row or inspection snapshot can supply the original vertex without a backend request.
+ * Only mapTileKey and featureId belong to a persisted selection. */
+export interface HoveredFeature extends TileFeatureId {
+    vertexPosition?: [number, number, number];
 }
 
 /** One ordered SIMFIL field shown in the map feature-hover popover. */
@@ -70,6 +86,8 @@ export interface InspectionPanelModel<FeatureRepresentation> {
 
     /** Runtime-only marker used while feature identities are resolving into inspectable wrappers. */
     loading?: boolean;
+    /** Exact vertex selections whose original source partition could no longer be opened. */
+    unavailablePoints?: string[];
 
     /** Runtime-only failed resolution; saved identities remain in InspectionState. */
     resolutionFailure?: {message: string; targets: TileFeatureId[]; catalogSignature: string};

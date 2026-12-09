@@ -409,8 +409,9 @@ rules: [{geometry: [point]}]
             } as any);
             return 'Team/Search';
         });
+        const quotaError = new DOMException('Quota exceeded', 'QuotaExceededError');
         vi.spyOn(service, 'saveImportedStyles').mockImplementation(() => {
-            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+            throw quotaError;
         });
         vi.spyOn(console, 'error').mockImplementation(() => { });
         const reapply = vi.spyOn(service, 'reapplyStyle');
@@ -421,7 +422,10 @@ rules: [{geometry: [point]}]
         expect(service.state.getStyleVisibility('Team/Search', true)).toBe(true);
         expect(wasmStyle.delete).toHaveBeenCalledOnce();
         expect(reapply).not.toHaveBeenCalled();
-        expect(infoService.showError).toHaveBeenCalledWith(expect.stringContaining('No style was created'));
+        expect(infoService.showError).toHaveBeenCalledWith(
+            expect.stringContaining('No style was created'),
+            {cause: quotaError}
+        );
     });
 
     it('ignores the retired imported-style persistence envelope', () => {

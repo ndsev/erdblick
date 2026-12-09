@@ -9,6 +9,7 @@ import type { PointCloudRenderPolicy } from "../point-cloud-policy.model";
 import {
     formatFeatureInspectionTarget,
     parseFeatureInspectionTarget,
+    stripShapePointSample,
     type FeaturePickIdentity,
     type FeaturePickTarget
 } from "../../inspection/feature-identity.model";
@@ -29,7 +30,7 @@ import {
 import {
     GpuScene,
     type GpuSceneApplyResult,
-    type GpuScenePickReference,
+    type GpuScenePickReference, type GpuScenePickResolver,
     type GpuSceneRenderReservation
 } from "./gpu-scene.visualization";
 import type { GpuSceneMaskController } from "./gpu-scene-mask.controller";
@@ -58,6 +59,8 @@ interface DeckScene {
 }
 
 interface GpuPickSubset {
+    numEntries(): number;
+    channelSchema(ordinal: number): {scope: string; entryCount: number} | undefined;
     resolvePick(
         channelOrdinal: number,
         entryOrdinal: number,
@@ -66,11 +69,34 @@ interface GpuPickSubset {
     findPickReferences(
         featureId: string,
         scope: string,
-        entryIndex: number,
-        validityIndex: number
+        entryIndex: bigint,
+        validityIndex: bigint
+    ): GpuScenePickReference[];
+    findShapePointPickReferences(
+        featureId: string,
+        geometryOrdinal: number,
+        pointIndex: number,
+        sourceId: string
+    ): GpuScenePickReference[];
+    findShapePointSamplePickReferences(
+        featureId: string, geometryOrdinal: number, pointIndex: number, sourceId: string,
+        attributeIndex: number, fieldName: string, candidateIndex: number
     ): GpuScenePickReference[];
     delete(): void;
 }
+
+/** Bytes used by one installed GPU packet, with the catalog needed to decode its dictionary. */
+interface SubsetPickSnapshot {
+    readonly blob: Uint8Array;
+    readonly valueVersion: number;
+    readonly catalogRevision: number;
+    /** False for foreign or mixed rows; classify local subsets only when picked. */
+    singleLocalFeatureChannel?: boolean;
+    lastFeatureRow?: {featureId: string; reference: GpuScenePickReference};
+}
+
+// A point-cloud worker can release the full subset after supplying compact pick identities.
+type GpuPickSource = SubsetPickSnapshot | readonly PointCloudPickResult[];
 
 const FLAT_2D_MODEL_MATRIX = new Matrix4().scale([1, 1, 0]);
 const UNSELECTABLE = 0xffffffff;
@@ -78,8 +104,9 @@ const UNSELECTABLE = 0xffffffff;
 /**
  * One logical Deck visualization for one independently owned TileSubsetLayer.
  *
- * Workers resolve compact pick identities while they own the exact parsed
- * subset. The main thread retains only raw immutable bytes and render output.
+ * Each installed packet retains the subset bytes that its picks address. The
+ * first interaction decodes those bytes on the main thread. Point-cloud workers
+ * return compact identities so the packet can release its full point payload.
  */
 export class TileSubsetLayerVisualization {
     readonly visualizationId: string;
@@ -92,17 +119,21 @@ export class TileSubsetLayerVisualization {
     private requestedSignature = "";
     private failedSignature = "";
     private disposed = false;
+    private gpuPicksRetired = false;
     private pointCloud: PointCloudRenderPolicy | undefined;
     private pointCloudScale: number | null = null;
     private sceneHandle: IRenderSceneHandle | null = null;
     private sceneRevision = 0;
     private lod: number;
     private lineSimplificationToleranceMeters: number;
+    private digitizationDirection = false;
+    private readonly canDrawLineArrows: boolean;
     private readonly reportedRuntimeIssueIds = new Set<string>();
     private readonly pendingIconUris = new Set<string>();
     private readonly failedIconUris = new Set<string>();
     private pickSubset: GpuPickSubset | null = null;
     private pickSubsetValueVersion = -1;
+    private pickSubsetCatalogRevision = -1;
 
     /** Retain one immutable tile subset and its stable scene contribution identity. */
     constructor(
@@ -128,6 +159,10 @@ export class TileSubsetLayerVisualization {
             owner,
             state
         );
+        // Original-vertex markers and tangents use their own paints. This view
+        // switch can affect feature, validity and relation lines on the same tile.
+        this.canDrawLineArrows = owner.filterPlan.channels.some(channel =>
+            channel.scope !== "shapepoint" && channel.scope !== "shapepoint-attribute");
         this.lod = lod;
         this.lineSimplificationToleranceMeters =
             lineSimplificationToleranceMeters;
@@ -182,6 +217,15 @@ export class TileSubsetLayerVisualization {
         this.renderService.cancel(this.visualizationId);
         this.renderedSignature = "";
         this.requestedSignature = "";
+    }
+
+    /** Keep the installed tile visible while its local arrow paint is rebuilt. */
+    setDigitizationDirection(enabled: boolean): void {
+        if (this.canDrawLineArrows && this.digitizationDirection !== enabled) {
+            this.digitizationDirection = enabled;
+            this.renderedSignature = "";
+            this.requestedSignature = "";
+        }
     }
 
     /** Rerender changed line detail without tearing down the installed GLTF asset. */
@@ -260,6 +304,7 @@ export class TileSubsetLayerVisualization {
             `${this.state.mapTileKey}:${this.state.valueVersion}`,
             this.owner.plannedLod,
             this.lineSimplificationToleranceMeters,
+            this.digitizationDirection,
             JSON.stringify(this.pointCloud),
             this.owner.style.id,
             this.owner.renderStyleKey,
@@ -276,12 +321,20 @@ export class TileSubsetLayerVisualization {
             return false;
         this.requestedSignature = signature;
         const valueVersion = this.state.valueVersion;
+        const subsetBlob = this.state.subsetBlob!;
+        const catalogRevision = this.owner.mapInfo.mapMetadataGeneration(this.state.mapId);
         const sceneRevision = this.sceneRevision;
         const startedAt = performance.now();
-        // Each installed GPU revision keeps its own identities. Populate them
-        // during preparation, before packet admission can resolve any picks.
-        let pointCloudPicks: readonly PointCloudPickResult[] | undefined =
-            this.pointCloud ? [] : undefined;
+        // The old packet stays interactive while its replacement is being prepared.
+        // Its row ordinals continue to address the snapshot that produced it.
+        const dependencies = this.state.dependencies;
+        let pickSource: GpuPickSource = this.pointCloud ? [] : {
+            blob: subsetBlob, valueVersion, catalogRevision,
+            singleLocalFeatureChannel: dependencies.length === 1 &&
+                dependencies[0].sourceTileKey === this.state.mapTileKey ? undefined : false
+        };
+        const picksAvailable = () => !this.gpuPicksRetired &&
+            catalogRevision === this.owner.mapInfo.mapMetadataGeneration(this.state.mapId);
         const reservation = scene.prepareRender(
             `${this.viewIndex}:${nativeOrigin
                 ? this.state.mapTileKey
@@ -293,9 +346,9 @@ export class TileSubsetLayerVisualization {
                 styleOrder: this.owner.styleOrder,
                 lod: this.lod,
                 resolvePick: reference =>
-                    this.resolveGpuPick(reference, pointCloudPicks),
+                    picksAvailable() ? this.resolveGpuPick(reference, pickSource) : undefined,
                 findPickReferences: targetFeatureId =>
-                    this.findGpuPickReferences(targetFeatureId, pointCloudPicks)
+                    picksAvailable() ? this.findGpuPickReferences(targetFeatureId, pickSource) : []
             }]
         );
         const contribution = reservation.contributions[0];
@@ -324,12 +377,12 @@ export class TileSubsetLayerVisualization {
                     activationToken: contribution.activationToken
                 },
                 mapId: this.state.mapId,
-                catalogRevision: this.owner.mapInfo.mapMetadataGeneration(this.state.mapId),
+                catalogRevision,
                 dataSourceInfoBlob,
                 schemas: this.owner.mapInfo.getSchemaArtifacts([this.state.mapId]),
                 stringPoolId,
                 fieldDictBlob,
-                subsetBlob: this.state.subsetBlob!,
+                subsetBlob,
                 inputGeometryVertexCount: this.state.geometryVertexCount,
                 styleKey: this.owner.renderStyleKey,
                 styleSource: this.owner.style.source,
@@ -337,6 +390,7 @@ export class TileSubsetLayerVisualization {
                 lod: this.owner.plannedLod,
                 lineSimplificationToleranceMeters:
                     this.lineSimplificationToleranceMeters,
+                digitizationDirection: this.digitizationDirection,
                 pointCloud: this.pointCloud
             }, packet => {
                 if (!this.isRenderCurrent(
@@ -372,8 +426,8 @@ export class TileSubsetLayerVisualization {
                         "Subset renderer returned an invalid geometry anchor."
                     );
                 }
-                if (pointCloudPicks !== undefined) {
-                    pointCloudPicks = buffers.bridge.pointCloudPicks ?? [];
+                if (!("blob" in pickSource)) {
+                    pickSource = buffers.bridge.pointCloudPicks ?? [];
                 }
                 scene.resolveRenderOrigin(reservation, origin);
                 this.coordinateOrigin = origin;
@@ -589,6 +643,7 @@ export class TileSubsetLayerVisualization {
         const preservedIdentity = preserveContribution && sceneHandle
             ? this.contributionIdentity(this.state)
             : null;
+        this.gpuPicksRetired = preservedIdentity === null;
         this.renderService.cancel(this.visualizationId);
         const registry = sceneHandle ? this.registry(sceneHandle) : null;
         this.gltfPresentation.destroy(registry);
@@ -606,6 +661,7 @@ export class TileSubsetLayerVisualization {
         this.pickSubset?.delete();
         this.pickSubset = null;
         this.pickSubsetValueVersion = -1;
+        this.pickSubsetCatalogRevision = -1;
         this.pendingIconUris.clear();
         this.failedIconUris.clear();
         this.sceneHandle = null;
@@ -648,8 +704,7 @@ export class TileSubsetLayerVisualization {
         );
         const preparedGltf = await this.gltfPresentation.prepare(
             result.bridge,
-            (sceneHandle.scene as DeckScene | undefined)?.device ?? null,
-            origin
+            (sceneHandle.scene as DeckScene | undefined)?.device ?? null
         );
         if (this.disposed ||
             signature !== this.requestedSignature ||
@@ -755,32 +810,45 @@ export class TileSubsetLayerVisualization {
     /** Resolve one compact GPU tuple only after Deck reports an actual interaction. */
     private resolveGpuPick(
         reference: GpuScenePickReference,
-        pointCloudPicks?: readonly PointCloudPickResult[]
-    ): FeaturePickIdentity | readonly FeaturePickIdentity[] | undefined {
-        if (pointCloudPicks !== undefined) {
-            return this.featureIdsForPickResult(pointCloudPicks.find(pick =>
+        source: GpuPickSource
+    ): ReturnType<GpuScenePickResolver> {
+        const resolve = (row?: TileSubsetPickResult) => {
+            const identity = this.featureIdsForPickResult(row);
+            return typeof identity === "string" && row?.vertexPosition
+                ? {vertexId: identity, position: row.vertexPosition}
+                : identity;
+        };
+        if (!("blob" in source)) {
+            return resolve(source.find(pick =>
                 pick.channelOrdinal === reference.channelOrdinal &&
                 pick.entryOrdinal === reference.entryOrdinal &&
                 pick.endpointRole === reference.endpointRole));
         }
-        const subset = this.gpuPickSubset();
-        return subset
-            ? this.featureIdsForPickResult(subset.resolvePick(
-                reference.channelOrdinal,
-                reference.entryOrdinal,
-                reference.endpointRole
-            ))
-            : undefined;
+        return this.withGpuPickSubset(source, subset => {
+            const identity = resolve(subset.resolvePick(
+                reference.channelOrdinal, reference.entryOrdinal, reference.endpointRole));
+            if (typeof identity === "string" && reference.endpointRole === 0 && source.singleLocalFeatureChannel !== false) {
+                // /filter visits each local host once per feature channel. If this channel owns
+                // every row, its pointer tuple is the complete reverse lookup for that host.
+                if (source.singleLocalFeatureChannel === undefined) {
+                    const channel = subset.channelSchema(reference.channelOrdinal);
+                    source.singleLocalFeatureChannel = channel?.scope === "feature" &&
+                        channel.entryCount < 0xffffffff && channel.entryCount === subset.numEntries();
+                }
+                if (source.singleLocalFeatureChannel) source.lastFeatureRow = {featureId: identity, reference};
+            }
+            return identity;
+        });
     }
 
-    /** Locate packet tuples for one restored semantic target without scanning strings. */
+    /** Find all source rows for a mask; a restored target may need a full semantic lookup. */
     private findGpuPickReferences(
         targetFeatureId: string,
-        pointCloudPicks?: readonly PointCloudPickResult[]
+        source: GpuPickSource
     ): readonly GpuScenePickReference[] {
-        if (pointCloudPicks !== undefined) {
+        if (!("blob" in source)) {
             const target = parseFeatureInspectionTarget(targetFeatureId);
-            return pointCloudPicks.filter(pick => {
+            return source.filter(pick => {
                 if (target.scope === "relation" && pick.relationId) {
                     // A merged two-way identity contains both source descriptor
                     // ordinals. Mirror the native lookup for either endpoint.
@@ -797,47 +865,63 @@ export class TileSubsetLayerVisualization {
                 const ids = this.featureIdsForPickResult(pick);
                 const identities: readonly FeaturePickIdentity[] = ids === undefined ? []
                     : Array.isArray(ids) ? ids : [ids as FeaturePickIdentity];
-                return identities.some(id =>
-                    id === targetFeatureId);
+                return identities.some(id => id === targetFeatureId ||
+                    (target.scope === "shapepoint" && !target.sampleLocator &&
+                        typeof id === "string" && stripShapePointSample(id) === targetFeatureId));
             });
         }
-        const subset = this.gpuPickSubset();
-        if (!subset) {
-            return [];
-        }
         const target = parseFeatureInspectionTarget(targetFeatureId);
+        if (target.scope === "feature" && source.lastFeatureRow?.featureId === targetFeatureId) {
+            return [source.lastFeatureRow.reference];
+        }
+        if (target.scope === "shapepoint") {
+            const args = [target.baseFeatureId, target.geometryOrdinal, target.pointIndex, target.sourceId] as const;
+            const sample = target.sampleLocator;
+            return this.withGpuPickSubset(source, subset => sample
+                ? subset.findShapePointSamplePickReferences(...args, sample.attributeIndex, sample.fieldName, sample.candidateIndex)
+                : subset.findShapePointPickReferences(...args)) ?? [];
+        }
         const entryIndex = target.scope === "attribute"
             ? target.attributeIndex
             : target.scope === "relation"
                 ? target.relationIndex
                 : -1;
-        return subset.findPickReferences(
+        return this.withGpuPickSubset(source, subset => subset.findPickReferences(
             target.baseFeatureId,
             target.scope,
-            entryIndex,
-            target.scope === "feature"
-                ? -1
-                : target.validityIndex ?? -1
-        );
+            BigInt(entryIndex),
+            BigInt(target.scope === "feature" ? -1 : target.validityIndex ?? -1)
+        )) ?? [];
     }
 
-    /** Lazily parse and retain only an interacted immutable subset revision. */
-    private gpuPickSubset(): GpuPickSubset | null {
-        if (this.pickSubsetValueVersion === this.state.valueVersion) {
-            return this.pickSubset;
+    /** Keep one decoded model while the tile owner can release it on disposal. */
+    private withGpuPickSubset<T>(
+        snapshot: SubsetPickSnapshot,
+        read: (subset: GpuPickSubset) => T
+    ): T | undefined {
+        if (!this.disposed && this.pickSubsetValueVersion === snapshot.valueVersion &&
+            this.pickSubsetCatalogRevision === snapshot.catalogRevision) {
+            return this.pickSubset ? read(this.pickSubset) : undefined;
         }
         this.pickSubset?.delete();
         this.pickSubset = null;
-        this.pickSubsetValueVersion = this.state.valueVersion;
-        const blob = this.state.subsetBlob;
-        if (!blob) {
-            return null;
-        }
-        this.pickSubset = uint8ArrayToWasm(
+        const subset: GpuPickSubset | null = uint8ArrayToWasm(
             data => this.owner.mapInfo.tileLayerParser.readTileSubsetLayer(data),
-            blob
-        ) as unknown as GpuPickSubset | null;
-        return this.pickSubset;
+            snapshot.blob
+        );
+        if (this.disposed) {
+            // A style replacement can preserve this visible packet beyond its
+            // owner's lifetime. Release its temporary WASM model after the pick.
+            try {
+                return subset ? read(subset) : undefined;
+            } finally {
+                subset?.delete();
+            }
+        }
+        this.pickSubsetValueVersion = snapshot.valueVersion;
+        this.pickSubsetCatalogRevision = snapshot.catalogRevision;
+        this.pickSubset = subset;
+        return subset ? read(subset) : undefined;
     }
 
     /** Keep foreign references structural while formatting local inspection row suffixes. */
@@ -863,6 +947,20 @@ export class TileSubsetLayerVisualization {
         }
         if (!result.featureId) {
             return undefined;
+        }
+        if (result.scope === "shapepoint") {
+            if (result.geometryOrdinal === undefined || result.pointIndex === undefined ||
+                result.sourceId === undefined) {
+                return undefined;
+            }
+            return formatFeatureInspectionTarget({
+                scope: "shapepoint",
+                baseFeatureId: result.featureId,
+                geometryOrdinal: result.geometryOrdinal,
+                pointIndex: result.pointIndex,
+                sourceId: result.sourceId,
+                sampleLocator: result.sampleLocator
+            });
         }
         let featureId = result.featureId;
         const attributeIndex = result.attributeIndex;

@@ -9,7 +9,6 @@ import {
     tileGridLatToNormY,
     type TileGridLevelExtent,
     tileGridLonToNormX,
-    tileGridVisibleCellCount,
     wrapColumnIntoExtent
 } from "../tile-grid-visibility.util";
 import type { DeckLayerRegistry } from "./deck-layer-registry.util";
@@ -38,6 +37,27 @@ interface VisibleLayerRef {
     mapId: string;
     layerId: string;
 }
+
+/** Integer cell bounds determine the overlay geometry, including its world-wrap seam. */
+interface PublishedGridArea {
+    mode: TileGridMode;
+    extent: TileGridLevelExtent | null;
+}
+
+/** Check every input that determines the grid polygons and their shader coordinates. */
+function sameGridArea(previous: PublishedGridArea, mode: TileGridMode, next: TileGridLevelExtent | null): boolean {
+    const old = previous.extent;
+    if (previous.mode !== mode) {
+        return false;
+    }
+    if (!old || !next) {
+        return old === next;
+    }
+    return old.level === next.level && old.coversFullWorldX === next.coversFullWorldX &&
+        old.minCol === next.minCol && old.maxCol === next.maxCol &&
+        old.minRow === next.minRow && old.maxRow === next.maxRow;
+}
+
 /** Current view inputs, read only when a coalesced grid refresh actually runs. */
 export interface DeckTileOverlayFrame {
     viewport: Viewport;
@@ -45,6 +65,7 @@ export interface DeckTileOverlayFrame {
     level: number;
     autoLevel: boolean;
     lineColor: [number, number, number, number];
+    symbolScale: number;
     altitude: number;
     tileLimit: number;
     layers: readonly (VisibleLayerRef & {level: number})[];
@@ -56,14 +77,13 @@ export class DeckTileOverlay {
     private static readonly TILE_GRID_LAYER_KEY = "builtin/tile-grid";
     private static readonly TILE_STATE_LAYER_KEY = "builtin/tile-state";
     private static readonly TILE_OUTLINE_LAYER_KEY = "builtin/tile-outline";
-    private static readonly TILE_GRID_LINE_WIDTH_PX = 1.0;
     private static readonly TILE_GRID_MAX_VISIBLE_CELLS = 16 * 1024;
     private static readonly TILE_GRID_DATA_REFRESH_DEBOUNCE_MS = 250;
     private static readonly TILE_STATE_ERROR_COLOR: [number, number, number, number] = [225, 45, 45, 105];
     private static readonly TILE_STATE_EMPTY_COLOR: [number, number, number, number] = [122, 126, 133, 64];
 
-    private tileGridLayerKeys = new Set<string>();
-    private tileStateLayerKeys = new Set<string>();
+    private gridLine: (PublishedGridArea & {layerKey: string; color: number[]; symbolScale: number}) | null = null;
+    private readonly stateRasters = new Map<string, PublishedGridArea & {cells: Uint8Array}>();
     private tileGridOverlayUpdateRaf: number | null = null;
     private tileGridOverlayDataRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     private frame: DeckTileOverlayFrame | null = null;
@@ -85,7 +105,7 @@ export class DeckTileOverlay {
     destroy(): void {
         this.destroyed = true;
         this.cancelScheduling();
-        this.removeTileGridLayers();
+        this.removeTileGridLayer();
         this.removeTileStateLayers();
         this.layerRegistry.remove(DeckTileOverlay.TILE_OUTLINE_LAYER_KEY);
         this.frame = null;
@@ -132,7 +152,7 @@ export class DeckTileOverlay {
     private updateTileGridOverlay(): void {
         this.frame = this.readFrame();
         if (!this.frame) {
-            this.removeTileGridLayers();
+            this.removeTileGridLayer();
             this.removeTileStateLayers();
             return;
         }
@@ -154,31 +174,22 @@ export class DeckTileOverlay {
                 DeckTileOverlay.TILE_GRID_MAX_VISIBLE_CELLS,
                 this.frame!.mode
             );
-        this.updateTileGridLayers([effectiveGridLevel], viewport);
+        this.updateTileGridLayer(effectiveGridLevel, viewport);
     }
 
-    /** Reconciles the line-only grid overlay layers for the requested levels. */
-    private updateTileGridLayers(levels: number[], viewport: Viewport): void {
-        const nextLayerKeys = new Set<string>();
-        levels.forEach((level, index) => {
-            const layerKey = `${DeckTileOverlay.TILE_GRID_LAYER_KEY}/${level}`;
-            const layer = this.createTileGridLayer(level, viewport, layerKey);
-            this.layerRegistry.upsert(layerKey, layer, 325 + index);
-            nextLayerKeys.add(layerKey);
-        });
-        for (const key of this.tileGridLayerKeys) {
-            if (!nextLayerKeys.has(key)) {
-                this.layerRegistry.remove(key);
-            }
+    /** Deck projects the existing grid as the camera moves. Replace it when the cells or paint change. */
+    private updateTileGridLayer(level: number, viewport: Viewport): void {
+        const {mode, lineColor, symbolScale} = this.frame!;
+        const extent = tileGridExtentForLevel(level, viewport, mode);
+        const layerKey = `${DeckTileOverlay.TILE_GRID_LAYER_KEY}/${level}`;
+        const previous = this.gridLine;
+        if (previous?.layerKey === layerKey && sameGridArea(previous, mode, extent) &&
+            symbolScale === previous.symbolScale && lineColor.every((channel, i) => channel === previous.color[i])) {
+            return;
         }
-        this.tileGridLayerKeys = nextLayerKeys;
-    }
-
-    /** Creates one shader-driven tile-grid line layer for a specific level. */
-    private createTileGridLayer(level: number, viewport: Viewport, layerId: string): TileGridOverlayLayer {
-        const overlayGeometry = this.tileGridOverlayGeometry(level, viewport);
-        return new TileGridOverlayLayer({
-            id: layerId,
+        const overlayGeometry = this.tileGridOverlayGeometry(level, extent);
+        const layer = new TileGridOverlayLayer({
+            id: layerKey,
             data: overlayGeometry.data,
             getPolygon: (datum: TileGridOverlayDatum) => datum.polygon,
             getFillColor: [0, 0, 0, 0],
@@ -195,9 +206,14 @@ export class DeckTileOverlay {
             subdivisionX: overlayGeometry.subdivisionX,
             subdivisionY: overlayGeometry.subdivisionY,
             lineColor: this.frame!.lineColor,
-            lineWidthPixels: DeckTileOverlay.TILE_GRID_LINE_WIDTH_PX,
+            lineWidthPixels: symbolScale,
             parameters: DECK_OVERLAY_PARAMETERS
         });
+        this.layerRegistry.upsert(layerKey, layer, 325);
+        if (previous && previous.layerKey !== layerKey) {
+            this.layerRegistry.remove(previous.layerKey);
+        }
+        this.gridLine = {mode, extent, layerKey, symbolScale, color: [...lineColor]};
     }
 
     /** Rebuilds the raster tile-state overlays that color error/empty cells behind the grid lines. */
@@ -207,48 +223,41 @@ export class DeckTileOverlay {
     ): void {
         const visibleLayersByLevel = this.visibleMapLayersByLevel(levels);
         const nextLayerKeys = new Set<string>();
-        const tileLimitPerView = this.frame!.tileLimit;
-        for (const level of levels) {
-            if (tileGridVisibleCellCount(level, viewport, this.frame!.mode) >
-                DeckTileOverlay.TILE_GRID_MAX_VISIBLE_CELLS) {
+        const {mode, tileLimit} = this.frame!;
+        for (const [level, visibleLayers] of visibleLayersByLevel) {
+            const extent = tileGridExtentForLevel(level, viewport, mode);
+            if (!extent || extent.width * extent.height > DeckTileOverlay.TILE_GRID_MAX_VISIBLE_CELLS) {
                 continue;
             }
-            const visibleLayers = visibleLayersByLevel.get(level) ?? [];
-            if (!visibleLayers.length) {
-                continue;
-            }
-            const extent = tileGridExtentForLevel(level, viewport, this.frame!.mode);
-            if (!extent) {
-                continue;
-            }
-
-            const pixels = new Uint8ClampedArray(extent.width * extent.height * 4);
-            const visibleTileIds = coreLib.getTileIds(viewport, level, tileLimitPerView) as number[];
-            for (const tileId of visibleTileIds) {
-                const stateKind = this.tileStateKindForTile(tileId, visibleLayers);
-                if (stateKind === 0) {
+            const tileIds = coreLib.getTileIds(viewport, level, tileLimit) as number[];
+            let cells: Uint8Array | undefined;
+            for (const tileId of tileIds) {
+                const kind = this.tileStateKindForTile(tileId, visibleLayers);
+                if (!kind) {
                     continue;
                 }
                 const cell = this.tileGridCellForTile(tileId, extent);
                 if (!cell) {
                     continue;
                 }
-                const pixelIndex = (cell.row * extent.width + cell.col) * 4;
-                if (stateKind === TILE_STATE_KIND_ERROR) {
-                    pixels[pixelIndex + 0] = DeckTileOverlay.TILE_STATE_ERROR_COLOR[0];
-                    pixels[pixelIndex + 1] = DeckTileOverlay.TILE_STATE_ERROR_COLOR[1];
-                    pixels[pixelIndex + 2] = DeckTileOverlay.TILE_STATE_ERROR_COLOR[2];
-                    pixels[pixelIndex + 3] = DeckTileOverlay.TILE_STATE_ERROR_COLOR[3];
-                } else if (stateKind === TILE_STATE_KIND_EMPTY) {
-                    pixels[pixelIndex + 0] = DeckTileOverlay.TILE_STATE_EMPTY_COLOR[0];
-                    pixels[pixelIndex + 1] = DeckTileOverlay.TILE_STATE_EMPTY_COLOR[1];
-                    pixels[pixelIndex + 2] = DeckTileOverlay.TILE_STATE_EMPTY_COLOR[2];
-                    pixels[pixelIndex + 3] = DeckTileOverlay.TILE_STATE_EMPTY_COLOR[3];
-                }
+                cells ??= new Uint8Array(extent.width * extent.height);
+                cells[cell.row * extent.width + cell.col] = kind;
+            }
+            if (!cells) {
+                continue;
             }
 
-            const imageData = new ImageData(pixels, extent.width, extent.height);
+            // Compare the final cell colors. Multiple source tiles can land in one
+            // projected cell and their priority can change as the camera moves.
             const layerKey = `${DeckTileOverlay.TILE_STATE_LAYER_KEY}/${level}`;
+            nextLayerKeys.add(layerKey);
+            const previous = this.stateRasters.get(layerKey);
+            if (previous && sameGridArea(previous, mode, extent) &&
+                cells.every((kind, i) => kind === previous.cells[i])) {
+                continue;
+            }
+
+            const imageData = this.tileStateImage(extent, cells);
             const overlayGeometry = this.tileStateOverlayGeometry(extent);
             const layer = new TileGridStateOverlayLayer({
                 id: layerKey,
@@ -267,16 +276,32 @@ export class DeckTileOverlay {
                 parameters: DECK_OVERLAY_PARAMETERS
             });
             this.layerRegistry.upsert(layerKey, layer, 300);
-            nextLayerKeys.add(layerKey);
+            this.stateRasters.set(layerKey, {mode, extent, cells});
         }
 
-        for (const key of this.tileStateLayerKeys) {
+        for (const key of this.stateRasters.keys()) {
             if (!nextLayerKeys.has(key)) {
                 this.layerRegistry.remove(key);
+                this.stateRasters.delete(key);
             }
         }
-        this.tileStateLayerKeys = nextLayerKeys;
     }
+
+    /** Expand the compact cell classifications to RGBA only when the texture needs replacing. */
+    private tileStateImage(extent: TileGridLevelExtent, cells: Uint8Array): ImageData {
+        const pixels = new Uint8ClampedArray(cells.length * 4);
+        for (let i = 0; i < cells.length; i++) {
+            if (!cells[i]) {
+                continue;
+            }
+            const color = cells[i] === TILE_STATE_KIND_ERROR
+                ? DeckTileOverlay.TILE_STATE_ERROR_COLOR
+                : DeckTileOverlay.TILE_STATE_EMPTY_COLOR;
+            pixels.set(color, i * 4);
+        }
+        return new ImageData(pixels, extent.width, extent.height);
+    }
+
     /** Return the distinct effective levels supplied by the renderer's visible-layer snapshot. */
     private visibleMapLayerLevels(): number[] {
         return [...new Set(this.frame!.layers.map(layer => layer.level))].sort((a, b) => a - b);
@@ -291,18 +316,18 @@ export class DeckTileOverlay {
 
     /** Removes every tile-state overlay layer currently registered with deck. */
     private removeTileStateLayers(): void {
-        for (const key of this.tileStateLayerKeys) {
+        for (const key of this.stateRasters.keys()) {
             this.layerRegistry.remove(key);
         }
-        this.tileStateLayerKeys.clear();
+        this.stateRasters.clear();
     }
 
-    /** Removes every tile-grid line layer currently registered with deck. */
-    private removeTileGridLayers(): void {
-        for (const key of this.tileGridLayerKeys) {
-            this.layerRegistry.remove(key);
+    /** Remove the line layer so re-enabling the grid publishes a fresh layer. */
+    private removeTileGridLayer(): void {
+        if (this.gridLine) {
+            this.layerRegistry.remove(this.gridLine.layerKey);
+            this.gridLine = null;
         }
-        this.tileGridLayerKeys.clear();
     }
 
     /** Classifies one tile cell as error, empty, or uncolored across every visible layer at that level. */
@@ -364,17 +389,7 @@ export class DeckTileOverlay {
     }
 
     /** Builds the geometry description for one tile-grid line overlay level. */
-    private tileGridOverlayGeometry(level: number, viewport: Viewport): TileGridOverlayGeometry {
-        if (!viewport) {
-            return {
-                data: tileGridOverlayData(),
-                localMin: [0, 0],
-                localSize: [1, 1],
-                subdivisionX: 1,
-                subdivisionY: 1
-            };
-        }
-        const extent = tileGridExtentForLevel(level, viewport, this.frame!.mode);
+    private tileGridOverlayGeometry(level: number, extent: TileGridLevelExtent | null): TileGridOverlayGeometry {
         if (!extent) {
             return {
                 data: tileGridOverlayData(),

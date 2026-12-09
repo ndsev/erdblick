@@ -1,10 +1,14 @@
 #include "style-filter-plan.h"
+#include "mapget/model/simfilutil.h"
+#include "simfil/simfil.h"
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -202,7 +206,7 @@ Predicate attributeEntryPredicate(FeatureStyleRule const& rule)
         result.push_back('"');
         return result;
     };
-    auto result = rule.attributeFilter() ? Predicate{*rule.attributeFilter()} : Predicate{};
+    auto result = Predicate{rule.entryFilter()};
     if (auto const& pattern = rule.attributeTypePattern()) {
         result = conjunction(std::move(result), Predicate{"$name == " + regexLiteral(*pattern)});
     }
@@ -224,7 +228,7 @@ Predicate attributeEntryPredicate(FeatureStyleRule const& rule)
 bool membershipUsesMergeCount(FeatureStyleRule const& rule)
 {
     if (containsIdentifier(rule.filter(), kMergeCount) ||
-        (rule.attributeFilter() && containsIdentifier(*rule.attributeFilter(), kMergeCount)))
+        (rule.entryFilter() && containsIdentifier(*rule.entryFilter(), kMergeCount)))
     {
         return true;
     }
@@ -302,11 +306,18 @@ void collectFeatureTree(
 }
 
 /**
- * Project feature filters against the owning feature and all other expressions
- * against the attribute/validity entry, including nested branches.
+ * Attribute and shape-point rules select their host with the ordinary filter.
+ * Their colours, labels and other presentation fields use the terminal entry.
  */
-void collectAttributeTree(FeatureStyleRule const& rule, ExpressionCollection& result)
+void collectEntryTree(FeatureStyleRule const& rule, ExpressionCollection& result,
+                      FeatureStyleRule const* pointSeriesChannelRule = nullptr)
 {
+    if (pointSeriesChannelRule) {
+        if (rule.attributeTypePattern() && rule.attributeTypePattern() != pointSeriesChannelRule->attributeTypePattern())
+            result.entry.append("$name");
+        if (rule.attributeLayerTypePattern() && rule.attributeLayerTypePattern() != pointSeriesChannelRule->attributeLayerTypePattern())
+            result.entry.append("$layer");
+    }
     for (auto const& [property, expression] : rule.expressionUses()) {
         appendExpression(
             result,
@@ -315,7 +326,7 @@ void collectAttributeTree(FeatureStyleRule const& rule, ExpressionCollection& re
             false);
     }
     for (auto const& child : rule.subRules()) {
-        collectAttributeTree(child, result);
+        collectEntryTree(child, result, pointSeriesChannelRule);
     }
 }
 
@@ -484,6 +495,8 @@ std::string scopeName(mapget::FeatureLayerFilterScope scope)
     case mapget::FeatureLayerFilterScope::Feature: return "feature";
     case mapget::FeatureLayerFilterScope::Attribute: return "attribute";
     case mapget::FeatureLayerFilterScope::Relation: return "relation";
+    case mapget::FeatureLayerFilterScope::ShapePoint: return "shapepoint";
+    case mapget::FeatureLayerFilterScope::ShapePointAttribute: return "shapepoint-attribute";
     case mapget::FeatureLayerFilterScope::Auto: return "auto";
     }
     return "feature";
@@ -522,6 +535,14 @@ JsValue channelToJsValue(mapget::FeatureLayerFilterChannel const& channel)
     if (channel.entryFilter_) {
         result.set("entryFilter", JsValue(*channel.entryFilter_));
     }
+    if (channel.pointSeries_) {
+        auto options = JsValue::Dict();
+        auto const& series = *channel.pointSeries_;
+        if (series.attributeType_) options.set("attributeType", JsValue(*series.attributeType_));
+        if (series.attributeLayerType_) options.set("attributeLayerType", JsValue(*series.attributeLayerType_));
+        if (series.field_) options.set("field", JsValue(*series.field_));
+        result.set("pointSeries", options);
+    }
     if (channel.group_) {
         result.set(
             "group",
@@ -554,6 +575,24 @@ JsValue channelToJsValue(mapget::FeatureLayerFilterChannel const& channel)
     return result;
 }
 
+/** Use the scalar domain accepted by mapget's filter request bindings. */
+simfil::Value optionConstant(std::string const& name, nlohmann::json const& value)
+{
+    using Kind = nlohmann::json::value_t;
+    switch (value.type()) {
+    case Kind::null: return simfil::Value::null();
+    case Kind::boolean: return simfil::Value::make(value.get<bool>());
+    case Kind::string: return simfil::Value::make(value.get<std::string>());
+    case Kind::number_float: return simfil::Value::make(value.get<double>());
+    case Kind::number_unsigned:
+        if (value.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+            throw std::invalid_argument("Style option '" + name + "' exceeds the signed 64-bit SIMFIL range");
+        [[fallthrough]];
+    case Kind::number_integer: return simfil::Value::make(value.get<int64_t>());
+    default: throw std::invalid_argument("Style option '" + name + "' requires a scalar value");
+    }
+}
+
 }  // namespace
 
 std::string expandStyleExpressionForFilter(std::string_view expression)
@@ -580,6 +619,112 @@ std::string expandStyleExpressionForFilter(std::string_view expression)
         cursor = end;
     }
     return result;
+}
+
+std::string FeatureLayerStyle::geometryDisplaySelectors(
+    std::string const& typesJson,
+    std::string const& optionsJson,
+    uint8_t lod) const
+{
+    auto types = nlohmann::json::parse(typesJson).get<std::vector<std::string>>();
+    auto environment = mapget::makeEnvironment(simfil::Environment::WithNewStringCache);
+    auto const options = nlohmann::json::parse(optionsJson);
+    for (auto const& [id, value] : options.items())
+        environment->constants.insert_or_assign(id, optionConstant(id, value));
+    // A view unions predicates from independent styles. Bind each option while the
+    // originating sheet is known. SIMFIL decides which words are actually constants.
+    auto bind = [&environment](std::string const& expression) {
+        if (expression.empty() || environment->constants.empty()) return expression;
+        auto bound = simfil::specializeQueryConstants(*environment, expression);
+        return bound.value_or(expression);
+    };
+    auto selectors = nlohmann::json::array();
+    auto join = [](std::string const& a, std::string const& op, std::string const& b)
+    {
+        if (a.empty())
+            return b;
+        if (b.empty())
+            return a;
+        return "(" + a + ") " + op + " (" + b + ")";
+    };
+    // Stored feature predicates use any(...) even for simple checkbox bindings.
+    // Fold these before allocating a channel or expanding a first-of fallback.
+    // Data-dependent expressions keep their ordinary producer evaluation.
+    auto gateFor = [&](std::string const& expression)
+    {
+        auto gate = bind(expression);
+        if (gate == "any(false)")
+            return std::string("false");
+        if (gate == "any(true)")
+            return std::string("true");
+        return gate;
+    };
+    for (auto const& type : types) {
+        for (auto const& top : rules()) {
+            if (top.scope() != FeatureStyleRule::Feature ||
+                !top.supportsMode(FeatureStyleRule::NoHighlight) || !top.supportsLod(lod))
+                continue;
+            // first-of chooses its first matching feature branch before checking the
+            // geometry of that leaf. Reproduce that exclusion for overlapping rules.
+            auto visit = [&](auto const& self, FeatureStyleRule const& rule, std::string ancestors)
+                -> std::string
+            {
+                if (!rule.maybeMatchesType(type))
+                    return "false";
+                auto gate = gateFor(rule.filter());
+                if (gate == "false")
+                    return gate;
+                if (gate == "true")
+                    gate.clear();
+                auto host = join(ancestors, "and", gate);
+                if (rule.branchMode() == FeatureStyleRule::BranchMode::None) {
+                    if (rule.geometryTypesMask()) {
+                        // Native presentation rounds a numeric minimum upwards and clamps it
+                        // to the paint's LOD ladder. Null and non-numeric projections use zero.
+                        // At maximum LOD every feature passes without evaluating that column.
+                        if (lod < FeatureStyleRule::kMaximumLod &&
+                            !rule.minimumLodExpression().empty()) {
+                            auto minimum = bind(rule.minimumLodExpression());
+                            auto exceeds = "(" + minimum +
+                                ").((typeof _ == 'float' or typeof _ == 'int') and _ > " +
+                                std::to_string(lod) + ")";
+                            host = join(host, "and", "not any(" + exceeds + ")");
+                        }
+                        selectors.push_back(
+                            {{"type", type},
+                             {"mask", rule.geometryTypesMask()},
+                             {"name", rule.geometryName().value_or("")},
+                             {"filter", host}});
+                    }
+                    return gate.empty() ? "true" : gate;
+                }
+                std::string previous;
+                for (auto const& child : rule.subRules()) {
+                    auto condition = host;
+                    if (rule.branchMode() == FeatureStyleRule::BranchMode::FirstOf &&
+                        !previous.empty())
+                        condition = join(host, "and", "not (" + previous + ")");
+                    auto admitted = self(self, child, std::move(condition));
+                    if (admitted == "false")
+                        continue;
+                    if (admitted == "true") {
+                        previous = admitted;
+                        if (rule.branchMode() == FeatureStyleRule::BranchMode::FirstOf)
+                            break;
+                    }
+                    else if (previous != "true")
+                        previous = join(previous, "or", admitted);
+                }
+                return previous.empty() ?
+                    "false" :
+                    previous == "true" ?
+                    (gate.empty() ? "true" : gate) :
+                    join(gate, "and", previous);
+            };
+            visit(visit, top, {});
+        }
+    }
+    return selectors.dump();
 }
 
 StyleFilterPlan planStyleFilter(
@@ -667,13 +812,30 @@ StyleFilterPlan planStyleFilter(
                 mapget::FeatureLayerPointGridGroup{glm::dvec3{0.0, 0.0, 0.0}, *group.size};
             channel.entryFields_ = expressions.entry.take();
         }
-        else if (rule.scope() == FeatureStyleRule::Attribute) {
-            collectAttributeTree(rule, expressions);
-            channel.scope_ = mapget::FeatureLayerFilterScope::Attribute;
+        else if (rule.scope() == FeatureStyleRule::Attribute || rule.isShapePointScope()) {
+            const bool sampleScope = rule.scope() == FeatureStyleRule::ShapePointAttribute;
+            collectEntryTree(rule, expressions, sampleScope ? &rule : nullptr);
+            if (rule.scope() == FeatureStyleRule::Attribute) {
+                channel.scope_ = mapget::FeatureLayerFilterScope::Attribute;
+                channel.entryFilter_ = eligible(rule, attributeEntryPredicate).expression;
+            }
+            else {
+                channel.scope_ = sampleScope ? mapget::FeatureLayerFilterScope::ShapePointAttribute
+                                            : mapget::FeatureLayerFilterScope::ShapePoint;
+                if (sampleScope) {
+                    channel.pointSeries_ = mapget::FeatureLayerPointSeriesOptions{
+                        .attributeType_ = rule.attributeTypePattern(),
+                        .attributeLayerType_ = rule.attributeLayerTypePattern(),
+                        .field_ = rule.attributePointSeriesField()
+                    };
+                }
+                channel.entryFilter_ = eligible(rule, [](FeatureStyleRule const& branch) {
+                    return Predicate{branch.entryFilter()};
+                }).expression;
+            }
             channel.geometryTypes_ = rule.effectiveGeometryTypesMask();
             channel.geometryName_ = rule.effectiveGeometryName();
             channel.featureFilter_ = eligible(rule, featurePredicate).expression;
-            channel.entryFilter_ = eligible(rule, attributeEntryPredicate).expression;
             channel.featureFields_ = expressions.feature.take();
             channel.entryFields_ = expressions.entry.take();
         }
@@ -764,6 +926,11 @@ StyleFilterPlan planStyleFilter(
             continue;
         }
 
+        if (highlightMode == FeatureStyleRule::NoHighlight && rule.selectedFeatureOption()) {
+            // Each point rule owns one channel. Changing its coverage must preserve its
+            // channel ID, projection slots and pick identity in the ordinary renderer.
+            plan.selectedFeatureOptions.emplace(channel.channelId_, *rule.selectedFeatureOption());
+        }
         appendChannel(plan, std::move(channel), rule.index());
     }
 
@@ -783,11 +950,18 @@ NativeJsValue StyleFilterPlan::toJsValue() const
             {"message", JsValue(issue.message)},
         }));
     }
-    return *JsValue::Dict({
+    auto result = JsValue::Dict({
         {"valid", JsValue(valid)},
         {"channels", channelList},
         {"issues", issueList},
     });
+    if (!selectedFeatureOptions.empty()) {
+        auto switches = JsValue::Dict();
+        for (auto const& [channelId, option] : selectedFeatureOptions)
+            switches.set(channelId, JsValue(option));
+        result.set("selectedFeatureOptions", switches);
+    }
+    return *result;
 }
 
 }  // namespace erdblick

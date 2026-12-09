@@ -56,11 +56,10 @@ import {
     MIN_LOD3_TILE_THRESHOLD
 } from "../mapview/presentation-lod.model";
 import {
-    DEFAULT_POINT_CLOUD_POLICY,
+    DEFAULT_POINT_CLOUD_MAX_POINTS,
     MIN_POINT_CLOUD_MAX_POINTS,
     MAX_POINT_CLOUD_MAX_POINTS,
-    PointCloudPolicy,
-    pointCloudPolicySchema
+    pointCloudMaxPointsSchema
 } from "../mapview/point-cloud-policy.model";
 import {
     AUTO_TILE_SUBSET_RENDER_WORKER_COUNT,
@@ -114,6 +113,36 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                                           label=""
                                           icon="pi pi-check"
                                           [disabled]="!mapZoomStepChanged"></p-button>
+                            </div>
+                        </div>
+                        <p-divider></p-divider>
+                        <map-symbol-scale inputId="preferences-map-symbol-scale"/>
+                        <p-divider></p-divider>
+                        <div class="slider-container">
+                            <label for="max-tiles-to-load">Max Tiles to Load
+                                <i class="pi pi-info-circle"
+                                   pTooltip="Caps how many visible map tiles may be requested and rendered at once. Lower values reduce load; higher values allow more tiles before throttling."
+                                   tooltipPosition="top"></i>
+                            </label>
+                            <div class="slider-controls">
+                                <div style="display: inline-block">
+                                    <input class="tiles-input w-full" id="max-tiles-to-load" data-testid="max-tiles-to-load"
+                                           type="text"
+                                           pInputText
+                                           [(ngModel)]="tilesToLoadInput"
+                                           (ngModelChange)="onTilesToLoadInputChange($event)"
+                                           (keydown.enter)="applyTileLimits()"/>
+                                    <p-slider [(ngModel)]="tilesToLoadInput"
+                                              (ngModelChange)="onTilesToLoadSliderChange($event)"
+                                              class="w-full"
+                                              [min]="0"
+                                              [max]="DEFAULT_VISIBLE_TILE_LIMIT"></p-slider>
+                                </div>
+                                <p-button (click)="applyTileLimits()"
+                                          data-testid="apply-tile-limit" ariaLabel="Apply tile limit"
+                                          label=""
+                                          icon="pi pi-check"
+                                          [disabled]="!tilesToLoadChanged"></p-button>
                             </div>
                         </div>
                         <p-divider></p-divider>
@@ -403,65 +432,42 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                     </p-tabpanel>
 
                     <p-tabpanel value="rendering">
-                        <section data-testid="point-cloud-preferences">
-                            <h3>Point clouds</h3>
+                        <section data-testid="point-cloud-preferences" aria-label="Point clouds">
                             <div class="button-container">
-                                <label for="point-cloud-downsampling">Enable point-cloud downsampling</label>
-                                <p-toggleswitch inputId="point-cloud-downsampling"
-                                               [(ngModel)]="pointCloudPolicyDraft.enabled" />
+                                <label id="point-cloud-downsampling-label">Point-cloud downsampling
+                                    <i class="pi pi-info-circle" tooltipPosition="top"
+                                       pTooltip="Sample large clouds evenly. Turn this off to display every point."></i>
+                                </label>
+                                <p-selectbutton [options]="toggleOptions" optionLabel="label" optionValue="value"
+                                                ariaLabelledBy="point-cloud-downsampling-label"
+                                                data-testid="point-cloud-downsampling" [allowEmpty]="false"
+                                                [ngModel]="viewSettings.pointCloudDownsamplingEnabledState.getValue()"
+                                                (ngModelChange)="setPointCloudDownsampling($event)"/>
                             </div>
                             <div class="slider-container">
-                                <label for="point-cloud-max-points">Maximum points per cloud object</label>
+                                <label for="point-cloud-max-points">Maximum points per cloud object
+                                    <i class="pi pi-info-circle" tooltipPosition="top"
+                                       pTooltip="Smaller clouds keep every point. Apply a new limit to reload larger clouds."></i>
+                                </label>
                                 <div class="slider-controls">
-                                    <div style="display: inline-block">
+                                    <div>
                                         <input id="point-cloud-max-points" data-testid="point-cloud-max-points"
                                                type="number" pInputText class="tiles-input w-full"
-                                               [(ngModel)]="pointCloudPolicyDraft.maxPoints"
+                                               [(ngModel)]="pointCloudMaxPointsInput"
                                                [min]="MIN_POINT_CLOUD_MAX_POINTS" [max]="MAX_POINT_CLOUD_MAX_POINTS"
-                                               [disabled]="!pointCloudPolicyDraft.enabled"
-                                               (keydown.enter)="applyPointCloudPolicy()" />
-                                        <p-slider [(ngModel)]="pointCloudPolicyDraft.maxPoints"
-                                                  class="w-full"
+                                               [disabled]="!viewSettings.pointCloudDownsamplingEnabledState.getValue()"
+                                               (keydown.enter)="applyPointCloudLimit()"/>
+                                        <p-slider [(ngModel)]="pointCloudMaxPointsInput" class="w-full"
                                                   data-testid="point-cloud-max-points-slider"
                                                   ariaLabel="Maximum points per cloud object"
                                                   [min]="MIN_POINT_CLOUD_MAX_POINTS" [max]="MAX_POINT_CLOUD_MAX_POINTS"
-                                                  [step]="100000" [disabled]="!pointCloudPolicyDraft.enabled" />
+                                                  [step]="100000" [disabled]="!viewSettings.pointCloudDownsamplingEnabledState.getValue()"/>
                                     </div>
+                                    <p-button icon="pi pi-check" ariaLabel="Apply point limit" data-testid="point-cloud-apply"
+                                              [disabled]="!canApplyPointCloudLimit" (click)="applyPointCloudLimit()"/>
                                 </div>
                             </div>
-                            <p>Each object keeps every point up to this count. Larger objects are sampled evenly.
-                                This is not a total tile or view budget. Turn off to request and render all points.</p>
-                            <p-button label="Apply" data-testid="point-cloud-apply"
-                                      [disabled]="!pointCloudPolicyChanged" (click)="applyPointCloudPolicy()" />
                         </section>
-                        <p-divider></p-divider>
-                        <div class="slider-container">
-                            <label for="max-tiles-to-load">Max Tiles to Load
-                                <i class="pi pi-info-circle"
-                                   pTooltip="Caps how many visible map tiles may be requested and rendered at once. Lower values reduce load; higher values allow more tiles before throttling."
-                                   tooltipPosition="top"></i>
-                            </label>
-                            <div class="slider-controls">
-                                <div style="display: inline-block">
-                                    <input class="tiles-input w-full" id="max-tiles-to-load" data-testid="max-tiles-to-load"
-                                           type="text"
-                                           pInputText
-                                           [(ngModel)]="tilesToLoadInput"
-                                           (ngModelChange)="onTilesToLoadInputChange($event)"
-                                           (keydown.enter)="applyTileLimits()"/>
-                                    <p-slider [(ngModel)]="tilesToLoadInput"
-                                              (ngModelChange)="onTilesToLoadSliderChange($event)"
-                                              class="w-full"
-                                              [min]="0"
-                                              [max]="DEFAULT_VISIBLE_TILE_LIMIT"></p-slider>
-                                </div>
-                                <p-button (click)="applyTileLimits()"
-                                          data-testid="apply-tile-limit" ariaLabel="Apply tile limit"
-                                          label=""
-                                          icon="pi pi-check"
-                                          [disabled]="!tilesToLoadChanged"></p-button>
-                            </div>
-                        </div>
                         <p-divider></p-divider>
                         <div class="button-container">
                             <label>Tile pull compression
@@ -648,7 +654,7 @@ export class PreferencesComponent implements OnInit, OnDestroy {
     locationSearchResultLimitInput: number | string = DEFAULT_LOCATION_SEARCH_RESULT_LIMIT;
     tilePullCompressionEnabledSetting: boolean = false;
     connectionRetryEnabled = true;
-    pointCloudPolicyDraft: PointCloudPolicy = { ...DEFAULT_POINT_CLOUD_POLICY };
+    pointCloudMaxPointsInput: number | null = DEFAULT_POINT_CLOUD_MAX_POINTS;
     readonly MIN_POINT_CLOUD_MAX_POINTS = MIN_POINT_CLOUD_MAX_POINTS;
     readonly MAX_POINT_CLOUD_MAX_POINTS = MAX_POINT_CLOUD_MAX_POINTS;
     connectionInitialSeconds = 5;
@@ -730,8 +736,8 @@ export class PreferencesComponent implements OnInit, OnDestroy {
             if (this.dialogVisible) this.refreshHoverLabelFieldOptions();
         }));
         this.subscriptions.push(this.mapData.state.connectionRetryEnabledState.subscribe(value => this.connectionRetryEnabled = value));
-        this.subscriptions.push(this.mapService.state.pointCloudPolicyChanges.subscribe(() => {
-            this.pointCloudPolicyDraft = { ...this.mapService.state.pointCloudPolicy };
+        this.subscriptions.push(this.viewSettings.pointCloudMaxPointsState.subscribe(maxPoints => {
+            this.pointCloudMaxPointsInput = maxPoints;
         }));
         this.subscriptions.push(this.mapData.state.connectionRetryInitialDelayMsState.subscribe(value => this.connectionInitialSeconds = value / 1000));
         this.subscriptions.push(this.mapData.state.connectionRetryBackoffMultiplierState.subscribe(value => this.connectionBackoffMultiplier = value));
@@ -818,9 +824,9 @@ export class PreferencesComponent implements OnInit, OnDestroy {
         this.layout.setDialogOpen(this.dialogLayoutId, visible);
     }
 
-    /** Opens the rendering controls, including when Preferences is already on another tab. */
-    openRendering(): void {
-        this.activeTab = "rendering";
+    /** Opens the requested preferences even when another tab was last used. */
+    openTab(tab: "general" | "rendering"): void {
+        this.activeTab = tab;
         this.dialogVisible = true;
         this.dialogStack.bringToFront(this.preferencesDialog);
     }
@@ -893,6 +899,7 @@ export class PreferencesComponent implements OnInit, OnDestroy {
 
     /** Refreshes dialog fields from current state whenever the preferences dialog opens. */
     onDialogShow() {
+        this.pointCloudMaxPointsInput = this.viewSettings.pointCloudMaxPointsState.getValue();
         this.tilesToLoadInput = this.mapService.state.tilesLoadLimit;
         this.limitSimultaneousInspectionsInput = this.inspectionState.inspectionsLimit;
         this.drillPickRadiusInput = this.inspectionState.drillPickRadius;
@@ -1106,19 +1113,26 @@ export class PreferencesComponent implements OnInit, OnDestroy {
         this.lod3TileThresholdChanged = false;
     }
 
-    /** Reports whether the detached policy draft differs from its persisted value. */
-    get pointCloudPolicyChanged(): boolean {
-        return JSON.stringify(this.pointCloudPolicyDraft) !== JSON.stringify(this.mapService.state.pointCloudPolicy);
+    setPointCloudDownsampling(enabled: boolean): void {
+        this.mapService.setPointCloudPolicy({...this.viewSettings.pointCloudPolicy, enabled});
     }
 
-    /** Publish one validated point-cloud preference edit through AppState. */
-    applyPointCloudPolicy(): void {
-        const parsed = pointCloudPolicySchema.safeParse(this.pointCloudPolicyDraft);
-        if (!parsed.success) {
-            this.messageService.showError("Invalid point-cloud sampling preferences.");
+    get canApplyPointCloudLimit(): boolean {
+        return this.viewSettings.pointCloudDownsamplingEnabledState.getValue() &&
+            this.pointCloudMaxPointsInput !== this.viewSettings.pointCloudMaxPointsState.getValue() &&
+            pointCloudMaxPointsSchema.safeParse(this.pointCloudMaxPointsInput).success;
+    }
+
+    /** Commit the limit separately so typing digits does not repeatedly reload visible clouds. */
+    applyPointCloudLimit(): void {
+        const limit = pointCloudMaxPointsSchema.safeParse(this.pointCloudMaxPointsInput);
+        if (!limit.success) {
+            this.messageService.showError(`Please enter a whole number between ${MIN_POINT_CLOUD_MAX_POINTS} and ${MAX_POINT_CLOUD_MAX_POINTS}.`);
             return;
         }
-        this.mapService.setPointCloudPolicy(parsed.data);
+        if (this.canApplyPointCloudLimit) {
+            this.mapService.setPointCloudPolicy({...this.viewSettings.pointCloudPolicy, maxPoints: limit.data});
+        }
     }
 
     /** Applies zero-for-auto or one explicit subset-render worker count. */

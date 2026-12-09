@@ -29,6 +29,8 @@ namespace {
 enum class RuleValidationContext {
     TopLevel,
     Branch,
+    ShapePointBranch,
+    ShapePointAttributeBranch,
     RelationFeatureStyle,
     RelationFeatureBranch
 };
@@ -1559,6 +1561,42 @@ bool validateStyleRuleYamlImpl(
     };
 
     markInvalid(validateGeometry(ruleYaml, rulePath, report, sourceRuleIndex));
+    auto const scope = ruleYaml["scope"];
+    const auto topScope = context == RuleValidationContext::TopLevel && scope.IsDefined() && scope.IsScalar()
+        ? scope.Scalar() : std::string{};
+    const bool sampleScope = context == RuleValidationContext::ShapePointAttributeBranch ||
+        topScope == "shapepoint-attribute";
+    const bool pointScope = sampleScope || context == RuleValidationContext::ShapePointBranch ||
+        topScope == "shapepoint";
+    if (auto option = ruleYaml["selected-feature-option"]) {
+        if (context != RuleValidationContext::TopLevel || !pointScope || !option.IsScalar()) {
+            rejectRemoved("selected-feature-option",
+                          "Name a Boolean option on a top-level shapepoint or shapepoint-attribute rule.");
+        }
+    }
+    if (pointScope) {
+        for (auto const& item : ruleYaml) {
+            if (!item.first.IsScalar()) continue;
+            auto const& property = item.first.Scalar();
+            if (sampleScope && (property == "attribute-type" || property == "attribute-layer-type" ||
+                                property == "attribute-point-series-field")) continue;
+            if (property.starts_with("attribute-") || property.starts_with("relation-")) {
+                rejectRemoved(property, property + " belongs to an attribute or relation rule. "
+                              "Read the measurements at this vertex through $attributes.");
+            }
+        }
+    }
+    else {
+        rejectRemoved("point-filter", "point-filter requires shapepoint or shapepoint-attribute scope.");
+    }
+    if (!pointScope || (sampleScope && context != RuleValidationContext::TopLevel)) {
+        rejectRemoved("attribute-point-series-field",
+                      "Select the point-series field on the top-level shapepoint-attribute rule.");
+    } else if (sampleScope && ruleYaml["attribute-point-series-field"].IsDefined()) {
+        auto const field = ruleYaml["attribute-point-series-field"];
+        if (!field.IsScalar() || field.Scalar().empty())
+            rejectRemoved("attribute-point-series-field", "Supply the exact, nonempty point-series field name.");
+    }
     markInvalid(validateLodRange(ruleYaml, rulePath, report, sourceRuleIndex));
     for (auto const& [property, field] : styleAuthoringSchema().at("records").at("rule").items()) {
         auto const kind = field.at("kind").get<std::string>();
@@ -1930,16 +1968,25 @@ bool validateStyleRuleYamlImpl(
 
     // Literal validation above cannot establish expression syntax or relationships
     // between independently valid properties. Check those before nested styles.
+    for (auto const& key : FeatureStyleRule::drawingExpressionProperties()) {
+        markInvalid(validateExpression(ruleYaml, key + "-expression", false, rulePath, source, report, sourceRuleIndex));
+    }
+    for (auto const& key : {"point-tangent-length", "point-tangent-thickness"}) {
+        markInvalid(validateNumericRange(ruleYaml, key, 0, std::numeric_limits<float>::max(), rulePath, report, sourceRuleIndex));
+    }
+    for (auto const& item : ruleYaml) {
+        if (!item.first.IsScalar()) continue;
+        auto const key = item.first.Scalar();
+        if (key.ends_with("-expression") && !styleAuthoringSchema().at("records").at("rule").contains(key)) {
+            rejectRemoved(key, "This property does not support a drawing expression.");
+        }
+        if (key.starts_with("point-tangent-") && !pointScope) {
+            rejectRemoved(key, "A tangent stroke requires shapepoint or shapepoint-attribute scope.");
+        }
+    }
     markInvalid(validateExpression(ruleYaml, "filter", true, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateExpression(ruleYaml, "attribute-filter", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "color-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "arrow-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "min-lod-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "polygon-height-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "z-index-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "z-index-group-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "icon-url-expression", false, rulePath, source, report, sourceRuleIndex));
-    markInvalid(validateExpression(ruleYaml, "label-text-expression", false, rulePath, source, report, sourceRuleIndex));
+    markInvalid(validateExpression(ruleYaml, "point-filter", false, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateColorScale(ruleYaml, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateWidthScale(ruleYaml, rulePath, source, report, sourceRuleIndex));
     markInvalid(validateGlow(ruleYaml, rulePath, report, sourceRuleIndex));
@@ -2021,7 +2068,8 @@ bool validateStyleRuleYamlImpl(
                 context == RuleValidationContext::RelationFeatureStyle ||
                 context == RuleValidationContext::RelationFeatureBranch
                     ? RuleValidationContext::RelationFeatureBranch
-                    : RuleValidationContext::Branch;
+                    : sampleScope ? RuleValidationContext::ShapePointAttributeBranch
+                    : pointScope ? RuleValidationContext::ShapePointBranch : RuleValidationContext::Branch;
             markInvalid(validateBranchRules(
                 ruleYaml,
                 "first-of",

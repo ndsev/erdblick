@@ -1,3 +1,4 @@
+import {MapSymbolScaleExtension} from "./map-symbol-scale.visualization";
 import {
     COORDINATE_SYSTEM,
     CompositeLayer,
@@ -13,6 +14,7 @@ import {
 import {CollisionFilterExtension} from "@deck.gl/extensions";
 import {TextLayer} from "@deck.gl/layers";
 
+import {VERTEX_HOVER_LAYER_ID} from "./deck-vertex-hover.layer";
 import {DeckZIndexExtension} from "./deck-z-index.extension";
 import {ScreenSpaceSizeExtension} from "./screen-space-size.extension";
 import {
@@ -138,9 +140,9 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 wordBreak: bucket.wordBreak,
                 maxWidth: bucket.maxWidth,
                 extensions: [
-                    ...(bucket.billboard && bucket.sizeUnits === "pixels"
-                        ? [new ScreenSpaceSizeExtension()]
-                        : []),
+                    bucket.billboard && bucket.sizeUnits === "pixels"
+                        ? new ScreenSpaceSizeExtension()
+                        : new MapSymbolScaleExtension(),
                     ...(bucket.depthTest
                         ? [new DeckZIndexExtension()]
                         : []),
@@ -283,28 +285,30 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
     }
 }
 
-/** Returns whether a root layer belongs in the final, post-compositor text pass. */
-export function isDeckTextOverlayLayer(layer: Layer): boolean {
+/** Labels and crisp vertex handles share the final draw above the shaded map. */
+export function isDeckScreenOverlayLayer(layer: Layer): boolean {
+    // A depth-tested preview must draw into the scene while the bridge/terrain depth is present.
+    if (layer.id === VERTEX_HOVER_LAYER_ID) return layer.props.parameters?.depthCompare === "always";
     return layer instanceof GpuTextLayerHost || layer instanceof TextLayer;
 }
 
 /**
- * Captures Deck's current frame inputs and redraws every text root after scene compositing.
+ * Captures Deck's current frame inputs and draws labels and hovered vertices after scene compositing.
  * The pass preserves scene color while clearing scene depth, so labels remain above geometry,
  * retain their own depth ordering, and never enter contact-shading input buffers.
  */
-export class DeckTextOverlayService implements Effect {
-    readonly id = "deck-text-overlay-service";
+export class DeckScreenOverlayService implements Effect {
+    readonly id = "deck-screen-overlay-service";
     readonly props = null;
     readonly useInPicking = false;
 
     private pass: LayersPass | null = null;
     private frameOptions: PreRenderOptions | null = null;
 
-    /** Allocate the dedicated final text pass on Deck's graphics device. */
+    /** Allocate the final overlay pass on Deck's graphics device. */
     setup(context: EffectContext): void {
         this.pass = new LayersPass(context.device, {
-            id: "deck-text-overlay-pass"
+            id: "deck-screen-overlay-pass"
         });
     }
 
@@ -315,7 +319,7 @@ export class DeckTextOverlayService implements Effect {
         }
     }
 
-    /** Draw text to the canvas after every scene compositor has presented its result. */
+    /** Draw labels and vertex handles to the canvas after every scene compositor has presented its result. */
     renderOverlay(): void {
         const options = this.frameOptions;
         this.frameOptions = null;
@@ -325,14 +329,14 @@ export class DeckTextOverlayService implements Effect {
         this.pass.render({
             ...options,
             target: null,
-            pass: "text-overlay",
+            pass: "screen-overlay",
             isPicking: false,
             clearCanvas: true,
             // LayersPass supports preserving color while clearing depth, but its
             // published type does not include the runtime-supported false value.
             clearColor: false as never,
             clearStack: true,
-            layerFilter: ({layer}) => isDeckTextOverlayLayer(layer)
+            layerFilter: ({layer}) => isDeckScreenOverlayLayer(layer)
         });
     }
 

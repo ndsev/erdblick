@@ -18,6 +18,7 @@ export const MAX_FEATURE_ZOOM_CLEARANCE_METERS = 100;
 
 export const DEFAULT_TILE_GRID_LEVEL = 13;
 
+export const DEFAULT_MAP_BACKGROUND_COLOR = "050505";
 export const DEFAULT_TILE_GRID_COLOR = "f5f5f5";
 
 export const DEFAULT_TILE_GRID_OPACITY = 39;
@@ -38,10 +39,11 @@ export interface CameraViewState {
     position?: [x: number, y: number, z: number];
 }
 
-/** Persisted selected background-layer id plus per-view opacity. */
+/** The solid map colour is visible beneath imagery and when imagery is switched off. */
 export interface BackgroundLayerViewState {
     layerId: string | null;
     opacity: number;
+    color: string;
 }
 
 /** Enumerates view properties that can be synchronized across split views. */
@@ -69,9 +71,9 @@ export function clampTileGridLevel(value: unknown, mode: TileGridMode): number {
 }
 
 /** Normalizes a PrimeNG colour-picker value to six lowercase RGB digits. */
-export function normalizeTileGridColor(value: unknown): string {
+export function normalizeMapColor(value: unknown, fallback: string): string {
     const normalized = String(value).replace(/^#/, "").toLowerCase();
-    return /^[0-9a-f]{6}$/.test(normalized) ? normalized : DEFAULT_TILE_GRID_COLOR;
+    return /^[0-9a-f]{6}$/.test(normalized) ? normalized : fallback;
 }
 
 /** Clamps tile-grid opacity to an integer percentage. */
@@ -84,7 +86,7 @@ export function clampTileGridOpacity(value: unknown): number {
 
 /** Converts persisted grid appearance values to the deck.gl RGBA tuple. */
 export function tileGridRgba(color: string, opacity: number): [number, number, number, number] {
-    const normalized = normalizeTileGridColor(color);
+    const normalized = normalizeMapColor(color, DEFAULT_TILE_GRID_COLOR);
     return [
         Number.parseInt(normalized.slice(0, 2), 16),
         Number.parseInt(normalized.slice(2, 4), 16),

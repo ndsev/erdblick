@@ -29,7 +29,8 @@ export interface DeckFeaturePickLayerProps {
     featureAddressesByPath?: ArrayLike<number | null>;
     subsetPickResolver?: (pickIndex: number) => FeaturePickTarget[];
     navigationAnchorEligible?: boolean;
-    navigationAltitudeResolver?: (globalPickIndex: number) => number | undefined;
+    /** A lightweight identity representation may stand in for the mesh while the pointer moves. */
+    hoverIdentityEligible?: boolean;
     markerAnchorEligible?: boolean;
     markerAnchorPositionIsWgs84?: boolean;
     drillPickEligible?: boolean;
@@ -109,9 +110,9 @@ export function navigationAnchorFromPickingInfo(picked: PickingInfo): Navigation
 
 /**
  * Returns the finite physical target and optional surface orientation of an
- * eligible camera-navigation layer. preferPickedCoordinate bypasses semantic
- * anchors only when no altitude resolver is present. Path anchors must pass the
- * screen-distance check; a failed path snap does not fall back to depth.
+ * eligible camera-navigation layer. Gestures prefer the actual surface hit.
+ * Other callers can snap to a declared point or path centerline within the
+ * screen-distance tolerance.
  */
 export function navigationTargetFromPickingInfo(
     picked: PickingInfo,
@@ -164,27 +165,16 @@ export function markerAnchorFromPickingInfo(picked: PickingInfo): NavigationAnch
         : null;
 }
 
-/** Resolves an explicitly requested depth sample before semantic geometry fallbacks. */
+/** Use the physical surface or a layer-provided snap point, in the caller’s preferred order. */
 function physicalAnchorFromPickingInfo(
     picked: PickingInfo,
     layerProps: DeckFeaturePickLayerProps,
     maxScreenDistancePx: number,
     preferPickedCoordinate = false
 ): NavigationAnchor | null {
-    const coordinate = picked.coordinate;
-    // Custom vector shaders apply a small clip-space depth bias for stable
-    // ordering. Unprojecting that biased depth produces a visually plausible
-    // point whose physical altitude is wrong enough to move the controller's
-    // true rotation center. Scene picks expose their physical altitude, so
-    // intersect the pointer ray with that plane below instead.
-    if (preferPickedCoordinate
-        && !layerProps.navigationAltitudeResolver
-        && coordinate
-        && coordinate.length >= 3) {
-        const position: NavigationAnchor = [coordinate[0], coordinate[1], coordinate[2]];
-        if (position.every(Number.isFinite)) {
-            return position;
-        }
+    const surface = pickedSurfacePosition(picked);
+    if (preferPickedCoordinate && surface) {
+        return surface;
     }
 
     if (layerProps.pathCenterline) {
@@ -231,40 +221,35 @@ function physicalAnchorFromPickingInfo(
         }
     }
 
-    const globalPickIndex = Number(
-        picked.object?.globalPickIndex ?? picked.index
-    );
-    const navigationAltitude = Number.isInteger(globalPickIndex)
-        ? layerProps.navigationAltitudeResolver?.(globalPickIndex)
-        : undefined;
-    if (typeof navigationAltitude === "number"
-        && Number.isFinite(navigationAltitude)
-        && picked.viewport) {
-        const screenPosition = [
-            Number(picked.x) - Number(picked.viewport.x ?? 0),
-            Number(picked.y) - Number(picked.viewport.y ?? 0)
-        ];
-        if (screenPosition.every(Number.isFinite)) {
-            const unprojected = picked.viewport.unproject(
-                screenPosition,
-                { targetZ: navigationAltitude }
-            );
-            const position: NavigationAnchor = [
-                Number(unprojected[0]),
-                Number(unprojected[1]),
-                Number(unprojected[2])
-            ];
-            if (position.every(Number.isFinite)) {
-                return position;
-            }
-        }
-    }
+    return surface;
+}
 
-    if (!coordinate || coordinate.length < 3) {
+/**
+ * Deck reads depth at the winning device pixel, including hits within the pick
+ * radius, but unprojects it on the requested CSS-pixel ray. Use the center of
+ * the sampled pixel so a nearby edge or an inclined face anchors on the mesh.
+ * An identity-only pick has just longitude and latitude.
+ */
+function pickedSurfacePosition(picked: PickingInfo): NavigationAnchor | null {
+    const coordinate = picked.coordinate;
+    if (!coordinate || coordinate.length < 3 || !coordinate.every(Number.isFinite)) {
         return null;
     }
-    const position: NavigationAnchor = [coordinate[0], coordinate[1], coordinate[2]];
-    return position.every(Number.isFinite) ? position : null;
+    const {devicePixel, pixelRatio, viewport} = picked;
+    const canvas = picked.layer?.context?.device?.canvasContext;
+    if (devicePixel && viewport && canvas && pixelRatio > 0) {
+        const [, height] = canvas.getDrawingBufferSize();
+        const depth = viewport.project(coordinate)[2];
+        const position = viewport.unproject([
+            (devicePixel[0] + 0.5) / pixelRatio - viewport.x,
+            (height - devicePixel[1] - 0.5) / pixelRatio - viewport.y,
+            depth
+        ]);
+        if (position.every(Number.isFinite)) {
+            return [position[0], position[1], position[2]];
+        }
+    }
+    return [coordinate[0], coordinate[1], coordinate[2]];
 }
 
 /** Reads and normalizes one per-surface local east/north/up normal. */

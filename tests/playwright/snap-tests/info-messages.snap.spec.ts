@@ -10,7 +10,7 @@ test('notification occurrences and dismissal controls', async ({page}) => {
     await disableUiAnimations(page);
     await dismissSurveyIfPresent(page);
     const preferences = await openPreferencesDialog(page);
-    await preferences.getByTestId('preferences-tab-rendering').click();
+    await preferences.getByTestId('preferences-tab-general').click();
     // The Rendering pane grows below the dialog's initial position. Move its
     // real title bar so the entire form remains visible in the documentation.
     const header = await preferences.locator('.p-dialog-header').boundingBox();

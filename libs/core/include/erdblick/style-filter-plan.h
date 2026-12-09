@@ -6,6 +6,7 @@
 #include "style.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,6 +34,8 @@ struct StyleFilterPlan
     bool valid = true;
     std::vector<mapget::FeatureLayerFilterChannel> channels;
     std::vector<StyleFilterPlanIssue> issues;
+    /** Coverage switches belong to the viewer. Mapget receives only the resulting channels. */
+    std::map<std::string, std::string> selectedFeatureOptions;
 
     [[nodiscard]] NativeJsValue toJsValue() const;
 };

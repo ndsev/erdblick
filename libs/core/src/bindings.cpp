@@ -666,7 +666,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .field("type", &FeatureStyleOption::type_)
         .field("defaultValue", &FeatureStyleOption::defaultValue_) // Ensure correct binding/conversion for YAML::Node
         .field("description", &FeatureStyleOption::description_)
-        .field("internal", &FeatureStyleOption::internal_);
+        .field("internal", &FeatureStyleOption::internal_)
+        .field("restrictsPointRulesToSelection", &FeatureStyleOption::restrictsPointRulesToSelection_);
 
     ////////// FeatureStylePreset
     em::value_object<FeatureStylePresetValue>("FeatureStylePresetValue")
@@ -682,6 +683,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::register_vector<FeatureStyleOption>("FeatureStyleOptions");
     em::register_vector<FeatureStylePreset>("FeatureStylePresets");
     em::class_<FeatureLayerStyle>("FeatureLayerStyle").constructor<SharedUint8Array&>()
+        .function("geometryDisplaySelectors", &FeatureLayerStyle::geometryDisplaySelectors)
         .function("options", &FeatureLayerStyle::options, em::allow_raw_pointers())
         .function("presets", &FeatureLayerStyle::presets, em::allow_raw_pointers())
         .function("isValid", &FeatureLayerStyle::isValid)
@@ -735,6 +737,27 @@ EMSCRIPTEN_BINDINGS(erdblick)
             std::function<em::val(FeaturePtr&)>(
                 [](FeaturePtr& self) {
                     return *InspectionConverter().convert(self); }))
+        .function(
+            "inspectionModelAtShapePoint",
+            std::function<em::val(FeaturePtr&, uint32_t, uint32_t, std::string const&)>(
+                [](FeaturePtr& self, uint32_t geometry, uint32_t point, std::string const& sourceId) {
+                    return *InspectionConverter().convertAtShapePoint(self, geometry, point, sourceId); }))
+        .function(
+            "shapePointGeometryName",
+            std::function<std::string(FeaturePtr&, uint32_t)>(
+                [](FeaturePtr& self, uint32_t ordinal) {
+                    auto geometry = self->shapePoints(ordinal).geometry();
+                    return geometry ? std::string(geometry->name().value_or("")) : std::string{};
+                }))
+        .function("geometryVertexPositions", std::function<em::val(FeaturePtr&, uint32_t)>(
+            [](FeaturePtr& self, uint32_t ordinal) {
+                return *InspectionConverter::geometryVertexPositions(self, ordinal);
+            }))
+        .function(
+            "shapePointPosition",
+            std::function<em::val(FeaturePtr&, uint32_t, uint32_t, std::string const&)>(
+                [](FeaturePtr& self, uint32_t geometry, uint32_t point, std::string const& sourceId) {
+                    return *InspectionConverter::shapePointPosition(self, geometry, point, sourceId); }))
         .function(
             "center",
             std::function<mapget::Point(FeaturePtr&)>(
@@ -799,6 +822,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("valueSummaries", &TileSubsetLayer::valueSummaries)
         .function("resolvePick", &TileSubsetLayer::resolvePick)
         .function("findPickReferences", &TileSubsetLayer::findPickReferences)
+        .function("findShapePointPickReferences", &TileSubsetLayer::findShapePointPickReferences)
+        .function("findShapePointSamplePickReferences", &TileSubsetLayer::findShapePointSamplePickReferences)
         .function("toJson", &TileSubsetLayer::toJson)
         .function("copyDiagnostics", &TileSubsetLayer::copyDiagnostics);
 
@@ -819,6 +844,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function(
             "setCoordinateOrigin",
             &TileSubsetLayerRenderer::setCoordinateOrigin)
+        .function(
+            "setDigitizationDirection", &TileSubsetLayerRenderer::setDigitizationDirection)
         .function(
             "setLineSimplificationTolerance",
             &TileSubsetLayerRenderer::setLineSimplificationTolerance)
@@ -871,6 +898,7 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::value_object<TileLayerParser::TileLayerMetadata>("TileLayerMetadata")
         .field("id", &TileLayerParser::TileLayerMetadata::id)
         .field("stringPoolId", &TileLayerParser::TileLayerMetadata::stringPoolId)
+        .field("sourceId", &TileLayerParser::TileLayerMetadata::sourceId)
         .field("mapName", &TileLayerParser::TileLayerMetadata::mapName)
         .field("layerName", &TileLayerParser::TileLayerMetadata::layerName)
         .field("partition", &TileLayerParser::TileLayerMetadata::partition)

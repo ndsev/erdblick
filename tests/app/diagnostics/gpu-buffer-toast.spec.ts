@@ -25,7 +25,7 @@ import {TileSubsetLayerRenderService} from '../../../app/mapview/deck/tile-subse
 /** Records the toast's navigation request without starting the preferences or map controllers. */
 @Component({selector: 'preferences', template: ''})
 class PreferencesStub {
-    readonly openRendering = vi.fn();
+    readonly openTab = vi.fn();
 }
 
 describe('GPU warning toast', () => {
@@ -71,7 +71,7 @@ describe('GPU warning toast', () => {
             fixture.detectChanges();
             expect(root.querySelector('[data-message-scope="gpu-buffer-exhausted"]')).toBeNull();
         });
-        expect(preferences.openRendering).toHaveBeenCalledOnce();
+        expect(preferences.openTab).toHaveBeenCalledExactlyOnceWith('rendering');
         expect(root.textContent).toContain('Keep this notice');
         await vi.waitFor(() => {
             fixture.detectChanges();
