@@ -54,6 +54,7 @@ function fixture(branches: PreparedSearchBranch[]) {
     const fields = vi.fn<() => Promise<FeatureSearchStyleFieldInventory>>();
     const state = {patchFeatureSearch: vi.fn(), addFeatureSearch: vi.fn(createFeatureSearchStateEntry)};
     Object.defineProperties(service, {
+        loggedExecutionDiagnostics: {value: new WeakMap()},
         searchRunCounter: {value: 0, writable: true},
         getInternalSession: {value: () => session}, searchScopeAnalysisSignature: {value: () => signature},
         resetSessionSearch: {value: reset}, syncSearchRequestsToMapService: {value: activate},

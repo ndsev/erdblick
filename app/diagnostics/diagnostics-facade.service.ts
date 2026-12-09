@@ -19,6 +19,7 @@ import { MapViewState } from "../mapview/mapview.state";
 import { ViewLayerDiagnosticsService } from '../mapview/view-layer-diagnostics.service';
 import { SearchService } from "../search/search.service";
 import { boundedUnicodeString, unicodePrefix } from "../utils/unicode-string.util";
+import { DiagnosticsLogService } from "./diagnostics-log.service";
 import { DiagnosticsDatasource } from './diagnostics.datasource';
 import type { DiagnosticsExportOptions, DiagnosticsLogFilter } from "./diagnostics.model";
 import {
@@ -61,9 +62,10 @@ export class DiagnosticsFacadeService extends DiagnosticsDatasource implements O
         private readonly maps: MapDataService,
         private readonly searches: SearchService,
         private readonly viewSettings: MapViewState,
-        public readonly state: DiagnosticsState) {
+        public readonly state: DiagnosticsState,
+        log: DiagnosticsLogService) {
         super(mapService, renderService, viewDiagnostics, stateService,
-            styleValidationReportService, ngZone, layout);
+            styleValidationReportService, ngZone, layout, log);
     }
 
     /** Opens the performance dialog after refreshing the current aggregated stats. */

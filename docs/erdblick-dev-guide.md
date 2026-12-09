@@ -1089,6 +1089,22 @@ Workers:
 4. return exact `(channel ordinal, typed-entry ordinal)` pick refs;
 5. report attachment demand, issues, and timing.
 
+### WMS backgrounds
+
+When a 2D view selects a WMS background, `DeckBackground` configures a
+loaders.gl `WMSImageSource` with the service URL, layer names, WMS parameters
+and request headers. Deck's experimental `WMSLayer` checks its input with
+`instanceof ImageSource`. The loaders.gl 4.4 WMS source extends
+`DataSource` and implements the required methods. `DeckWmsImageSource` extends the runtime
+`ImageSource` imported from `@loaders.gl/wms` and delegates `getMetadata`
+and `getImage` to the configured source. This keeps capabilities parsing,
+authentication and image decoding in loaders.gl.
+
+When updating either dependency, run `tests/playwright/tests/wms-background.spec.ts`.
+It verifies that the map paints the returned image, a pan requests new bounds,
+the configured headers reach the service, and a switch to 3D and back restores
+the imagery.
+
 ### Native record storage and packet encoding
 
 `GpuRenderPacketBuilder` stores each material stream in record-aligned blocks
@@ -1313,8 +1329,25 @@ Rendering never depends on that complete inspection tile.
 
 ## Diagnostics and grid occupancy
 
+`DiagnosticsLogService` owns the bounded history shared by Logs, export and
+diagnostic badges. Initialize it before domain registration and config loading;
+performance sampling remains in `DiagnosticsDatasource`. Its console bridge and
+browser failure listeners preserve normal reporting and are removed on teardown.
+Contexts are detached and safely serialized, including errors and cycles.
+
+Every `InfoMessageService.show*` call records its occurrence before presentation
+suppression, toast deduplication or overflow. Changed message content records an
+update; unchanged refreshes and dismissal do not. Pass an error through the
+notification's `cause` option instead of also calling `console.error` for that
+same event. Source failures are recorded on catalogue transitions, and search
+errors/warnings are recorded by the search owner even without a rendered view.
+
 `ViewLayerDiagnosticsService` is a read-through registry of current
 presentations. It owns no subset/history cache.
+Tile warnings and errors are observed at value, render and terminal-request
+events, before snapshot sampling; movement, diagnostic pause and tile retirement
+cannot discard them. Deduplication follows the value or request generation so
+changed failures and later recurrences remain visible. Snapshot reads are pure.
 
 - Source `info()` statistics are inherited by `TileSubsetLayer` and
   deduplicated per source `MapTileKey`.

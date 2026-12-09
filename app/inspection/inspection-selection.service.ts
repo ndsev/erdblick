@@ -1,5 +1,6 @@
+import {MapDataService} from "../mapdata/mapdata.service";
 import { Injectable, NgZone } from "@angular/core";
-import { BehaviorSubject } from "rxjs";
+import { BehaviorSubject, merge, skip } from "rxjs";
 import { z } from "zod";
 import { Feature } from "../../build/libs/core/erdblick-core";
 
@@ -76,17 +77,18 @@ export class InspectionSelectionService implements AppActionContributor {
         private readonly messageService: InfoMessageService,
         private readonly ngZone: NgZone,
         public readonly inspectionState: InspectionPanelService,
-        public readonly viewSettings: MapViewState
+        public readonly viewSettings: MapViewState,
+        private readonly mapData: MapDataService
     ) {
         this.keyboardService.registerShortcut("Ctrl+j", this.zoomToFocusedInspectionPanel.bind(this));
     }
 
     /** Call once after tile-stream initialization to subscribe selection projection and expiry ownership. */
     initialize(): void {
-        this.inspectionState.state.selectionState.subscribe((selected) => {
-            this.ngZone.run(() => this.selectionIdsTopic.next(selected));
+        merge(this.inspectionState.state.selectionState, this.mapData.maps$.pipe(skip(1))).subscribe(() => {
+            const selected = this.inspectionState.state.selection;
             const revision = ++this.selectionConversionRevision;
-            const demanded = new Set(selected.map((panel) => this.featureLoadKey(panel.features)));
+            const demanded = new Set(selected.map(panel => this.featureLoadKey(panel.features)));
             for (const [key, controller] of this.pendingFeatureLoadControllers) {
                 if (!demanded.has(key)) {
                     controller.abort();
@@ -94,104 +96,43 @@ export class InspectionSelectionService implements AppActionContributor {
                     this.pendingFeatureLoads.delete(key);
                 }
             }
-            const pendingSelections: InspectionPanelModel<FeatureWrapper>[] = [];
-            const pendingPanelUpdates: Array<{
-                panel: InspectionPanelModel<FeatureWrapper>;
-                selection: InspectionPanelModel<TileFeatureId>;
-            }> = [];
-            const existingPanels = new Map(this.selectionTopic.getValue().map((panel) => [panel.id, panel]));
-            const featureLoads: Array<
-                Promise<{
-                    selection: InspectionPanelModel<TileFeatureId>;
-                    features: FeatureWrapper[];
-                } | null>
-            > = [];
+            const existing = new Map(this.selectionTopic.value.map(panel => [panel.id, panel]));
+            let runtime: InspectionPanelModel<FeatureWrapper>[] = [];
+            const publish = () => this.ngZone.run(() => {
+                this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, runtime));
+                this.selectionTopic.next(runtime);
+            });
             for (const selection of selected) {
-                const existing = existingPanels.get(selection.id);
-                if (
-                    existing &&
-                    featureSetsEqual(selection.features, existing.features) &&
-                    deepEquals(existing.sourceData, selection.sourceData)
-                ) {
-                    pendingSelections.push(existing);
-                    pendingPanelUpdates.push({ panel: existing, selection });
+                const previous = existing.get(selection.id);
+                const mapIds = selection.features.map(feature => this.tileStream.parseMapPartitionKeySafe(feature.mapTileKey)?.[0] ?? "");
+                const catalogSignature = this.mapData.schemaScopeSignature(mapIds) + (this.mapData.catalogRefreshFailure?.message ?? "");
+                const failure = previous?.resolutionFailure;
+                if (previous && deepEquals(previous.sourceData, selection.sourceData) &&
+                    (featureSetsEqual(selection.features, previous.features) ||
+                        (failure && deepEquals(selection.features, failure.targets) && failure.catalogSignature === catalogSignature))) {
+                    runtime.push({...previous, ...selection, features: previous.features});
                     continue;
                 }
-
                 if (selection.sourceData || !selection.features.length) {
-                    pendingSelections.push(this.runtimePanel(selection, []));
+                    runtime.push(this.runtimePanel(selection, []));
                     continue;
                 }
-
-                pendingSelections.push(this.runtimePanel(selection, [], true));
-                featureLoads.push(
-                    this.loadFeaturesOnce(selection.features)
-                        .then((features) => ({ selection, features }))
-                        .catch((error) => {
-                            console.error(
-                                `Failed to resolve inspection selection for panel ${selection.id}.`,
-                                error
-                            );
-                            return null;
-                        })
-                );
+                runtime.push(this.runtimePanel(selection, [], true));
+                const settle = (features: FeatureWrapper[], error?: unknown) => {
+                    if (revision !== this.selectionConversionRevision) return;
+                    const panel = this.runtimePanel(selection, features);
+                    if (error !== undefined) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        panel.resolutionFailure = {message, targets: selection.features, catalogSignature};
+                        console.error(`Failed to restore inspection ${selection.id}: ${message}`);
+                    }
+                    runtime = runtime.flatMap(current => current.id !== selection.id ? [current]
+                        : features.length || error !== undefined ? [panel] : []);
+                    publish();
+                };
+                void this.loadFeaturesOnce(selection.features).then(features => settle(features), error => settle([], error));
             }
-
-            // Publish panel shells before restricted feature loads finish so
-            // docked and floating hosts can show progress immediately.
-            this.ngZone.run(() => {
-                pendingPanelUpdates.forEach((update) => {
-                    update.panel.locked = update.selection.locked;
-                    update.panel.focused = update.selection.focused;
-                    update.panel.color = update.selection.color;
-                    update.panel.size = update.selection.size;
-                    update.panel.undocked = update.selection.undocked ?? false;
-                });
-                this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, pendingSelections));
-                this.selectionTopic.next(pendingSelections);
-            });
-
-            if (!featureLoads.length) {
-                return;
-            }
-            void Promise.all(featureLoads).then((results) => {
-                if (revision !== this.selectionConversionRevision) {
-                    return;
-                }
-                const resolvedByPanelId = new Map(
-                    results
-                        .filter((result): result is NonNullable<typeof result> => result !== null)
-                        .map((result) => [result.selection.id, result])
-                );
-                const convertedSelections: InspectionPanelModel<FeatureWrapper>[] = [];
-                for (const selection of selected) {
-                    const existing = existingPanels.get(selection.id);
-                    if (
-                        existing &&
-                        featureSetsEqual(selection.features, existing.features) &&
-                        deepEquals(existing.sourceData, selection.sourceData)
-                    ) {
-                        convertedSelections.push(existing);
-                        continue;
-                    }
-                    if (selection.sourceData || !selection.features.length) {
-                        convertedSelections.push(this.runtimePanel(selection, []));
-                        continue;
-                    }
-                    const resolved = resolvedByPanelId.get(selection.id);
-                    if (resolved?.features.length) {
-                        convertedSelections.push(this.runtimePanel(selection, resolved.features));
-                    }
-                }
-
-                // Restricted feature loading can complete from a transport
-                // callback outside Angular. Publish the resolved model in-zone
-                // so both docked and floating inspection views are checked.
-                this.ngZone.run(() => {
-                    this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, convertedSelections));
-                    this.selectionTopic.next(convertedSelections);
-                });
-            });
+            publish();
         });
         this.selectionTopic.subscribe((selectedPanels) => {
             this.reconcileInspectionExpiries(

@@ -102,11 +102,16 @@ export class FeatureSearchSchemaService {
      * must not block these suggestions. Confirmed searches retain their own
      * explicit source scope and its strict schema-readiness checks.
      */
-    public completeQuery(query: string, point: number | undefined) {
-        const selectedMapLayers = [...this.mapInfo.maps.allFeatureLayers()]
+    public readyFeatureLayers(): FeatureSearchMapLayerRef[] {
+        return [...this.mapInfo.maps.allFeatureLayers()]
             .filter(layer => this.mapInfo.isMapLayerReady(layer.mapId, layer.id))
             .map(layer => ({mapId: layer.mapId, layerId: layer.id}));
-        this.completeQueryForOwner(FeatureSearchSchemaService.DEFAULT_COMPLETION_OWNER_ID, query, point, {selectedMapLayers});
+    }
+
+    /** Complete the omnibar query against the same ready feature scope as field discovery. */
+    public completeQuery(query: string, point: number | undefined) {
+        this.completeQueryForOwner(FeatureSearchSchemaService.DEFAULT_COMPLETION_OWNER_ID, query, point,
+            {selectedMapLayers: this.readyFeatureLayers()});
     }
 
     /**

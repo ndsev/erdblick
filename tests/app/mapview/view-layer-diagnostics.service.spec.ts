@@ -4,6 +4,44 @@ import {tilePartition} from "../../../app/mapdata/partition.model";
 import {ViewLayerDiagnosticsService} from "../../../app/mapview/view-layer-diagnostics.service";
 
 describe("ViewLayerDiagnosticsService", () => {
+    it("records warnings during motion before a tile retires, without sampling a snapshot", () => {
+        const service = new ViewLayerDiagnosticsService();
+        const state = new FilterTileState('Map', 'Road', tilePartition(42), 'Features:Map:Road:42', 1);
+        state.warnings = ['Incomplete geometry'];
+        const layer = {ownerId: 'regular', identity: {presentationKind: 'regular'},
+            tileStates: new Map([[state.partitionKey, state]])} as any;
+        const warnings: string[] = [];
+        service.tileWarning.subscribe(event => warnings.push(event.message));
+        service.setViewInteracting(0, true);
+        service.notifyTileChanged(0, layer, state);
+        layer.tileStates.clear();
+        service.notifyChanged();
+        expect(warnings).toEqual(['Incomplete geometry']);
+    });
+
+    it("deduplicates an error occurrence without hiding changed failures or retries", () => {
+        const service = new ViewLayerDiagnosticsService();
+        const state = new FilterTileState('Map', 'Road', tilePartition(42), 'Features:Map:Road:42', 1);
+        const layer = {ownerId: 'regular', identity: {presentationKind: 'regular'}, generation: 1,
+            tileStates: new Map([[state.partitionKey, state]])} as any;
+        const errors: string[] = [];
+        service.tileError.subscribe(event => errors.push(event.message));
+        state.fail(1, 'first');
+        service.notifyLayerErrors(0, layer, 'first');
+        service.notifyLayerErrors(0, layer, 'first');
+        state.fail(1, 'second');
+        service.notifyLayerErrors(0, layer, 'second');
+        state.error = null;
+        service.notifyTileChanged(0, layer, state);
+        state.fail(1, 'second');
+        service.notifyLayerErrors(0, layer, 'second');
+        layer.tileStates.clear();
+        service.notifyLayerErrors(0, layer, 'request failed');
+        service.notifyLayerErrors(0, layer, 'request failed');
+        layer.generation++;
+        service.notifyLayerErrors(0, layer, 'request failed');
+        expect(errors).toEqual(['first', 'second', 'second', 'request failed', 'request failed']);
+    });
     it("counts a ready subset whose presentation is intentionally suppressed", () => {
         const service = new ViewLayerDiagnosticsService();
         const state = new FilterTileState(
@@ -154,15 +192,16 @@ it("keeps warned tiles ready and logs each retained value once", () => {
     service.register(0, () => [layer], () => false);
     const messages: string[] = [];
     service.tileWarning.subscribe(warning => messages.push(warning.message));
+    service.notifyTileChanged(0, layer, state);
     expect(service.currentSummary().errors).toBe(0);
     expect(service.currentSummary().ready).toBe(1);
-    service.notifyChanged();
+    service.notifyTileChanged(0, layer, state);
     service.currentSummary();
     expect(messages).toEqual(["duplicate Road.7"]);
     expect(service.currentTiles()[0].warnings).toEqual(state.warnings);
     state.valueVersion++;
     state.warnings = [];
-    service.notifyChanged();
+    service.notifyTileChanged(0, layer, state);
     expect(service.currentTiles()[0].warnings).toEqual([]);
 });
 
@@ -180,7 +219,7 @@ describe("point-cloud tile warnings", () => {
         service.register(0, () => [layer]);
         const messages: string[] = [];
         service.tileWarning.subscribe(event => messages.push(event.message));
-        return {service, state, messages};
+        return {service, state, messages, layer};
     }
 
     it.each([
@@ -188,63 +227,71 @@ describe("point-cloud tile warnings", () => {
         {stage: "worker", source: 201, delivered: 201, workerInput: 201, rendered: 8},
         {stage: "both", source: 201, delivered: 8, workerInput: 8, rendered: 4}
     ])("reports one nonfatal warning for $stage sampling", ({source, delivered, workerInput, rendered}) => {
-        const {service, state, messages} = setup();
+        const {service, state, messages, layer} = setup();
         state.info = {"PointCloud/SourceRecords": source, "PointCloud/DeliveredRecords": delivered};
         state.renderStats = {pointCloudDeliveredCount: workerInput, pointCloudRenderedCount: rendered};
 
         expect(service.currentSummary()).toMatchObject({ready: 1, errors: 0});
         expect(service.currentTiles()[0]).toMatchObject({mapTileKey: state.mapTileKey, warnings: [warning]});
-        service.notifyChanged();
+        service.notifyTileChanged(0, layer, state);
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
         expect(messages).toEqual([warning]);
         expect(state.warnings).toEqual([]); // Source warnings remain unchanged.
     });
 
     it.each([0, 8, 14_000_000, 25_127_298])("does not warn for %i unchanged points", count => {
-        const {service, state, messages} = setup();
+        const {service, state, messages, layer} = setup();
         state.info = {"PointCloud/SourceRecords": count, "PointCloud/DeliveredRecords": count};
         state.renderStats = {pointCloudDeliveredCount: count, pointCloudRenderedCount: count};
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
         expect(service.currentTiles()[0].warnings).toEqual([]);
         expect(messages).toEqual([]);
     });
 
     it("logs a late worker warning without repeating earlier tile warnings", () => {
-        const {service, state, messages} = setup();
+        const {service, state, messages, layer} = setup();
         state.warnings = ["An existing source warning"];
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
         expect(messages).toEqual(state.warnings);
 
         state.renderStats = {pointCloudDeliveredCount: 201, pointCloudRenderedCount: 8};
-        service.notifyChanged();
+        service.notifyTileChanged(0, layer, state);
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
-        service.notifyChanged();
+        service.notifyTileChanged(0, layer, state);
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
         expect(messages).toEqual([...state.warnings, warning]);
         expect(service.currentTiles()[0].warnings).toEqual([...state.warnings, warning]);
     });
 
     it("clears sampling warnings with an exact replacement and warns again for a later sampled value", () => {
-        const {service, state, messages} = setup();
+        const {service, state, messages, layer} = setup();
         state.info = {"PointCloud/SourceRecords": 201, "PointCloud/DeliveredRecords": 8};
         state.renderStats = {pointCloudDeliveredCount: 8, pointCloudRenderedCount: 4};
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
 
         state.valueVersion++;
         state.info = {};
         state.renderStats = {};
-        service.notifyChanged();
+        service.notifyTileChanged(0, layer, state);
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
         expect(service.currentTiles()[0].warnings).toEqual([]);
         expect(messages).toEqual([warning]);
 
         state.valueVersion++;
         state.info = {"PointCloud/SourceRecords": 201, "PointCloud/DeliveredRecords": 8};
-        service.notifyChanged();
+        service.notifyTileChanged(0, layer, state);
+        service.notifyTileChanged(0, layer, state);
         service.currentSummary();
         expect(messages).toEqual([warning, warning]);
         state.dispose();
-        service.notifyChanged();
+        service.notifyTileChanged(0, layer, state);
         expect(service.currentTiles()[0].warnings).toEqual([]);
     });
 });

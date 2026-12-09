@@ -93,7 +93,7 @@ function setup() {
         resolveFeatureIdentities: MapTileStreamService.prototype.resolveFeatureIdentities
     };
     const inspections = Object.assign(new InspectionSelectionService(state, stream as never, views,
-        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings), {
+        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings, owners.data), {
         inspectFeatureIds: vi.fn((features, lock) => {
             const panelId = owners.inspectionState.setSelection(features);
             if (lock && panelId !== undefined) owners.inspectionState.setInspectionPanelLockedState(panelId, true);

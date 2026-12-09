@@ -1,0 +1,19 @@
+{
+  "numberOfViews": 1,
+  "dockOpenState": true,
+  "viewIds": [
+    "0"
+  ],
+  "mode2d": [
+    true
+  ],
+  "background": [
+    "world-overview~0"
+  ],
+  "layerNames": ["TestMap/WayLayer", "TestMap/Intersections"],
+  "visibility": [[false, false]],
+  "selected": [
+    "0~1f~Features:Missing fixture:Road:545665905~Road.545665905.2622~30:20~8f52ff~0",
+    "1~1~Features:Missing fixture:Road:545665905~Road.545665905.2623~30:20~ff1212~1"
+  ]
+}

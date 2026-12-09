@@ -795,6 +795,7 @@ export class ViewLayerController {
             return;
         }
         if (event.type === "tile-ready") {
+            this.diagnostics.notifyTileChanged(this.viewIndex, layer, event.state);
             this.reconcileReadyTile(owned, event.state);
             this.occupancyChanged.next();
             this.diagnostics.notifyChanged();
@@ -817,7 +818,7 @@ export class ViewLayerController {
         }
         if (event.type === "error") {
             this.occupancyChanged.next();
-            this.diagnostics.notifyLayerErrors(this.viewIndex, layer);
+            this.diagnostics.notifyLayerErrors(this.viewIndex, layer, event.message);
             return;
         }
         if (event.type === "status") {
@@ -1513,7 +1514,7 @@ export class ViewLayerController {
         return result;
     }
 
-    /** Resolve one exact interaction target independently of base-layer visibility. */
+    /** Hidden sublayers remain inspectable, but only inside a view displaying their map. */
     private resolveInteractionTargetLayer(feature: TileFeatureId): {
         mapgetLayer: MapgetLayer;
         partition: PartitionId;
@@ -1527,9 +1528,11 @@ export class ViewLayerController {
         if (!mapgetLayer) {
             return null;
         }
-        // A hidden ordinary layer has no local contribution by definition;
-        // its exact selected/hovered tile is therefore authored-fallback
-        // demand, not ineligible interaction demand.
+        const mapVisible = this.mapInfo.maps.maps.get(mapId)?.visible[this.viewIndex] === true;
+        const searchVisible = [...this.styledLayers.values()].some(({layer}) =>
+            layer.identity.presentationKind === "search" && layer.identity.mapId === mapId &&
+            layer.identity.layerId === layerId);
+        if (!mapVisible && !searchVisible) return null;
         return { mapgetLayer, partition };
     }
 
@@ -2027,6 +2030,7 @@ export class ViewLayerController {
                 if (owned) {
                     this.releaseRegularFallbackWhenReady(owned);
                 }
+                this.diagnostics.notifyTileChanged(this.viewIndex, visualization.owner, visualization.state);
                 this.applyLocalInteractionOverlays(visualization);
                 this.scheduleInteractionPresenceReconcile(
                     visualization.owner,

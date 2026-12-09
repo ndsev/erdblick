@@ -1,4 +1,5 @@
 import { BitmapLayer } from "@deck.gl/layers";
+import {DeckWmsImageSource} from "./wms-image-source.adapter";
 import { WMSImageSource } from "@loaders.gl/wms";
 import { type TileLayerProps, WMSLayer } from "../../integrations/deckgl.adapter";
 import type {
@@ -156,15 +157,15 @@ export class DeckBackground {
 
         return new WMSLayer({
             id: `${DeckBackground.BACKGROUND_LAYER_KEY}/${layerConfig.id}`,
-            data: imageSource,
+            data: new DeckWmsImageSource(imageSource),
             layers: layerConfig.layers,
             serviceType: "wms",
             srs: layerConfig.crs,
             opacity,
             pickable: false,
             parameters: DECK_OVERLAY_PARAMETERS,
-            onMetadataLoadError: (error) => console.error("[DeckMapView] Failed to load WMS metadata", error),
-            onImageLoadError: (_requestId, error) => console.error("[DeckMapView] Failed to load WMS image", error)
+            onMetadataLoadError: (error) => console.error(`[DeckMapView] Failed to load WMS metadata (${layerConfig.id})`, error),
+            onImageLoadError: (_requestId, error) => console.error(`[DeckMapView] Failed to load WMS image (${layerConfig.id})`, error)
         });
     }
 }

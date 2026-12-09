@@ -1094,8 +1094,7 @@ export class StyleComponent implements OnDestroy {
                     }
                 })
                 .catch((error) => {
-                    this.messageService.showError(`Error occurred while trying to import style: ${styleId}`);
-                    console.error(error);
+                    this.messageService.showError(`Error occurred while trying to import style: ${styleId}`, {cause: error});
                 })
                 .finally(() => {
                     this.styleUploader?.clear();

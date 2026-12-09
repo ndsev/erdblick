@@ -1,5 +1,5 @@
 import { HttpClient } from '@angular/common/http';
-import { Component, HostListener, ViewChild } from '@angular/core';
+import { ChangeDetectorRef, Component, HostListener, OnDestroy, ViewChild } from '@angular/core';
 import { JSONSchema7 } from 'json-schema';
 import { Subscription } from 'rxjs';
 import { MapDataService } from './mapdata.service';
@@ -25,7 +25,7 @@ import { InfoMessageService } from '../diagnostics/info.service';
                     [contentStyle]="loading ? {'overflow-y': 'hidden'} : {}"
                     [closeOnEscape]="false">
             @if (loading) {
-                <div class="spinner datasource-loading-spinner">
+                <div class="spinner datasource-loading-spinner" data-testid="datasources-loading">
                     <p-progressSpinner ariaLabel="loading"/>
                 </div>
             } @else if (errorMessage) {
@@ -33,7 +33,7 @@ import { InfoMessageService } from '../diagnostics/info.service';
                     <div class="editor-actions-left">
                         <p-button (click)="closeEditorDialog($event)" label="Close" icon="pi pi-times"></p-button>
                         <div class="editor-status">
-                            <div class="editor-status-warning">
+                            <div class="editor-status-warning" role="status" data-testid="datasources-error">
                                 {{ errorMessage }}
                             </div>
                         </div>
@@ -85,7 +85,7 @@ import { InfoMessageService } from '../diagnostics/info.service';
  * Hosts the datasource configuration editor and mediates loading, editing, and applying
  * backend datasource configuration without leaving the viewer.
  */
-export class DatasourcesComponent {
+export class DatasourcesComponent implements OnDestroy {
     readonly dialogLayoutId = DATASOURCES_EDITOR_DIALOG_LAYOUT_ID;
     readonly datasourcesEditorSessionId = 'datasources-editor';
     warningDialogVisible = false;
@@ -101,6 +101,8 @@ export class DatasourcesComponent {
     @ViewChild('editorDialog') editorDialog: AppDialogComponent | undefined;
     @ViewChild('warningDialog') warningDialog: AppDialogComponent | undefined;
 
+    private configSubscription?: Subscription;
+    private editorRevision = 0;
     private editedConfigSourceSubscription: Subscription = new Subscription();
     private saveRequestedSubscription: Subscription = new Subscription();
 
@@ -111,7 +113,8 @@ export class DatasourcesComponent {
         private readonly http: HttpClient,
         private readonly mapInfo: MapDataService,
         private readonly dialogStack: DialogStackService,
-        public readonly layout: LayoutService) { }
+        public readonly layout: LayoutService,
+        private readonly cdr: ChangeDetectorRef) { }
 
     get dialogVisible(): boolean {
         return this.layout.isDialogOpen(this.dialogLayoutId);
@@ -129,13 +132,18 @@ export class DatasourcesComponent {
 
     /**
      * Tears down editor state when the dialog closes so stale subscriptions do not linger.
-     * In-flight HTTP requests are not cancelled here.
+     * Retire the GET as well, so a late reply cannot recreate the closed session.
      */
     onEditorDialogHide() {
         this.cleanupEditorSubscriptions();
         this.editorService.closeSession(this.datasourcesEditorSessionId);
         this.warningDialogVisible = false;
         this.wasModified = false;
+    }
+
+    /** Cancel unfinished reads and release the editor session with its host. */
+    ngOnDestroy(): void {
+        this.onEditorDialogHide();
     }
 
     /** Reloads the datasource configuration into a fresh editor session. */
@@ -167,17 +175,24 @@ export class DatasourcesComponent {
     /** Persists datasource configuration changes and refreshes map content after the backend accepts them. */
     private postConfig(config: string) {
         this.loading = true;
+        const revision = this.editorRevision;
         this.http.post('config', config, { observe: 'response', responseType: 'text' }).subscribe({
             next: (data: any) => {
                 this.messageService.showSuccess(data.body);
                 setTimeout(() => {
-                    this.loading = false;
-                    this.mapInfo.reloadDataSources().then();
+                    if (revision === this.editorRevision) {
+                        this.loading = false;
+                        this.cdr.markForCheck();
+                    }
+                    void this.mapInfo.reloadDataSources().catch(error => console.error("Failed to refresh datasources.", error));
                 }, 2000);
             },
             error: error => {
-                this.loading = false;
-                alert(`Error: ${error.error}`);
+                this.messageService.showError(`Could not save datasource configuration: ${error.message}`, {cause: error});
+                if (revision === this.editorRevision) {
+                    this.loading = false;
+                    this.cdr.markForCheck();
+                }
             }
         });
     }
@@ -188,59 +203,67 @@ export class DatasourcesComponent {
         this.datasourceModelHidden = false;
         this.errorMessage = '';
         this.loading = true;
-        this.http.get('config').subscribe({
+        this.configSubscription = this.http.get('config').subscribe({
             next: (data: any) => {
-                if (!data) {
-                    this.errorMessage = 'Unknown error: DataSources configuration data is missing!';
-                    this.loading = false;
-                    return;
+                try {
+                    if (!data) {
+                        this.errorMessage = 'Unknown error: DataSources configuration data is missing!';
+                        return;
+                    }
+                    if (!data['model']) {
+                        this.errorMessage = 'Unknown error: DataSources config file data is missing!';
+                        return;
+                    }
+                    if (!data['schema']) {
+                        this.errorMessage = 'Unknown error: DataSources schema file data is missing!';
+                        return;
+                    }
+                    this.readOnly = data['readOnly'] ?? true;
+                    this.datasourceModelHidden = data['datasourceConfigUnavailable'] === true;
+                    if (this.datasourceModelHidden && this.readOnly) {
+                        const reason = data['datasourceConfigUnavailableReason'] ?? 'unknown';
+                        this.errorMessage = reason === 'getConfigDisabled'
+                            ? 'Data Source configuration is disabled: GET and POST are disabled.'
+                            : `Data Source configuration is unavailable: ${reason}`;
+                        return;
+                    }
+                    this.schema = data['schema'];
+                    this.model = data['model'];
+                    this.dataSourcesConfig = JSON.stringify(this.model, null, 2);
+                    this.editorService.createSession({
+                        id: this.datasourcesEditorSessionId,
+                        source: `${this.dataSourcesConfig}\n\n\n\n\n`,
+                        language: 'json',
+                        readOnly: this.readOnly
+                    });
+                    const session = this.editorService.getSession(this.datasourcesEditorSessionId);
+                    if (!session) {
+                        return;
+                    }
+                    this.editedConfigSourceSubscription = session.source$.subscribe(editedStyleSource => {
+                        this.wasModified = editedStyleSource.replace(/\n+$/, '') !== this.dataSourcesConfig.replace(/\n+$/, '');
+                    });
+                    this.saveRequestedSubscription = this.editorService.onSaveRequested(this.datasourcesEditorSessionId)?.subscribe(() => {
+                        this.applyEditedDatasourceConfig();
+                    }) ?? new Subscription();
+                } catch (error) {
+                    this.errorMessage = `Could not open datasource configuration: ${error instanceof Error ? error.message : String(error)}`;
+                } finally {
+                    this.finishConfigLoad();
                 }
-                if (!data['model']) {
-                    this.errorMessage = 'Unknown error: DataSources config file data is missing!';
-                    this.loading = false;
-                    return;
-                }
-                if (!data['schema']) {
-                    this.errorMessage = 'Unknown error: DataSources schema file data is missing!';
-                    this.loading = false;
-                    return;
-                }
-                this.readOnly = data['readOnly'] ?? true;
-                this.datasourceModelHidden = data['datasourceConfigUnavailable'] === true;
-                if (this.datasourceModelHidden && this.readOnly) {
-                    const reason = data['datasourceConfigUnavailableReason'] ?? 'unknown';
-                    this.errorMessage = reason === 'getConfigDisabled'
-                        ? 'Data Source configuration is disabled: GET and POST are disabled.'
-                        : `Data Source configuration is unavailable: ${reason}`;
-                    this.loading = false;
-                    return;
-                }
-                this.schema = data['schema'];
-                this.model = data['model'];
-                this.dataSourcesConfig = JSON.stringify(this.model, null, 2);
-                this.loading = false;
-                this.editorService.createSession({
-                    id: this.datasourcesEditorSessionId,
-                    source: `${this.dataSourcesConfig}\n\n\n\n\n`,
-                    language: 'json',
-                    readOnly: this.readOnly
-                });
-                const session = this.editorService.getSession(this.datasourcesEditorSessionId);
-                if (!session) {
-                    return;
-                }
-                this.editedConfigSourceSubscription = session.source$.subscribe(editedStyleSource => {
-                    this.wasModified = editedStyleSource.replace(/\n+$/, '') !== this.dataSourcesConfig.replace(/\n+$/, '');
-                });
-                this.saveRequestedSubscription = this.editorService.onSaveRequested(this.datasourcesEditorSessionId)?.subscribe(() => {
-                    this.applyEditedDatasourceConfig();
-                }) ?? new Subscription();
             },
             error: error => {
-                this.loading = false;
-                this.errorMessage = `Error: ${error.error}`;
+                this.errorMessage = `Could not load datasource configuration: ${error.message}`;
+                this.finishConfigLoad();
             }
         });
+    }
+
+    /** All success, early-return and failure paths settle without another input event. */
+    private finishConfigLoad(): void {
+        this.loading = false;
+        if (this.errorMessage) console.warn(this.errorMessage);
+        this.cdr.markForCheck();
     }
 
     /** Closes the editor or opens the discard warning when unsaved changes are present. */
@@ -282,6 +305,9 @@ export class DatasourcesComponent {
 
     /** Resets editor-related subscriptions before a fresh session is created. */
     private cleanupEditorSubscriptions() {
+        this.editorRevision++;
+        this.configSubscription?.unsubscribe();
+        this.configSubscription = undefined;
         this.editedConfigSourceSubscription.unsubscribe();
         this.saveRequestedSubscription.unsubscribe();
         this.editedConfigSourceSubscription = new Subscription();

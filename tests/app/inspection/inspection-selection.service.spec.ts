@@ -17,7 +17,7 @@ const feature = (featureId: string, mapTileKey: string): TileFeatureId => ({ fea
 function createHarness(
     limit: number,
     initialPanels: InspectionPanelModel<TileFeatureId>[] = [],
-    loadFeatures = vi.fn(async () => [] as FeatureWrapper[])
+    loadFeatures = vi.fn<(features: TileFeatureId[]) => Promise<FeatureWrapper[]>>(async () => [])
 ) {
     const persistence = testPersistence();
     const owners = stateOwners(persistence);
@@ -30,6 +30,7 @@ function createHarness(
     const infoMessageService = { showWarning: vi.fn() } as unknown as InfoMessageService;
     const tileStream = {
         loadFeatures,
+        parseMapPartitionKeySafe: vi.fn(() => ["Map", "Layer", {kind: "tile", id: 1}]),
         resolveFeatureIdentities: vi.fn(async (features: TileFeatureId[]) => features)
     };
     const service = new InspectionSelectionService(
@@ -38,10 +39,11 @@ function createHarness(
         {} as never,
         { registerShortcut: vi.fn() } as never,
         infoMessageService,
-        { run: (callback: () => unknown) => callback() } as never, stateService, owners.viewSettings
+        { run: (callback: () => unknown) => callback() } as never, stateService, owners.viewSettings, owners.data
     );
     return {
         service,
+        maps: owners.data,
         persistence,
         layout: owners.layout,
         stateService,
@@ -52,6 +54,37 @@ function createHarness(
 }
 
 describe("InspectionSelectionService multi-inspection", () => {
+    it("publishes a failed restoration beside a pending one, preserves edits, and retries on catalogue recovery", async () => {
+        const targets = [feature("missing", "map/tile-1"), feature("pending", "map/tile-2")];
+        const panels: InspectionPanelModel<TileFeatureId>[] = targets.map((target, id) => ({
+            id, features: [target], locked: true, size: [30, 20], color: "#8f52ff", undocked: false
+        }));
+        const wrapper = {featureId: targets[0].featureId, key: () => targets[0],
+            featureTile: {mapTileKey: targets[0].mapTileKey, expiresAtMs: null}} as FeatureWrapper;
+        let available = false;
+        const loadFeatures = vi.fn((features: TileFeatureId[]) => features[0].featureId === "pending"
+            ? new Promise<FeatureWrapper[]>(() => {})
+            : available ? Promise.resolve([wrapper]) : Promise.reject(new Error("Could not open selection: map XYZ is currently not available.")));
+        const h = createHarness(3, panels, loadFeatures);
+        vi.spyOn(h.maps, 'schemaScopeSignature').mockImplementation(() => String(available));
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            h.service.initialize();
+            await vi.waitFor(() => expect(h.service.selectionTopic.value[0].resolutionFailure?.message).toContain('XYZ'));
+            expect(h.service.selectionTopic.value[1].loading).toBe(true);
+            expect(h.service.selectionIdsTopic.value[0].features).toEqual([]);
+            h.stateService.setInspectionPanelColor(0, '#ff1212');
+            h.maps.maps$.next(h.maps.maps);
+            expect(loadFeatures).toHaveBeenCalledTimes(2);
+            expect(h.service.selectionTopic.value[0].color).toBe('#ff1212');
+            available = true;
+            h.maps.maps$.next(h.maps.maps);
+            await vi.waitFor(() => expect(h.service.selectionTopic.value[0].features).toEqual([wrapper]));
+            expect(h.service.selectionTopic.value[0].resolutionFailure).toBeUndefined();
+            expect(errors).toHaveBeenCalledOnce();
+            expect(h.panels()[0].features).toEqual([targets[0]]);
+        } finally {errors.mockRestore();}
+    });
     it("uses the same native bounds for single/multi-feature fits and unwraps the antimeridian", () => {
         const { service } = createHarness(3);
         const wrapper = (x: number, y = 40) => ({

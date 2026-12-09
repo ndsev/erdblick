@@ -56,6 +56,7 @@ function progressFixture(count = 2) {
     } as Presentation;
     const pendingRebuilds = new Set<string>();
     Object.defineProperties(service, {
+        loggedExecutionDiagnostics: {value: new WeakMap()},
         searchPresentations: {value: new Map([["current", presentation]])},
         pendingResultDataRebuildSessionIds: {value: pendingRebuilds}
     });
@@ -90,6 +91,35 @@ describe("Search result ingress completion", () => {
         }
         service["handleSearchStyledLayerEvent"](presentation, {type: "error", message: "Unavailable"});
         expect(session.results).toMatchObject({progressDone: 3, resultTileIngressDone: 3, complete: true});
+    });
+
+    it("records a headless search's source warnings and errors once per run", () => {
+        const {service, session, presentation, partitions} = progressFixture(1);
+        Object.defineProperties(service, {
+            getInternalSession: {value: () => session},
+            progress: {value: {next: vi.fn()}},
+            searchRunCounter: {value: 0, writable: true},
+            updateDiagnosticsForCompletedSearch: {value: vi.fn()}
+        });
+        session.definition = {paused: false} as typeof session.definition;
+        const state = partitions[0].state;
+        state.subsetBlob = null;
+        state.warnings = ['Partial source data'];
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            for (let i = 0; i < 2; i++) {
+                service['handleSearchStyledLayerEvent'](presentation, {type: 'tile-ready', state});
+                service['handleSearchStyledLayerEvent'](presentation, {type: 'error', message: 'Search failed'});
+            }
+            expect(warn).toHaveBeenCalledOnce();
+            expect(error).toHaveBeenCalledOnce();
+            service['resetServerSearchProgress'](session, 2);
+            service['handleSearchStyledLayerEvent'](presentation, {type: 'tile-ready', state});
+            service['handleSearchStyledLayerEvent'](presentation, {type: 'error', message: 'Search failed'});
+            expect(warn).toHaveBeenCalledTimes(2);
+            expect(error).toHaveBeenCalledTimes(2);
+        } finally {warn.mockRestore(); error.mockRestore();}
     });
 
     it("finishes sixteen current outputs despite twenty historical emissions", () => {
