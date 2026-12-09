@@ -14,8 +14,7 @@ test('search sections retain scope, style and results through docking and close 
     await waitForAppReady(page);
     await enableMapLayer(page, TEST_MAP_NAMES[0], TEST_LAYER_NAMES[0]);
     const menu = await openOmnibar(page, 'true');
-    await menu.locator('.omnibar-menu', {hasText: 'Search Features and Attributes'})
-        .first().locator('.omnibar-option-wrapper').first().click();
+    await menu.locator('[data-action-id="features"]').press('Enter');
     const dialog = page.getByTestId('feature-search-dialog').locator('.p-dialog').first();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId('feature-search-tree')).toBeVisible();

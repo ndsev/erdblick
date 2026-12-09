@@ -117,6 +117,17 @@ jobs:
           ./ci/run-integration-with-venv-mapget.sh -- \
             tests/playwright/tests/viewer-actions-auth.spec.ts --project='' --workers=1
 
+      - name: Run split-view selection on two native maps
+        timeout-minutes: 10
+        env:
+          EB_APP_PORT: '9003'
+          EB_MAPGET_CONFIG: tests/playwright/fixtures/mapget-split-grid.yaml
+          EB_PLAYWRIGHT_COVERAGE_DIR: coverage/playwright-split-grid
+        run: |
+          source ./venv/bin/activate
+          EB_FIREFOX_HEADED=1 xvfb-run -a ./ci/run-integration-with-venv-mapget.sh -- \
+            tests/playwright/tests/split-selection-colors.spec.ts --workers=1
+
       - name: Run Playwright integration tests (with coverage)
         # One worker runs all three browser projects and collects coverage.
         # Budget for the complete suite, including its coverage report.

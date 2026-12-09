@@ -37,7 +37,7 @@ test('configured WMS initializes, draws, pans and survives projection changes', 
     await waitForAppReady(page);
     await dismissSurveyIfPresent(page);
     await openLayerDialog(page);
-    await page.getByTestId('background-button-0').click();
+    await page.getByRole('button', {name: 'Map display settings', exact: true}).click();
     await page.getByTestId('background-select-0').click();
     await page.getByRole('option', {name: /WMS fixture/}).click();
     await page.keyboard.press('Escape');
