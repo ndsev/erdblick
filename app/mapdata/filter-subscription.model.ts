@@ -528,11 +528,12 @@ export class FilterSubscriptionRef {
     }
 
     /**
-     * Internal transactional delivery boundary.
-     *
-     * Superseded or no-longer-demanded frames are benign. Exceptions from the
-     * current-value install callback deliberately propagate to the transport,
-     * which must close the connection so mapget releases its handoff record.
+     * Install a subset for this subscription. A current value, including an empty
+     * subset, frees its pending slot once onTile returns and the demand token
+     * still matches. An already-expired value stays pending for a fresh delivery.
+     * Superseded frames leave the current demand alone. An install exception
+     * propagates so the stream service can fail the identified demand and
+     * the transport can close the connection.
      */
     accept(delivery: TileSubsetDelivery): FilterSubsetAdmission {
         if (this.releasedValue || this.suspendedValue ||

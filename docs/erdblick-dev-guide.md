@@ -465,8 +465,10 @@ deployments; new clients use `/interactive` and `/interactive/payload`.
 
 ### Viewport request window
 
-Each filter subscription owns its ordered viewport and its pending outputs in the browser.
-`ViewportRequestWindow` shares one allowance across active subscriptions. On a pan it retains
+One output is one filter subscription's result for a tile or object partition. A style
+and a search can request the same tile and occupy two slots. Each subscription keeps its
+ordered viewport and pending outputs in the browser. `ViewportRequestWindow` shares one
+allowance across active subscriptions. On a pan it retains
 overlapping outputs already in flight, removes obsolete ones, then gives each subscription
 one new output per turn. Within a subscription, priority partitions go first. The selected
 group carries the original filter generation, tagged partition IDs, and all exact roots for
@@ -478,13 +480,19 @@ definitions, roots, priority lists, dictionary offsets, and the identity strings
 into output keys. The planner selects entries before serializing request groups. One bounded
 WebSocket message replaces the current window. An empty request array withdraws all work.
 
-There are two distinct acknowledgements. A tagged request context or ordinary status confirms
-which replacement mapget accepted. A successful subset installation releases one pending
-output in the browser. The server can report `allDone` while the corresponding subsets still
-wait in its payload queue. Progress counts the installed and terminally disposed outputs
-against the full active viewport. Search keeps its match count from installed contributions
-and finishes after their result rows have been ingested. A mixed group failure is retried as single-partition groups
-so queued successful siblings can still arrive.
+A tagged request context or ordinary status confirms which replacement mapget accepted.
+The server can report `allDone` while its payload queue still holds the subsets.
+For example, with two slots occupied by Road 1 and Lane 8, both remain pending at
+that point. When the browser installs Road 1, the next replacement can request Road 2
+and retain Lane 8. An empty current subset frees its slot too. If the delivered
+value has already expired, the subscription keeps that partition pending for refresh.
+
+An identified terminal failure also frees the affected output's slot. A failure for
+a group can arrive while a successful sibling's payload is in transit. The browser
+requests the outstanding partitions individually to establish which failed.
+Progress counts installed and terminally disposed outputs against the full active
+viewport. Search counts matches from installed contributions and finishes after their
+result rows have been ingested.
 
 A `busy` rejection leaves the previous window active. Payloads keep draining while one timer
 waits to retry the latest viewport. If all the old work becomes obsolete, an empty replacement
@@ -1029,7 +1037,7 @@ Keep the viewer open, inspect `/mcp` or the client's tool list in a fresh sessio
 and run the [control smoke test](#discover-and-verify-a-control). A saved entry
 alone does not establish successful model calls. Local-loopback addresses must
 be reachable from the agent's environment. For a container, VM or hosted service,
-use the [hosted authentication setup](../../mapget/docs/mapget-mcp.md#hosted-authentication)
+use the [hosted authentication setup](https://github.com/ndsev/mapget/blob/938a23dcc4868c614f243414e8fe3c996e1c1ecf/docs/mapget-mcp.md#hosted-authentication)
 and its configured public endpoint. Linux client evidence and user-reported
 Desktop/IDE smokes do not establish native Windows/macOS acceptance; the latter
 recipes are documentation-checked and covered by formatting tests.
@@ -1510,8 +1518,8 @@ removed with abort signals; outstanding owned work is cancelled on app teardown.
 
 The browser bridge accepts JSON and finite SSE MCP responses, limits request and
 response sizes, checks response IDs, and passes cancellation to `fetch`. The server
-rechecks permissions on every call. See [mapget's browser endpoint](../../mapget/docs/mapget-mcp.md#browser-native-webmcp)
-for reverse-proxy and permission configuration.
+rechecks permissions on every call. For reverse-proxy and permission configuration,
+see [mapget's browser endpoint](https://github.com/ndsev/mapget/blob/938a23dcc4868c614f243414e8fe3c996e1c1ecf/docs/mapget-mcp.md#browser-native-webmcp).
 
 Run the browser-native regression with an installed WebMCP-capable Chrome:
 

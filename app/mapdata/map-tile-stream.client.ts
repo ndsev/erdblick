@@ -222,9 +222,10 @@ export abstract class MapTileStreamClientBase {
 }
 
 /**
- * WebSocket client for `/interactive` plus the optional `/interactive/payload` pull loop.
- * It hides frame parsing, request chunking, status tracking, and adaptive pull budgeting
- * behind callback-style hooks that `MapTileStreamService` can consume from outside Angular.
+ * Send the viewport planner's pending outputs to `/interactive` as one replacement
+ * message. MapTileStreamService receives parsed frames and request status through
+ * callbacks outside Angular. When HTTP payload delivery is active, this client
+ * also adjusts each pull from `/interactive/payload` to the available budget.
  */
 export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
     private socket: WebSocket | null = null;
@@ -619,10 +620,10 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
     }
 
     /**
-     * Send one bounded atomic replacement in one WebSocket message. Splitting an
-     * oversized viewport into messages would still describe one oversized request.
-     * Dictionary offsets are optional incremental acknowledgements. Include only
-     * entries that fit after the demand; an empty withdrawal always fits.
+     * Send all groups selected for this window in one WebSocket message. Check the
+     * partition count and byte budget across the groups before sending any of them.
+     * Spare bytes can acknowledge dictionary offsets. An empty replacement
+     * withdraws the session's outstanding demand.
      */
     async updateRequest(requests: Record<string, unknown>[], force = false, omitOffsets = false): Promise<"sent" | "unchanged" | "failed"> {
         const generation = this.connectionGeneration;
