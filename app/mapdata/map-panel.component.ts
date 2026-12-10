@@ -90,7 +90,7 @@ const MAP_FILTER_DELAY_MS = 300;
     selector: 'map-panel',
     template: `
         <app-dialog #mapLayerDialog class="map-layer-dialog" data-testid="map-layer-dialog" header=""
-                  [visible]="layerDialogVisible" [closeOnEscape]="!openViewPopover && !toggleMenu?.overlayVisible"
+                  [visible]="layerDialogVisible"
                   (visibleChange)="setMapsPanelVisible($event)"
                   [position]="'left'" [draggable]="false" [resizeFrom]="['e', 'se', 'sw']"
                   (onShow)="onMapLayerDialogShow()"
@@ -595,6 +595,7 @@ const MAP_FILTER_DELAY_MS = 300;
             </ng-container>
         </app-dialog>
         <p-menu #menu [model]="toggleMenuItems" [popup]="true" appendTo="body" [baseZIndex]="1000"
+                (onHide)="rowMenuEscape?.abort()"
                 [style]="{'font-size': '0.9em'}"></p-menu>
     `,
     standalone: false
@@ -667,6 +668,7 @@ export class MapPanelComponent implements OnDestroy {
     lastEnabledBackgroundLayerIds: Array<string | null> = [];
     protected openViewPopover?: Popover;
     private outsideViewPopoverClick?: AbortController;
+    protected rowMenuEscape?: AbortController;
     tileBordersEnabled: boolean[] = [];
     tileGridModes: TileGridMode[] = [];
     tileGridAutoLevels: boolean[] = [false];
@@ -977,6 +979,10 @@ export class MapPanelComponent implements OnDestroy {
             }
         ];
         this.toggleMenu.toggle(event);
+        this.rowMenuEscape?.abort();
+        if (this.toggleMenu.overlayVisible) {
+            this.rowMenuEscape = this.capturePopupEscape(event.currentTarget as HTMLElement, () => this.toggleMenu.hide());
+        }
     }
 
     /** Collects feature layers covered by one maps-panel row, preserving tree order and excluding SourceData. */
@@ -1124,6 +1130,7 @@ export class MapPanelComponent implements OnDestroy {
     /** Release the document listener and state observers when the panel is removed. */
     ngOnDestroy(): void {
         this.dismissViewPopover();
+        this.rowMenuEscape?.abort();
         this.spatialFocus.clear();
         for (const subscription of this.subscriptions) subscription.unsubscribe();
     }
@@ -1139,13 +1146,27 @@ export class MapPanelComponent implements OnDestroy {
 
         popover.show(event, trigger);
         this.openViewPopover = popover;
-        this.outsideViewPopoverClick = new AbortController();
+        this.outsideViewPopoverClick = this.capturePopupEscape(trigger, () => this.dismissViewPopover());
         const doc = trigger.ownerDocument;
         doc.addEventListener("pointerdown", outside => {
             const target = outside.target;
             if (!(target instanceof Node) || trigger.contains(target) || popover.container?.contains(target)) return;
             this.dismissViewPopover();
         }, {capture: true, signal: this.outsideViewPopoverClick.signal});
+    }
+
+    /** A popup and its Maps dialog both listen for Escape on the document.
+     * Consume it once before either bubbling listener can close the other surface. */
+    private capturePopupEscape(trigger: HTMLElement, dismiss: () => void): AbortController {
+        const controller = new AbortController();
+        trigger.ownerDocument.addEventListener("keydown", event => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            dismiss();
+            trigger.focus();
+        }, {capture: true, signal: controller.signal});
+        return controller;
     }
 
     /** PrimeNG also closes popups on Escape. Ignore delayed hide events from an earlier popup. */
