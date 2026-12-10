@@ -507,8 +507,8 @@ export function gradientStopsForNumericRange(
     if (!Number.isFinite(measuredSpan) || measuredSpan <= 0 || !Number.isFinite(offset)) return [];
     const last = palette.colors.length - 1;
     const anchors = reverse ? [...palette.anchors].reverse() : palette.anchors;
-    if (integerValues && Number.isSafeInteger(range.min) && Number.isSafeInteger(range.max)
-        && span + 1 < anchors.length) {
+    const discrete = integerValues && Number.isSafeInteger(range.min) && Number.isSafeInteger(range.max);
+    if (discrete && span + 1 <= anchors.length) {
         // Only these codes can occur. A two-code speed range needs two editable colors.
         return Array.from({length: span + 1}, (_, i) => ({
             id: nextId(), value: range.min + i, color: paletteColorAt(palette, i / span, reverse)
@@ -525,16 +525,20 @@ export function gradientStopsForNumericRange(
             const raw = range.min + position * span;
             const gap = Math.min(Math.abs(anchor - anchors[index - 1]), Math.abs(anchor - anchors[index + 1]));
             const spacing = measuredSpan * gap / last;
-            // Keep at least one significant digit of the local spacing.
-            // Whole-unit steps suit ordinary road speeds; small slopes need decimals.
+            // Whole-unit steps suit road speeds. Small slopes need decimals.
             const quantum = spacing >= 1
                 ? Math.max(Math.min(scale, 1), 10 ** Math.floor(Math.log10(spacing / 100)))
                 : 10 ** Math.floor(Math.log10(spacing / 4));
             const measured = raw * scale + offset;
             const rounded = Number(((Math.round(measured / quantum) * quantum - offset) / scale).toPrecision(15));
             value = Math.abs(rounded - raw) < gap * span / last / 2 ? rounded : raw;
-            // Near the numeric precision limit two colors can share one raw threshold.
-            if (value <= previous || value >= range.max) continue;
+            if (discrete) {
+                // Reserve one source code for each remaining color, including the endpoint.
+                const remaining = anchors.length - 1 - index;
+                value = Math.max(previous + 1, Math.min(Math.round(value), range.max - remaining));
+            } else if (value <= previous || value >= range.max) {
+                continue;
+            }
         }
         stops.push({id: nextId(), value, color: palette.colors[anchor]});
         previous = value;

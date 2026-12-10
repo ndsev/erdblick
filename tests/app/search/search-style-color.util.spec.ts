@@ -283,6 +283,20 @@ describe("search style color helpers", () => {
         expect(reverse.map(stop => stop.color)).toEqual(forward.map(stop => stop.color).reverse());
     });
 
+    it("places editable stops on distinct source codes for a narrow integer field", () => {
+        let id = 0;
+        const range = {min: -2, max: 6};
+        for (const reverse of [false, true]) {
+            const stops = gradientStopsForNumericRange(range, () => ++id, undefined, "viridis", reverse, true);
+            expect(stops).toHaveLength(7);
+            const values = stops.map(stop => stop.value!);
+            expect(values[0]).toBe(range.min);
+            expect(values.at(-1)).toBe(range.max);
+            expect(values.every(Number.isSafeInteger)).toBe(true);
+            expect(values.slice(1).every((value, i) => value > values[i])).toBe(true);
+        }
+    });
+
     it("keeps the same numeric style expression while Present bounds are being collected", () => {
         const color = {mode: "gradient" as const, field: "speed", rangeMode: "present" as const, fallbackColor: "#123456"};
         const waiting = searchStyleColorProperties({...color, stops: []})["color-scale"];
