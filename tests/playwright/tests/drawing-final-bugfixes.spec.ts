@@ -1,0 +1,80 @@
+import {expect,test} from '../fixtures/test';
+import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot} from '../utils/ui-helpers';
+import {drawingAction as action,readDrawingFeature as feature,startDrawing,drawingScreenPosition} from '../utils/drawing-helpers';
+
+test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:20000});
+
+for(const removedIndex of [0,1])test(`continues placement and selection after removing ${removedIndex===1?'the focused':'the other'} view`,async({page})=>{
+    await navigateToStateSnapshotRoot(page);await addComparisonView(page);await closeLayerDialog(page);await startDrawing(page);
+    const toolbar=page.getByTestId('drawing-toolbar');
+    const ids=await page.evaluate(()=>window.ebDebug!.viewSettings.viewIds);
+    const first=page.getByTestId('mapViewContainer-0').locator('canvas'),second=page.getByTestId('mapViewContainer-1').locator('canvas');
+    const a=(await first.boundingBox())!,b=(await second.boundingBox())!;
+    await page.mouse.click(a.x+a.width*.2,a.y+a.height*.65);
+    await expect.poll(async()=>(await action(page,'state')).pointCount).toBe(1);
+    await page.mouse.click(b.x+b.width*.4,b.y+b.height*.65);
+    await expect.poll(async()=>(await action(page,'state')).pointCount).toBe(2);
+    expect((await action(page,'state')).viewId).toBe(ids[1]);
+    const mapId=(await action(page,'list')).activeId;
+    const row=(await action(page,'objects',{mapId})).rows[0];
+    await page.evaluate(async viewId=>window.ebDebug!.executeAction('viewer_manage_view',{operation:'remove',viewId}),ids[removedIndex]);
+    await expect(page.locator('map-view canvas')).toHaveCount(1);
+    expect((await action(page,'state')).active).toBe(true);
+    const remaining=(await page.locator('map-view canvas').boundingBox())!;
+    await page.mouse.click(remaining.x+remaining.width*.3,remaining.y+remaining.height*.8);
+    await expect.poll(async()=>(await feature(page,mapId,row.id))['erdblick:drawing'].points.length).toBe(3);
+    await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
+    const points=(await feature(page,mapId,row.id))['erdblick:drawing'].points;
+    const body=await drawingScreenPosition(page,points[0].map((n:number,i:number)=>n*.75+points[1][i]*.25));
+    await expect(async()=>{await page.mouse.click(body.x,body.y);await expect(page.getByTestId('drawing-helper')).toHaveCount(1,{timeout:1000});}).toPass({timeout:15000});
+    expect((await action(page,'state')).viewId).toBe(ids[1-removedIndex]);
+    expect((await action(page,'state')).active).toBe(true);
+    await page.locator('map-view canvas').focus();await page.keyboard.press('Escape');await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await page.keyboard.press('Enter');await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    await page.screenshot({path:test.info().outputPath('focused-drawing.png')});
+});
+
+test('keeps fresh drawing on raw-editor discard and releases a saved document after close/discard',async({page})=>{
+    await navigateToStateSnapshotRoot(page);await startDrawing(page);
+    const canvas=page.locator('map-view canvas').first(),bounds=(await canvas.boundingBox())!;
+    await page.mouse.click(bounds.x+150,bounds.y+300);await page.mouse.click(bounds.x+300,bounds.y+350);
+    await page.getByRole('button',{name:'Finish drawing',exact:true}).click();
+    const target=async()=>(await action(page,'list')).activeTarget;
+    const mapId=(await target()).mapId;
+    const row=(await action(page,'objects',{mapId})).rows[0],before=await feature(page,mapId,row.id);
+    await action(page,'editor',{action:'open',target:await target()});
+    const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.locator('.cm-content')).toBeVisible();
+    expect((await action(page,'editor',{action:'read',target:await target()})).editorDirty).toBe(false);
+    await action(page,'editor',{action:'close',target:await target(),decision:'discard'});await expect(editor).toHaveCount(0);
+    expect(await feature(page,mapId,row.id)).toEqual(before);
+    const bar=page.getByTestId('drawing-toolbar');await bar.getByRole('button',{name:'Close drawing toolbar'}).click();await expect(bar).toHaveCount(0);
+    expect((await action(page,'list')).documents[0].saved).toBe(false);
+    await action(page,'workspace',{action:'open',target:await target(),mapId});
+    await action(page,'workspace',{action:'save',target:await target(),name:'Saved drawing'});
+    await action(page,'edit',{mapId,revision:(await target()).revision,operations:[{type:'set',id:row.id,path:'/properties/name',value:'Changed'}]});
+    await bar.getByRole('button',{name:'Close drawing toolbar'}).click();
+    await expect(page.getByRole('dialog',{name:/drawing/i})).toBeVisible();
+    await page.getByRole('button',{name:'Discard',exact:true}).click();await expect(bar).toHaveCount(0);
+    expect((await action(page,'list')).activeId).toBe('');expect(await feature(page,mapId,row.id)).toEqual(before);
+});
+
+test('shows a fixed measurement menu and native tags, replacing helpers on the first click',async({page})=>{
+    await navigateToStateSnapshotRoot(page);await startDrawing(page);
+    const target=async()=>(await action(page,'list')).activeTarget;
+    await page.evaluate(()=>window.ebDebug!.executeAction('viewer_set_control',{target:{control:'view.projection',viewId:'0'},value:'3d'}));
+    await action(page,'tool',{action:'point',target:await target(),position:[11,48,100]});
+    await action(page,'tool',{action:'point',target:await target(),position:[11,48,200]});
+    await action(page,'tool',{action:'finish',target:await target()});
+    const {mapId,revision}=await target(),row=(await action(page,'objects',{mapId})).rows[0];
+    await action(page,'presentation',{action:'select',viewId:'0',mapId,objectId:row.id,revision});
+    const helper=page.getByTestId('drawing-helper');await expect(helper).toHaveCount(1);
+    await expect(helper.locator('p-tag')).toContainText(['3D 100.00 m','2D 0.00 m','Δh +100.00 m']);
+    await expect(helper).not.toContainText('total');
+    const bar=page.getByTestId('drawing-toolbar');await bar.getByTestId('drawing-measurements-settings').click();
+    const options=page.getByTestId('drawing-measurements-panel');
+    for(const text of ['Distances','Angles','Area','Perimeter','2D','3D','Height delta','Add total','Interval markers','Show surface triangles'])await expect(options.getByText(text,{exact:true})).toBeVisible();
+    await expect(options.getByRole('checkbox',{name:'Show surface triangles',exact:true})).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await action(page,'presentation',{action:'select',viewId:'0',revision,target:{mapId,objectId:row.id,kind:'vertex',path:'/erdblick:drawing/points/0'}});
+    await expect(helper).toHaveCount(1);await expect(helper.getByRole('textbox',{name:'Altitude (m)',exact:true})).toHaveCount(1);
+});

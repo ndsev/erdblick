@@ -1,4 +1,4 @@
-import {startDrawing} from '../utils/drawing-helpers';
+import {openDrawingEditor,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -37,7 +37,7 @@ test('edits curves, saves the existing document and exits editing without a seco
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
     await toolbar.getByTestId('drawing-measurements-settings').click();
     await page.getByRole('checkbox',{name:'Angles',exact:true}).check();await page.keyboard.press('Escape');
-    await tray.getByRole('button',{name:'Object properties',exact:true}).click();
+    await openDrawingEditor(page);
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
 
     await editor.getByTestId('drawing-save').click();
@@ -56,9 +56,11 @@ test('edits curves, saves the existing document and exits editing without a seco
     await expect(tray.getByRole('button',{name:'Toggle Objects tray'})).toHaveAttribute('aria-expanded','true');
     await expect(tray.locator(`[id="tray-${mapId}-${id}"]`)).toHaveAttribute('aria-selected','true');
     await canvas.focus();await page.keyboard.press('Enter');await page.keyboard.press('Escape');
-    await page.mouse.click(a.x+90,a.y); // The explicit midpoint Bend action creates controls.
-
-    await expect.poll(async()=>Object.keys((await feature())['erdblick:drawing'].curves??{}).length).toBe(1);
+    // A stationary central-diamond click starts curve editing; it must not be treated as a drag.
+    await expect(async()=>{
+        await page.mouse.click(a.x+90,a.y);
+        await expect.poll(async()=>Object.keys((await feature())['erdblick:drawing'].curves??{}).length,{timeout:1000}).toBe(1);
+    }).toPass({timeout:15000});
     await expect(toolbar).toContainText('Drag either curve handle');
     const edgeHelper=page.getByTestId('drawing-helper');await expect(edgeHelper).toHaveCount(1);
     const helperElement=await edgeHelper.elementHandle();

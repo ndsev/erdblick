@@ -1,6 +1,6 @@
 import {expect,test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
-import {drawingAction as action,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
+import {drawingAction as action,openDrawingEditor,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
 
@@ -19,7 +19,7 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     expect((await readDrawingFeature(page,mapId,rows.rows[0].id))['erdblick:drawing'].points).toHaveLength(3);
     await page.reload();await waitForAppReady(page);
     await action(page,'tool',{action:'configure'});
-    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Object properties',exact:true}).click();
+    await openDrawingEditor(page);
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.getByRole('tab')).toHaveCount(0);
     const code=editor.locator('.cm-content');
     const raw='{"type":"Feature","id":18446744073709551615,"geometry":{"type":"Point","coordinates":[0,0,0]},"properties":{"value":1.2300e+04}}';

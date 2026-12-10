@@ -40,7 +40,7 @@ export interface DrawingRow {
 
 /** Authoritative mutations can be prepared in the worker before their publication is authorized. */
 export type DrawingMutation =
-    | {type: "replace"; mapId: string; text: string}
+    | {type: "replace"; mapId: string; text: string; checkpoint?:string}
     | {type: "description"; mapId: string; id: string; description: string}
     | {type: "append"; mapId: string; longitude: number; latitude: number; description: string}
     | {type: "join"; mapId: string; ids: string[]}
@@ -59,8 +59,8 @@ export type DrawingOperation =
     | {type: "prepare"; mapId: string; operation: DrawingMutation}
     | {type: "commit"; mapId: string; filters?: Record<string, unknown>[]}
     | {type: "cancel"; mapId: string}
-    | {type: "object"; mapId: string; id: string; measurementBasis?: DrawingMeasurementBasis}
-    | {type: "branch"; mapId: string; request: {id: string; identity?: string; path?: string; offset?: number; count?: number; revision?: number; editing?: boolean; controls?: boolean; targetPath?: string; measurementBasis?: DrawingMeasurementBasis}}
+    | {type: "object"; mapId: string; id: string; measurementBasis?: DrawingMeasurementBasis|'both'}
+    | {type: "branch"; mapId: string; request: {id: string; identity?: string; path?: string; offset?: number; count?: number; revision?: number; editing?: boolean; controls?: boolean; measurements?:boolean; targetPath?: string; measurementBasis?: DrawingMeasurementBasis|'both'}}
     | {type: "rows"; mapId: string; offset: number; count: number}
     | {type: "export"; mapId: string; revision: number; completeGeometry: boolean}
     | {type: "filter"; mapId: string; request: Record<string, unknown>}
@@ -99,7 +99,6 @@ export interface DrawingWorkerResponse {
 
 /** Authoring controls augment standard sampled GeoJSON; decorations never enter source. */
 export type DrawingPosition = [number, number, number?];
-export type DrawingPlacement = 'height' | 'map';
 export type DrawingMeasurementBasis = 'ground' | 'physical';
 /** Segment diamonds are actions; ordinary handles are draggable authored coordinates. */
 export interface DrawingHandle {
@@ -134,10 +133,12 @@ export interface DrawingControlRow {
 export interface DrawingControlPage {
     id: string; revision: number; name?:string; kind: DrawingAuthoring['kind']; curves: boolean;
     entries: DrawingControlRow[]; nextOffset: number | null;
+    measurementTags?:string[];measurementWarnings?:string[];
 }
 export interface DrawingMeasurements {
     enabled?: boolean;
     distances?: boolean; angles?: boolean; area?: boolean; perimeter?: boolean;
+    ground?:boolean;physical?:boolean;heightDelta?:boolean;total?:boolean;
     ticks?: boolean; intervalMeters?: number; marker?: 'point' | 'tick';
 }
 export interface DrawingPlane {origin: DrawingPosition; u: [number, number, number]; v: [number, number, number];}
@@ -170,7 +171,8 @@ export interface DrawingObject {
     handles?: DrawingHandle[];
     presentation?: {bounds: [number, number, number, number] | null; heightBounds?: [number,number] | null; projectionLimited: boolean};
     metrics: DrawingMetrics | null;
-    measurementBasis?: DrawingMeasurementBasis;
+    measurementBasis?: DrawingMeasurementBasis|'both';
+    metricsByBasis?:Record<DrawingMeasurementBasis,DrawingMetrics>;
 }
 
 /** Unavailable is distinct from a genuine zero in every UI and integration surface. */

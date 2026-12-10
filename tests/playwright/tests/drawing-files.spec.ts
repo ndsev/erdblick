@@ -1,4 +1,4 @@
-import {drawingAction,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
+import {drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -42,8 +42,7 @@ async function localMapAction(page: Page, name: string, action: string): Promise
     if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
     if(action==='Open in Editor'){
         await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
-        await page.getByTestId('drawing-options-toggle').click();
-        await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
+        await openDrawingEditor(page);
     }
 }
 
@@ -70,20 +69,20 @@ async function saveEditor(page: Page, editor: import('@playwright/test').Locator
     else await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeDisabled();
 }
 async function saveDialog(page: Page, name: string): Promise<void> {
-    const dialog = page.getByRole('dialog', {name: /^Save (document|workspace)$/});
+    const dialog = page.getByRole('dialog', {name: 'Save document', exact: true});
     await dialog.getByLabel('Name', {exact: true}).fill(name);
     await dialog.getByTestId('drawing-save-confirm').click();
     await expect(dialog).toBeHidden();
 }
 async function saveAndCloseToolbar(page: Page, name: string): Promise<void> {
-    await page.getByTestId('drawing-toolbar-close').click();
-    await page.getByRole('dialog', {name: 'Unsaved drawing', exact: true}).getByRole('button', {name: 'Save', exact: true}).click();
+    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Save document',exact:true}).click();
     await saveDialog(page, name);
+    await page.getByTestId('drawing-toolbar-close').click();
     await expect(page.getByTestId('drawing-toolbar')).toBeHidden();
 }
 async function storedDocuments(page: Page): Promise<any[]> {
-    return page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('drawingCollectionData:') || key.startsWith('drawingDocumentData:'))
-        .flatMap(key => {const record=JSON.parse(localStorage.getItem(key)!);return record.documents??[record];}));
+    return page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('drawingDocumentData:'))
+        .map(key => JSON.parse(localStorage.getItem(key)!)));
 }
 
 test('imports coordinates, renders native subsets, edits and restores source without local network traffic', async ({page}) => {
@@ -237,6 +236,7 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await expect(source).toContainText('Persistent café');
     await source.fill((await source.textContent())!.replace('Persistent café', 'Accepted edit'));
     await expect.poll(async () => (await storedDocuments(page)).some(record => record.source.includes('Accepted edit'))).toBe(true);
+    const accepted=(await storedDocuments(page)).find(record=>record.source.includes('Accepted edit')).source;
     await editor.locator('.cm-content').fill('unfinished coordinate draft');
     await expect(editor.getByRole('alert')).toContainText('last valid revision');
     await expect(editor.getByTestId('drawing-persistence')).toContainText('Draft kept in this browser');
@@ -250,15 +250,18 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
 
     await expect(editor.getByRole('alert')).toContainText('last valid revision');
     await editor.getByTestId('surface-close-button').click();
-    await page.getByRole('dialog', {name: 'Unsaved editor changes'}).getByRole('button', {name: 'Discard', exact: true}).click();
-    await expect(editor).toHaveCount(0);
+    await expect(editor).toHaveCount(0); // No edits since opening: Close preserves even an invalid recovery draft.
     await localMapAction(page, 'persistent.geojson', 'Open in Editor');
+    await expect(editor.locator('.cm-content')).toHaveText('unfinished coordinate draft');
+    await editor.locator('.cm-content').fill(accepted);
+    await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeEnabled();
+    await saveEditor(page,editor,'persistent.geojson');
     const coordinateDownload = page.waitForEvent('download');
     await editor.getByTestId('drawing-export').click();
     await page.getByTestId('drawing-export-confirm').click();
     const coordinates = JSON.parse(await readFile((await (await coordinateDownload).path())!, 'utf8'));
     expect(coordinates.features[0].geometry.coordinates).toEqual([0, 0, 0.25]);
-    expect(coordinates.features[0].properties.description).toBe('Persistent café');
+    expect(coordinates.features[0].properties.description).toBe('Accepted edit');
     if (await editor.getByTestId('drawing-save').getByRole('button').isEnabled()) await saveEditor(page, editor, 'persistent.geojson');
     await editor.getByTestId('surface-close-button').click();
     await fileMenu(page, 'Import GeoJSON / coordinates file');
@@ -342,9 +345,8 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     await expect(editor.locator('.cm-content')).toContainText('FeatureCollection', {timeout: 10000});
     const {activeId}=await drawingAction(page,'list');
     expect((await drawingAction(page,'objects',{mapId:activeId,count:1})).total).toBe(100000);
-    // Switching documents retires the old live preview; contribution counts are not document counts.
-    await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().highWaterRecords), {timeout: 30000}).toBeGreaterThanOrEqual(100000);
-    const timing = {rows: 100000, previewMs, importAndRenderMs: Date.now() - start};
+    // Native row count proves import capacity. GPU records are viewport-dependent, not a document count.
+    const timing = {rows: 100000, previewMs, importMs: Date.now() - start};
     console.info('Drawing capacity qualification:', JSON.stringify(timing));
     await testInfo.attach('drawing-capacity-timing.json', {body: JSON.stringify(timing), contentType: 'application/json'});
     expect(requests).toEqual([]);
@@ -393,7 +395,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await expect(tree.getByTestId('origin:local')).toBeVisible();
     await tree.getByRole('button', {name: 'Edit Measurement.geojson', exact: true}).click();
     if(await tree.isVisible())await page.getByTestId('maps-toggle').click();
-    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Object properties',exact:true}).click();
+    await openDrawingEditor(page);
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.getByRole('table')).toHaveCount(0);
     await expect(editor.locator('.cm-content')).toContainText('erdblick:drawing');

@@ -16,10 +16,10 @@ import {EditorWorkspaceService} from './editor-workspace.service';
             @if (workspace.closing?.content?.instance; as controller) {
                 <p>{{ controller.title }}</p>
                 @if (controller.busy) { <p>A write is in progress. Wait for its result before closing.</p> }
-                @else { <p>Save the changes, discard this draft, or return to the editor.</p> }
+                @else { <p>{{controller.keepDraft ? 'Keep these changes in the drawing, discard the editor changes, or return to the editor.' : 'Save the changes, discard this draft, or return to the editor.'}}</p> }
                 @if (controller.error) { <p role="alert">{{ controller.error }}</p> }
                 <div class="dialog-controls">
-                    <p-button [label]="controller.saveLabel" [disabled]="!controller.saveEnabled" (click)="workspace.saveAndClose()"/>
+                    <p-button [label]="controller.keepDraft ? 'Keep changes' : controller.saveLabel" [disabled]="controller.keepDraft ? controller.busy || !!controller.error : !controller.saveEnabled" (click)="workspace.saveAndClose()"/>
                     <p-button label="Discard" severity="danger" [disabled]="controller.busy" (click)="workspace.discard()"/>
                     <p-button label="Cancel" (click)="workspace.cancelClose()"/>
                 </div>

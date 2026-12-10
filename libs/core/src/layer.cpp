@@ -1,4 +1,5 @@
 #include "layer.h"
+#include "mapget/model/pointcloud-geometry.h"
 
 #include <algorithm>
 #include <charconv>
@@ -1131,6 +1132,44 @@ NativeJsValue TileSubsetLayer::valueSummaries(
     });
 }
 
+std::string TileSubsetLayer::pointCloudPoint(std::string const& text) const
+{
+    using Json=nlohmann::json;
+    auto request=Json::parse(text);
+    auto channel=model_->at(request.at("channelOrdinal").get<uint32_t>());
+    if(!channel)return "null";
+    const auto sourceCount=request.at("sourceCount").get<uint64_t>();
+    mapget::PointCloudIndexSelection selection(sourceCount,request.at("recordCount").get<uint32_t>());
+    auto sourceIndex=selection.index(request.at("ordinal").get<uint64_t>());
+    auto name=request.value("geometryName",Json(nullptr));
+    auto append=[&](auto const& collection){
+        Json result=nullptr;
+        if(!collection)return result;
+        const auto filter=name.is_string()?std::optional<std::string>{name.get<std::string>()}:std::nullopt;
+        if(mapget::PointCloudGeometrySample::count(collection,filter)!=sourceCount)return result;
+        collection->forEachGeometry([&](auto const& geometry){
+            if(geometry->geomType()!=mapget::GeomType::Points || (filter&&geometry->name()!=*filter))return true;
+            if(sourceIndex>=geometry->numPoints()){sourceIndex-=geometry->numPoints();return true;}
+            auto point=geometry->pointAt(sourceIndex);
+            result=Json::array({point.x,point.y,point.z});return false;
+        });
+        return result;
+    };
+    Json result=nullptr;uint32_t index=0;
+    const auto ordinal=request.at("entryOrdinal").get<uint32_t>();
+    auto visit=[&](auto const& entry){if(index++!=ordinal)return true;result=append(entry->geometry());return false;};
+    if(channel->scope()==mapget::Scope::Feature)channel->forEachFeatureEntry(visit);
+    else if(channel->scope()==mapget::Scope::Attribute)channel->forEachAttributeValidityEntry(visit);
+    else if(channel->scope()==mapget::Scope::Group)channel->forEachGroupEntry(visit);
+    else if(channel->scope()==mapget::Scope::Relation)channel->forEachRelationEntry([&](auto const& entry){
+        if(index++!=ordinal)return true;
+        auto endpoint=request.value("endpointRole",0)==2?entry->target():entry->source();
+        if(endpoint)result=append(endpoint->geometry());
+        return false;
+    });
+    return result.dump();
+}
+
 std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const
 {
     nlohmann::json result = nlohmann::json::array();
@@ -1138,6 +1177,7 @@ std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entr
     if (!channel) return result.dump();
     uint32_t index = 0; size_t count = 0;
     auto fields = channel->featureFields();
+    auto verticesField=std::ranges::find(fields,"attributes.drawing.snapVertices");
     auto heightField = std::ranges::find(fields, "attributes.drawing.heightState");
     // Attribute fields and host fields have independent slots. Height provenance
     // belongs to the host, just like the renderer's feature expressions.
@@ -1148,7 +1188,17 @@ std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entr
             auto state = values && field < values->size() ? values->at(field)->toJson() : nlohmann::json();
             knownHeight = state.is_array() && state.size() == 1 && state[0] == "present";
         }
+        nlohmann::json controls=nullptr;
+        if(verticesField!=fields.end()&&values){
+            auto field=static_cast<size_t>(verticesField-fields.begin());
+            if(field<values->size()){
+                auto projected=values->at(field)->toJson();
+                if(projected.is_array()&&projected.size()==1&&projected[0].is_array())controls=projected[0];
+            }
+        }
+        if(!controls.is_null())result.push_back({{"points",controls},{"line",false},{"closed",false}});
         if (collection) collection->forEachGeometry([&](auto const& geometry) {
+            if(geometry->name()=="drawing-surface-edge")return true;
             auto kind = geometry->geomType();
             if (kind != mapget::GeomType::Points && kind != mapget::GeomType::Line && kind != mapget::GeomType::Polygon && kind != mapget::GeomType::Mesh) return true;
             count += geometry->numPoints();
@@ -1158,7 +1208,7 @@ std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entr
                 points.push_back(knownHeight ? nlohmann::json::array({p.x,p.y,p.z}) : nlohmann::json::array({p.x,p.y}));
                 return true;
             });
-            result.push_back({{"points", points}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}, {"mesh",kind==mapget::GeomType::Mesh}});
+            result.push_back({{"points", points},{"vertices",controls.is_null()}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}, {"mesh",kind==mapget::GeomType::Mesh}});
             return true;
         });
     };

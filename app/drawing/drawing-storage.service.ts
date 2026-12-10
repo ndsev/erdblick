@@ -12,8 +12,7 @@ const storedDrawingSchema = z.strictObject({
     pendingObject: z.object({
         mode: z.enum(['polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']),
         color: z.string(), identity: z.string(),
-        authoring: z.object({version: z.literal(2), kind: z.string(), points: z.array(position).max(10000)}).passthrough(),
-        placement: z.object({mode: z.enum(['height','map']), height: z.number().finite()}).optional()
+        authoring: z.object({version: z.literal(2), kind: z.string(), points: z.array(position).max(10000)}).passthrough()
     }).optional()
 });
 

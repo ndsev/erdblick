@@ -144,7 +144,15 @@ export class DockableLayoutComponent implements AfterViewInit, DoCheck, OnDestro
     private static readonly DOCK_RESIZE_PAUSE_END_EVENT = "erdblick-dock-resize-end";
 
     @ViewChild('dock') private dockRef?: ElementRef<HTMLDivElement>;
-    @ViewChild('viewerLayout') private viewerLayoutRef?: ElementRef<HTMLDivElement>;
+    private viewerLayoutRef?:ElementRef<HTMLDivElement>;
+    private mapAreaObserver?:ResizeObserver;
+    /** Publish only the live map rectangle; the dock is its separate layout sibling. */
+    @ViewChild('viewerLayout') private set viewerLayout(value:ElementRef<HTMLDivElement>|undefined) {
+        this.mapAreaObserver?.disconnect();this.viewerLayoutRef=value;
+        this.layout.mapAreaBounds=value?()=>value.nativeElement.getBoundingClientRect():undefined;
+        if(value){this.mapAreaObserver=new ResizeObserver(()=>this.layout.mapAreaChanged.next());this.mapAreaObserver.observe(value.nativeElement);}
+        this.layout.mapAreaChanged.next();
+    }
     private detachMove?: () => void;
     private detachUp?: () => void;
     private detachCancel?: () => void;
@@ -298,6 +306,7 @@ export class DockableLayoutComponent implements AfterViewInit, DoCheck, OnDestro
 
     /** Clears listeners and ensures the resize-pause state is reset on teardown. */
     ngOnDestroy(): void {
+        this.mapAreaObserver?.disconnect();this.layout.mapAreaBounds=undefined;
         this.unregisterResizeTarget?.();
         this.detachMove?.();
         this.detachUp?.();

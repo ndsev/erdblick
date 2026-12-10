@@ -50,6 +50,7 @@ bool visitControls(Json const& feature, Visitor const& visit)
                 row["fields"][0]["altitudePeers"]=peers;
                 row["targets"][0]["altitudePeers"]=peers;
             }
+            row["measurementIds"]=Json::array({"angle:0:"+std::to_string(i)});
             if(kind=="polyline" || kind=="polygon") row["vertexEdit"]={{"path","/erdblick:drawing/points"},{"index",i}};
             if(!visit(std::move(row)))return false;
             if(kind!="polyline" && kind!="polygon")continue;
@@ -67,10 +68,12 @@ bool visitControls(Json const& feature, Visitor const& visit)
             }
             if(!visit({{"kind","segment"},{"path",segment},{"label","Edge "+std::to_string(i+1)},
                 {"position",edge["position"]},{"fields",fields},{"targets",targets},
+                {"measurementIds",Json::array({"segment:0:"+std::to_string(i)})},
                 {"curve",{{"index",i},{"enabled",edge["curved"]}}}}))return false;
         }
         return true;
     }
+    size_t partIndex=0;
     std::function<bool(Json const&,std::string const&,std::string const&)> geometry;
     geometry=[&](Json const& g,std::string const& path,std::string const& label) {
         if(g.is_null())return true;
@@ -87,9 +90,11 @@ bool visitControls(Json const& feature, Visitor const& visit)
         auto base=path+"/coordinates";
         if(type=="Point")return visit(vertexRow(coords,base,label+"Point"));
         auto part=[&](Json const& points,std::string const& at,std::string const& name,bool ring) {
+            const auto partId=std::to_string(type=="MultiPoint"?partIndex:partIndex++);
             auto count=points.size()-(ring && !points.empty() ? 1 : 0);
             for(size_t i=0;i<count;++i) {
                 auto row=vertexRow(points[i],at+"/"+std::to_string(i),name+"Vertex "+std::to_string(i+1));
+                if(type!="MultiPoint")row["measurementIds"]=Json::array({"angle:"+partId+":"+std::to_string(i),"segment:"+partId+":"+std::to_string(i)});
                 if(type!="MultiPoint")row["vertexEdit"]={{"path",at},{"index",i}};
                 if(ring && i==0)row["aliases"]=Json::array({at+"/"+std::to_string(count)});
                 if(!visit(std::move(row)))return false;

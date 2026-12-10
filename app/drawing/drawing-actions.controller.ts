@@ -44,12 +44,12 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
             return {revision:summary.revision,total:summary.rowCount,rows:bounded.items,nextOffset:end<summary.rowCount?end:null};
         });
     actions.registerAction({name:'viewer_drawing_branch',description:'Page a semantic GeoJSON branch or native control rows (controls=true). Control rows include exact XYZ text, curve pairs, canonical aliases and target descriptors, at most 100 rows / 64 KiB. No sampled geometry transfer is needed.',mutation:false,
-        inputSchema:z.strictObject({mapId:id,objectId:id,path:z.string().max(4096).default(''),controls:z.boolean().default(false),targetPath:z.string().max(4096).optional(),viewId:id.optional(),measurementBasis:z.enum(['ground','physical']).optional(),revision,offset:revision.default(0),count:z.number().int().min(1).max(100).default(50)}),outputSchema:z.object({branch:z.unknown()})},async input=>{
-            doc(input.mapId);const request={id:input.objectId,path:input.path,revision:input.revision,offset:input.offset,count:input.count,targetPath:input.targetPath,measurementBasis:owner.measurementBasis(input.viewId,input.measurementBasis)};
+        inputSchema:z.strictObject({mapId:id,objectId:id,path:z.string().max(4096).default(''),controls:z.boolean().default(false),measurements:z.boolean().default(false),targetPath:z.string().max(4096).optional(),viewId:id.optional(),measurementBasis:z.enum(['ground','physical','both']).optional(),revision,offset:revision.default(0),count:z.number().int().min(1).max(100).default(50)}),outputSchema:z.object({branch:z.unknown()})},async input=>{
+            doc(input.mapId);const request={id:input.objectId,path:input.path,revision:input.revision,offset:input.offset,count:input.count,targetPath:input.targetPath,measurements:input.measurements,measurementBasis:owner.measurementBasis(input.viewId,input.measurementBasis)};
             return {branch:input.controls?await owner.sources.controls(input.mapId,request):await owner.sources.branch(input.mapId,request)};
         });
     actions.registerAction({name:'viewer_drawing_read',description:'Read a bounded UTF-16 chunk of compact accepted GeoJSON or one object and metrics. For a full-document export to other GeoJSON apps, set completeGeometry=true. Continue with nextOffset and the same revision; exports do not change saved data.',mutation:false,
-        inputSchema:z.strictObject({mapId:id,objectId:id.optional(),offset:revision.default(0),length:z.number().int().min(1).max(16000).default(16000),completeGeometry:z.boolean().default(false),viewId:id.optional(),measurementBasis:z.enum(['ground','physical']).optional(),revision:revision.optional()}),
+        inputSchema:z.strictObject({mapId:id,objectId:id.optional(),offset:revision.default(0),length:z.number().int().min(1).max(16000).default(16000),completeGeometry:z.boolean().default(false),viewId:id.optional(),measurementBasis:z.enum(['ground','physical','both']).optional(),revision:revision.optional()}),
         outputSchema:z.object({revision,text:z.string(),nextOffset:revision.nullable(),total:revision})}, async (input, signal) => {
             const d=doc(input.mapId), current=owner.sources.sources.get(d.mapId)!.summary.revision;
             if(input.revision!==undefined&&input.revision!==current)throw new Error('Stale document revision.');
@@ -68,18 +68,19 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
             return {revision:current,...chunk};
         });
     actions.registerAction({name:'viewer_drawing_editor',description:'Read the exact editor draft (including invalid text), open the GeoJSON editor, format it, or explicitly convert edited sampled geometry to ordinary GeoJSON. Mutations require the active document target. Read chunks use UTF-16 offsets and both revisions. To replace a draft, use viewer_drawing_transfer with destination=draft. Validation errors are returned without replacing the last valid map.',mutation:true,
-        inputSchema:z.strictObject({action:z.enum(['read','open','format','convert']),target:documentTarget,offset:revision.default(0),length:z.number().int().min(1).max(16000).default(16000)}),
-        outputSchema:z.object({target:documentTarget,text:z.string(),nextOffset:revision.nullable(),total:revision,error:z.string(),dirty:z.boolean()})},async(input,signal)=>{
+        inputSchema:z.strictObject({action:z.enum(['read','open','format','convert','close']),decision:z.enum(['keep','discard']).optional(),target:documentTarget,offset:revision.default(0),length:z.number().int().min(1).max(16000).default(16000)}),
+        outputSchema:z.object({target:documentTarget,text:z.string(),nextOffset:revision.nullable(),total:revision,error:z.string(),dirty:z.boolean(),editorDirty:z.boolean()})},async(input,signal)=>{
             const d=owner.assertTarget(input.target);
             if(input.action!=='read') {
                 if(input.offset!==0)rejectAction('Offsets are only supported by editor read.','invalid_arguments','invalid_offset');
                 if(d.mapId!==owner.activeId)rejectAction('Open the drawing workspace before changing its editor.','not_available','inactive_document');
                 signal?.throwIfAborted();
                 if(input.action==='open')await owner.open(d.mapId);
+                else if(input.action==='close'){if(!await owner.closeEditor(d,input.decision))rejectAction(d.error||'Editor close failed.','not_available','editor_close_failed');}
                 else if(input.action==='format'){await owner.format(d,false,signal);await owner.validate(d);}
                 else await owner.convertDraft(d,false,signal);
             }
-            return {target:owner.captureTarget(d.mapId)!,...drawingTextChunk(d.draft,input.offset,input.length),error:d.error,dirty:owner.dirty(d)};
+            return {target:owner.captureTarget(d.mapId)!,...drawingTextChunk(d.draft,input.offset,input.length),error:d.error,dirty:owner.dirty(d),editorDirty:owner.editorDirty(d)};
         });
     actions.registerAction({name:'viewer_drawing_edit',description:'Atomic revision-checked object edits: insert/delete, properties, vertices, curve handles, visibility, measurements and annotations. One batch is one undo step in the active document; background edits save directly without a retained history.',mutation:true,
         inputSchema:z.strictObject({mapId:id,revision,operations:z.array(edit).min(1).max(1000)}),outputSchema:z.object({revision})}, async (input,signal)=>{
@@ -119,8 +120,8 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
                 owner.rename(target!,input.name);
             } else if (input.action === 'close') {
                 if (target!.mapId !== owner.activeId) rejectAction('Only the active document can be closed.','not_available','inactive_document');
-                if (owner.dirty(target!)) rejectAction('Save or discard changes before closing.','not_available','unsaved_document');
-                await target!.stopInput?.(); signal?.throwIfAborted(); owner.trayVisible=false;
+                if (target!.saved&&owner.dirty(target!)) rejectAction('Save or discard changes before closing.','not_available','unsaved_document');
+                await owner.releaseWorkspace(target!);signal?.throwIfAborted();
             }
             owner.changed.next();
             return {activeId:owner.activeId,activeTarget:owner.captureTarget()??null,...(saved===undefined?{}:{saved})};

@@ -127,15 +127,15 @@ export class MapViewService implements AppActionContributor {
     readonly drawingViewGeometry = new Map<string, {
         project(position: DrawingPosition): [number, number] | undefined;
         /** Resolve an automation anchor through the same screen-space placement/snap path as pointer input. */
-        resolve(position: DrawingPosition): DrawingPosition | undefined;
+        resolve(position: DrawingPosition): Promise<DrawingPosition | undefined>;
         metersPerPixel(position: DrawingPosition): number | undefined;
         focus(): void;
-        improveView?():()=>void;
+        releaseInput(): void;
     }>();
     drawingInput?: {
         labelReplacement?(viewId: string): import('./deck/gpu-scene.visualization').GpuLabelReplacement | undefined;
-        configuration(viewId: string): {active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; snapPoints: boolean; snapSegments: boolean; tolerance: number; editedPosition?: DrawingPosition; excludeEditedObject?: boolean; constrain?: (point:DrawingPosition)=>DrawingPosition; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; elevation: number; handles: DrawingHandle[];
-            placement?:'height'|'map'|'edit';heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
+        configuration(viewId: string): {epoch:number;freehand?:boolean;active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; tolerance: number; excludeEditedObject?: boolean; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; fallbackHeight: number; snapEligible: boolean; handles: DrawingHandle[];
+            heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
         placementHint?(message:string):void;
         diagnostic?(message: string): void;
         snapTarget?(target: string): void;
@@ -144,7 +144,7 @@ export class MapViewService implements AppActionContributor {
         move(viewId: string, point?: DrawingPosition, shift?: boolean): void;
         down(viewId: string, point: DrawingPosition, shift?: boolean, handle?: DrawingHandle): boolean;
         up(viewId: string, point?: DrawingPosition): void;
-        cancel(): void;
+        cancel(viewId: string): void;
         leave(viewId: string): void;
     };
     readonly viewStateChanged = new Subject<ViewRecalculationReason | string>();

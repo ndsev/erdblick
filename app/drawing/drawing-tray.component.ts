@@ -33,14 +33,13 @@ import {drawingMeasurementFamily,effectiveDrawingMeasurements} from './drawing-m
                                     <input pInputText class="row-name-input" aria-label="Object name" [value]="renaming!.value" [disabled]="renaming!.busy"
                                         (input)="renaming!.value=$any($event.target).value" (blur)="commitName()" (keydown)="nameKey($event)"/>
                                 } @else {
-                                    <button type="button" class="row-main" title="Double-click or F2 to rename" (click)="choose(item,$event.shiftKey)" (dblclick)="rename(item)"><i [class]="icon(item.row)" aria-hidden="true"></i><span>{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span></button>
+                                    <button type="button" class="row-main" title="Double-click or F2 to rename" (click)="choose(item)" (dblclick)="rename(item)"><i [class]="icon(item.row)" aria-hidden="true"></i><span>{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span></button>
                                 }
-                                <button type="button" aria-label="Center object" title="Center object" (click)="center(item)"><i class="pi pi-map-marker"></i></button>
+                                <button type="button" aria-label="Center object" title="Center object" (click)="center(item)"><span class="material-symbols-outlined" aria-hidden="true">center_focus_strong</span></button>
                                 <button type="button" [disabled]="busy(item.mapId)" [attr.aria-label]="item.row.visible === false ? 'Show object' : 'Hide object'" (click)="visibility(item)"><i [class]="item.row.visible === false ? 'pi pi-eye-slash' : 'pi pi-eye'"></i></button>
                                 <button type="button" [disabled]="busy(item.mapId) || !measurementFamily(item.row)" [attr.aria-pressed]="measurementsShown(item.row)" [class.measurements-on]="measurementsShown(item.row)"
                                     [attr.aria-label]="measurementsShown(item.row) ? 'Hide object measurements' : 'Show object measurements'" title="Object measurements" (click)="toggleMeasurements(item)"><span class="material-symbols-outlined" aria-hidden="true">straighten</span></button>
                                 <button type="button" [disabled]="busy(item.mapId)" aria-label="Edit object in map" (click)="edit(item)"><i class="pi pi-pencil"></i></button>
-                                <button type="button" aria-label="Object properties" (click)="properties(item)"><i class="pi pi-sliders-h"></i></button>
                                 <button type="button" [disabled]="busy(item.mapId)" aria-label="Delete object" (click)="remove(item)"><i class="pi pi-trash"></i></button>
                             </div>
                         </div>
@@ -159,39 +158,37 @@ export class DrawingTrayComponent implements OnDestroy {
     toggle():void{this.collapsed=!this.collapsed;this.tools.state.trayCollapsed.next(this.collapsed);this.tools.highlight('');if(!this.collapsed)queueMicrotask(()=>void this.windowRows());}
     /** Geometry type has an icon while object text remains its accessible name. */
     icon(row:DrawingRow):string{return row.kind==='annotation'?'pi pi-comment':row.geometryType.includes('Polygon')?'pi pi-stop':row.geometryType.includes('Line')?'pi pi-minus':'pi pi-map-marker';}
-    selected(item:TrayRow):boolean{return this.documents.selection.targets.some(target=>target.mapId===item.mapId&&target.objectId===item.row.id);}
+    selected(item:TrayRow):boolean{const target=this.documents.selection.primary;return target?.mapId===item.mapId&&target?.objectId===item.row.id;}
     busy(mapId:string):boolean{const doc=this.documents.documents.get(mapId);return !doc||doc.busy||doc.saving||!!doc.error||!!this.documents.workspaceBusy;}
     /** Hover does not select, edit or change the history target. */
     hover(item:TrayRow):void{this.tools.highlight(item.mapId,item.row?.visible===false?undefined:item.row?.id);}
     /** Deliberately change the editing target through the one document owner. */
-    async choose(item:TrayRow,shift=false):Promise<void>{this.focusedKey=item.key;try{await this.documents.selectTarget({mapId:item.mapId,objectId:item.row.id,kind:'object',path:''},shift?'toggle':'replace');if(shift&&this.tools.helpers.hasOpen)this.tools.helpers.openSelection(false);}catch(error){this.documents.notify('tray',String(error));}}
-    /** Read controls only after the user requests direct map editing. */
-    async edit(item:TrayRow):Promise<void>{if(!item.row)return;try{await this.choose(item);await this.tools.openSelectedHelpers();}catch(error){this.documents.notify('edit',String(error));}}
-    /** Open the GeoJSON Editor for the selected document. */
-    async properties(item:TrayRow):Promise<void>{try{await this.choose(item);await this.documents.open(item.mapId);}catch(error){this.documents.notify('editor',String(error));}}
+    async choose(item:TrayRow):Promise<boolean>{this.focusedKey=item.key;try{if(!await this.documents.leaveEditor(true))return false;await this.documents.selectTarget({mapId:item.mapId,objectId:item.row.id,kind:'object',path:''});await this.tools.openSelectedHelpers();return true;}catch(error){this.documents.notify('tray',String(error));return false;}}
+    /** The pen uses the same selection and helper transition as the row. */
+    async edit(item:TrayRow):Promise<void>{await this.choose(item);}
     /** Object deletion is reversible through the shared undo command. */
     async remove(item:TrayRow):Promise<void>{
         if(!item.row)return;
         const focus=this.viewport?.nativeElement.ownerDocument.activeElement;
         this.tools.highlight('');
-        try{await this.choose(item);await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'delete',id:item.row.id}]);await this.restoreRowFocus(item.index,focus);}
+        try{if(!await this.choose(item))return;await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'delete',id:item.row.id}]);await this.restoreRowFocus(item.index,focus);}
         catch(error){this.documents.notify('tray',String(error));}
     }
     /** Visibility belongs to the source object and participates in history. */
-    async visibility(item:TrayRow):Promise<void>{if(!item.row)return;try{await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'visibility',id:item.row.id,visible:item.row.visible===false}]);}catch(error){this.documents.notify('tray',String(error));}}
+    async visibility(item:TrayRow):Promise<void>{if(!item.row)return;try{if(!await this.documents.leaveEditor(true))return;await this.documents.objectEdit(this.documents.documents.get(item.mapId)!,[{type:'visibility',id:item.row.id,visible:item.row.visible===false}]);}catch(error){this.documents.notify('tray',String(error));}}
     /** Row metadata supplies toggle state without loading every object's geometry or changing defaults. */
     measurementFamily(row:DrawingRow){return drawingMeasurementFamily(row.kind,row.geometryType);}
     measurementsShown(row:DrawingRow):boolean{return !!effectiveDrawingMeasurements(row.measurements??{},this.measurementFamily(row)).enabled;}
     async toggleMeasurements(item:TrayRow):Promise<void>{
-        const family=this.measurementFamily(item.row);if(!family)return;
+        const family=this.measurementFamily(item.row);if(!family||!await this.documents.leaveEditor(true))return;
         const revision=this.documents.sources.sources.get(item.mapId)?.summary.revision;
         if(revision===undefined)return;
-        try{await this.documents.measurementEdit(item.mapId,item.row.id,{enabled:!this.measurementsShown(item.row)},revision,undefined,false,this.tools.state.measurementPreferences.value[family]);}
+        try{await this.documents.measurementEdit(item.mapId,item.row.id,{enabled:!this.measurementsShown(item.row)},revision,undefined,false,this.tools.state.measurementPreferences.value);}
         catch(error){this.documents.notify('measurements',String(error));}
     }
     /** Inline naming uses the shared name property and keeps descriptions/annotation text intact. */
-    rename(item:TrayRow):void {
-        if(this.busy(item.mapId)||this.renaming?.busy)return;
+    async rename(item:TrayRow):Promise<void> {
+        if(this.busy(item.mapId)||this.renaming?.busy||!await this.documents.leaveEditor(true))return;
         this.renaming={key:item.key,mapId:item.mapId,id:item.row.id,revision:this.documents.sources.sources.get(item.mapId)!.summary.revision,value:item.row.description,initial:item.row.description,busy:false};
         this.cdr.detectChanges();
         const field=this.viewport?.nativeElement.querySelector<HTMLInputElement>('.row-name-input');field?.focus();field?.select();
@@ -218,7 +215,7 @@ export class DrawingTrayComponent implements OnDestroy {
             this.viewport?.nativeElement.querySelector<HTMLButtonElement>(`[id="${key}"] .row-main`)?.focus();
     }
     /** Reuse the helper/MCP fit action; centering does not change object selection. */
-    async center(item:TrayRow):Promise<void>{try{await this.tools.fitObject(item.mapId,item.row.id,this.tools.compatibleView ? this.tools.viewId || undefined : undefined);}catch(error){this.documents.notify('center',String(error));}}
+    async center(item:TrayRow):Promise<void>{try{await this.tools.fitObject(item.mapId,item.row.id);}catch(error){this.documents.notify('center',String(error));}}
     /** Keep keyboard focus on a surviving row without stealing focus from a subsequent user action. */
     private async restoreRowFocus(index:number,previous:Element|null|undefined):Promise<void>{
         const viewport=this.viewport?.nativeElement;if(!viewport)return;
@@ -264,8 +261,8 @@ export class DrawingTrayComponent implements OnDestroy {
         }
         if(event.target!==this.viewport?.nativeElement)return;
         const current=this.visible.find(row=>row.key===this.focusedKey)??this.visible[0];if(!current)return;
-        if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(!this.selected(current))await this.choose(current);await this.tools.openSelectedHelpers();return;}
-        if(event.key===' '){event.preventDefault();event.stopPropagation();await this.choose(current,event.shiftKey);return;}
+        if(event.key==='Enter'){event.preventDefault();event.stopPropagation();if(!this.selected(current))await this.choose(current);else await this.tools.openSelectedHelpers();return;}
+        if(event.key===' '){event.preventDefault();event.stopPropagation();await this.choose(current);return;}
         if(!['ArrowUp','ArrowDown','Home','End'].includes(event.key))return;
         event.preventDefault();const index=Math.max(0,Math.min(this.totalRows-1,event.key==='Home'?0:event.key==='End'?this.totalRows-1:current.index+(event.key==='ArrowDown'?1:-1)));
         const viewport=this.viewport!.nativeElement;if(index*this.rowHeight<viewport.scrollTop)viewport.scrollTop=index*this.rowHeight;else if((index+1)*this.rowHeight>viewport.scrollTop+viewport.clientHeight)viewport.scrollTop=(index+1)*this.rowHeight-viewport.clientHeight;

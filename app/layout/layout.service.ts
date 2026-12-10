@@ -1,4 +1,5 @@
 import { Injectable } from "@angular/core";
+import {Subject} from 'rxjs';
 import { InspectionDialogLayout } from "../inspection/inspection.model";
 import { AppStateService } from "../appstate/appstate.service";
 import {
@@ -16,6 +17,9 @@ import { LayoutState } from "./layout.state";
  */
 @Injectable({ providedIn: "root" })
 export class LayoutService {
+    /** The layout host publishes usable map space independently of the focused canvas. */
+    mapAreaBounds?:()=>DOMRect;
+    readonly mapAreaChanged=new Subject<void>();
     constructor(private readonly persistence: AppStateService,
         public readonly state: LayoutState) {
         persistence.snapshotReplaced.subscribe(() => this.pendingOpenDialogs.clear());

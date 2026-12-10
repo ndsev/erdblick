@@ -30,6 +30,8 @@ export interface EditorDocumentController {
     readonly enabled?: boolean;
     setEnabled?(enabled: boolean): void;
     save(): Promise<boolean>;
+    /** Some local drafts can return to their workspace without a durable Save. */
+    keepDraft?(): Promise<boolean>;
     discard?(): Promise<boolean>;
     activate?(location?: EditorDocumentLocation): void;
 }

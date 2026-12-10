@@ -448,10 +448,10 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         {"perimeterMeters", 0},
         {"anglesDegrees", Json::array()}};
     Json labelValues = Json::array();
-    Json decorations = Json::array(), markerPaths = Json::array(), sampledParts = Json::array(), geometry;
+    Json markerPaths = Json::array(), sampledParts = Json::array(), geometry;
     auto display = author.value("measurements", Json::object());
     require(display.is_object(), "Measurements must be an object.");
-    for (auto key : {"enabled", "distances", "angles", "area", "perimeter", "ticks"})
+    for (auto key : {"enabled", "distances", "angles", "area", "perimeter", "ground", "physical", "heightDelta", "total", "ticks"})
         if (display.contains(key))
             require(display[key].is_boolean(), "Measurement toggles must be boolean.");
     double interval = display.value("intervalMeters", 100.0);
@@ -465,12 +465,6 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
     require(
         std::isfinite(fontSize) && fontSize >= 8 && fontSize <= 48,
         "Annotation size must be 8–48 pixels.");
-    auto decorate = [&](Vec p, std::string text, std::string role = "label")
-    {
-        if (std::abs(p.y) <= MercatorLimit)
-            decorations.push_back(
-                {{"position", array(p)}, {"text", text}, {"role", role}, {"fontSize", fontSize}});
-    };
     Json parts = Json::array();
     bool authored = kind != "ordinary", closed = kind == "polygon" || kind == "ellipse";
     bool surfaceMode = spatial && (closed || kind == "ordinary");
@@ -498,7 +492,6 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
             if (kind == "annotation") {
                 auto text = author.value("text", "");
                 require(text.size() <= 4096, "Annotation is limited to 4096 UTF-8 bytes.");
-                decorate(read(points[0]), text, "annotation-label");
             }
         }
         else {
@@ -578,9 +571,12 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
     std::optional<Vec> lastPosition;
     bool areaAvailable = !missingHeights, anyArea = false, areaValidationLimited = false;
     double total = 0, area = 0, perimeter = 0;
-    for (auto const& part : parts) {
+    size_t segmentCount=0;
+    for (size_t partIndex=0;partIndex<parts.size();++partIndex) {
+        auto const& part=parts[partIndex];
         auto const& points = part.at("points");
         if (points.empty()) { sampledParts.push_back(Json::array()); continue; }
+        segmentCount+=points.size()-1;
         bool ring = part.at("closed");
         auto curves = part.value("curves", Json::object());
         require(curves.is_object(), "Curve controls must be keyed by segment index.");
@@ -666,9 +662,11 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
             } else sample(at, spatial, 0, a, 1, b, path);
             auto length = path.length - previous;
             path.segments.push_back(length);
-            if (!preview || !cache) labelValues.push_back({{"position",array(at(.5))},{"kind","distance"},{"value",length}});
-            if (display.value("distances", false) && (!tailOnly || i + 1 == points.size()))
-                decorate(at(0.5), label(length, unit), "segment-label");
+            if (!preview || !cache || !tailOnly || i+1==points.size())
+                labelValues.push_back({{"id","segment:"+std::to_string(partIndex)+":"+std::to_string(i-1)},
+                    {"position",array(at(.5))},{"kind","distance"},{"value",length},
+                    {"heightDelta",points[i-1].size()>2&&points[i].size()>2?Json(b.z-a.z):Json(nullptr)}});
+
         }
         if(cache)cache->parts.push_back({firstSegment,cache->used,!authored});
         const auto logicalCount = ring ? points.size()-1 : points.size();
@@ -723,7 +721,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 }
             }
             metrics["anglesDegrees"].push_back(angle);
-            if (!angle.is_null() && ((!preview || !cache) || (display.value("angles", false) && (!tailOnly || i + 2 == points.size())))) {
+            if (!angle.is_null() && (!preview || !cache || !tailOnly || i+2==points.size())) {
                 // Place the label inside the measured wedge using the same endpoint
                 // tangents as the metric (including curves). Keep 3D anchors in the
                 // physical plane, and 2D anchors on the ellipsoid across the dateline.
@@ -739,19 +737,16 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 // Use complete arm lengths, not the distance to a Bezier handle:
                 // tightening a handle must not pull the label back onto the vertex.
                 // Keep the label near its vertex without changing the measured tangent wedge.
-                const auto distance = .15 * std::min(path.segments[previous], path.segments[i]);
+                const auto distance = std::min(20.0,.08 * std::min(path.segments[previous], path.segments[i]));
                 auto anchor = b;
                 if (spatial) anchor = wgs(cart(b) + bisector * distance);
                 else {
                     const auto azimuth = glm::degrees(std::atan2(glm::dot(bisector, east), glm::dot(bisector, north)));
                     geod_direct(&earth(), b.y, b.x, azimuth, distance, &anchor.y, &anchor.x, nullptr);
                 }
-                if (!preview || !cache) labelValues.push_back({{"position",array(anchor)},{"kind","angle"},{"value",angle}});
-                if (display.value("angles", false)) decorate(
-                    anchor,
-                    label(angle.get<double>(), "meters")
-                            .substr(0, label(angle.get<double>(), "meters").size() - 2) +
-                        "°", "angle-label");
+                labelValues.push_back({{"id","angle:"+std::to_string(partIndex)+":"+std::to_string(i)},
+                    {"position",array(anchor)},{"kind","angle"},{"value",angle}});
+
             }
         }
         if ((!cache || preview) && display.value("ticks", false)) {
@@ -824,7 +819,8 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         if(areaAvailable)area=value.get<double>();
         author["surface"]=surface;
     }else author.erase("surface");
-    metrics["measurementBasis"] = measurementBasis;
+    metrics["segmentCount"]=segmentCount;
+    metrics["measurementBasis"]=measurementBasis;
     metrics["lengthMeters"] = missingHeights ? Json(nullptr) : Json(total);
     metrics["perimeterMeters"] = missingHeights ? Json(nullptr) : Json(perimeter);
     if (anyArea && areaAvailable)
@@ -835,7 +831,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
             "Area unavailable: polygon validation exceeds 8,192 vertices. Geometry is preserved." :
             "Area unavailable: the projected boundary is not a simple polygon.";
     if (missingHeights) {
-        metrics["warning"] = "3D measurements unavailable: some positions have no height. Choose an explicit elevation or measure in 2D.";
+        metrics["warning"] = "3D measurements unavailable: some positions have no height. Set their coordinate heights or use 2D measurements.";
         for (auto& angle : metrics["anglesDegrees"]) angle = nullptr;
     }
     auto anglesAvailable = !metrics["anglesDegrees"].empty() &&
@@ -847,24 +843,6 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         {"angles", {{"available", anglesAvailable}, {"reason", anglesAvailable ? "" :
             missingHeights ? "missing_height" : metrics["anglesDegrees"].empty() ? "insufficient_points" : "degenerate_or_undefined_orientation"}}}
     };
-    if (lastPosition) {
-        auto p = *lastPosition;
-        std::vector<std::string> labels;
-        if (display.value("distances", false))
-            labels.push_back("Total " + label(total, unit));
-        if (display.value("area", false) && anyArea && areaAvailable)
-            labels.push_back((surfaceMode ? "Surface area (triangulated) " : "Ground area ") + label(area, unit, true));
-        if (display.value("perimeter", false) && anyArea)
-            labels.push_back("Perimeter " + label(perimeter, unit));
-        std::string summary;
-        for (auto const& text : labels) {
-            if (!summary.empty())
-                summary += " · ";
-            summary += text;
-        }
-        if (!summary.empty())
-            decorate(p, summary, "summary-label");
-    }
     Json presentation = authored ? Json(nullptr) : geometry;
     if(!authored){
         size_t partIndex=0;
@@ -878,28 +856,19 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
         };
         replace(presentation);
     }
-    if (!markerPaths.empty()) {
-        auto markers = drawingMarkerDecorations(markerPaths, author);
-        for (auto& decoration : markers["decorations"]) decorations.push_back(std::move(decoration));
-        metrics["markerLimit"] = markers["limited"];
-    }
     if (cache) cache->segments.resize(cache->used);
-    if (cache && preview) {
-        return {{"geometry", authored ? std::move(geometry) : std::move(presentation)},
-                {"metrics", std::move(metrics)}, {"decorations", std::move(decorations)}, {"surface",std::move(surface)},
-                {"stats", {{"evaluatedSegments",cache->evaluated},{"reusedSegments",cache->reused},
-                           {"presentationLimited",presentationLimited}}}};
+    Json result={
+        {"presentationGeometry",std::move(presentation)}, {"surface",std::move(surface)},
+        {"markerPaths",std::move(markerPaths)}, {"authoring",author},
+        {"geometry",std::move(geometry)}, {"metrics",std::move(metrics)},
+        {"labelValues",std::move(labelValues)}, {"summaryPosition",lastPosition?array(*lastPosition):Json(nullptr)}};
+    auto formatted=drawingShapeDisplay(result,author);
+    result["metrics"]=std::move(formatted["metrics"]);result["decorations"]=std::move(formatted["decorations"]);
+    if(cache&&preview){
+        if(!authored)result["geometry"]=std::move(result["presentationGeometry"]);
+        result["stats"]={{"evaluatedSegments",cache->evaluated},{"reusedSegments",cache->reused},{"presentationLimited",presentationLimited}};
     }
-    return {
-        {"presentationGeometry", std::move(presentation)},
-        {"surface",std::move(surface)},
-        {"markerPaths", std::move(markerPaths)},
-        {"authoring", std::move(author)},
-        {"geometry", std::move(geometry)},
-        {"metrics", std::move(metrics)},
-        {"labelValues",std::move(labelValues)},
-        {"summaryPosition",lastPosition ? array(*lastPosition) : Json(nullptr)},
-        {"decorations", std::move(decorations)}};
+    return result;
 }
 
 /** Display settings cannot invalidate physical geometry or its alternate measurement basis. */
@@ -964,50 +933,78 @@ nlohmann::json const& DrawingShapeSession::markerPaths() const
 }
 
 /** Rebuild labels and marker visibility without resampling or retriangulating geometry. */
-nlohmann::json drawingShapeDisplay(Json const& value, Json const& author, Json const& paths)
+nlohmann::json drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Json const& alternate)
 {
     auto display=author.value("measurements",Json::object());
-    require(display.is_object(), "Measurements must be an object.");
-    for (auto key : {"enabled","distances","angles","area","perimeter","ticks"})
-        if(display.contains(key)) require(display[key].is_boolean(), "Measurement toggles must be boolean.");
-    auto unit=author.value("unit","meters");
-    require(unit=="meters"||unit=="miles", "Unknown drawing units.");
-    double font=author.value("fontSize",13.0),interval=display.value("intervalMeters",100.0);
+    require(display.is_object(),"Measurements must be an object.");
+    for(auto key:{"enabled","distances","angles","area","perimeter","ground","physical","heightDelta","total","ticks"})
+        if(display.contains(key))require(display[key].is_boolean(),"Measurement toggles must be boolean.");
+    auto unit=author.value("unit","meters");require(unit=="meters"||unit=="miles","Unknown drawing units.");
+    const auto font=author.value("fontSize",13.0),interval=display.value("intervalMeters",100.0);
     require(std::isfinite(font)&&font>=8&&font<=48,"Annotation size must be 8–48 pixels.");
     require(std::isfinite(interval)&&interval>0,"Marker interval must be positive meters.");
-    auto marker=display.value("marker","point");
-    require(marker=="point"||marker=="tick","Unknown marker style.");
+    const auto marker=display.value("marker","point");require(marker=="point"||marker=="tick","Unknown marker style.");
     Json result={{"metrics",value.at("metrics")},{"decorations",Json::array()}};
-    auto& metrics=result["metrics"];
-    auto add=[&](Json const& p,std::string text,std::string const& role) {
-        if(std::abs(p[1].get<double>())<=MercatorLimit)
-            result["decorations"].push_back({{"position",p},{"text",std::move(text)},{"role",role},{"fontSize",font}});
+    auto add=[&](Json const& position,std::string const& text,std::string const& role,std::string const& id,Json tags=Json::array()){
+        if(std::abs(position[1].get<double>())<=MercatorLimit)
+            result["decorations"].push_back({{"position",position},{"text",text},{"role",role},{"fontSize",font},{"id",id},{"tags",std::move(tags)}});
     };
-    if(author.value("kind","")=="annotation") {
+    const auto kind=author.value("kind","");
+    if(kind=="annotation"){
         auto text=author.value("text","");require(text.size()<=4096,"Annotation is limited to 4096 UTF-8 bytes.");
-        add(author.at("points")[0],text,"annotation-label");
+        add(author.at("points")[0],text,"annotation-label","annotation");
     }
-    if(!display.value("enabled",true)||metrics["lengthMeters"].is_null()) return result;
-    for(auto const& item:value.at("labelValues")) {
-        auto kind=item.at("kind").get<std::string>();
-        if(kind=="distance"&&display.value("distances",false)) add(item["position"],label(item["value"],unit),"segment-label");
-        if(kind=="angle"&&display.value("angles",false)) {
-            auto text=label(item["value"],"meters");text.resize(text.size()-2);
-            add(item["position"],text+"°","angle-label");
+    if(!display.value("enabled",true)||display.empty())return result;
+    const Json* physical=value["metrics"].value("measurementBasis","physical")=="physical"?&value:alternate.is_null()?nullptr:&alternate;
+    const Json* ground=value["metrics"].value("measurementBasis","physical")=="ground"?&value:alternate.is_null()?nullptr:&alternate;
+    struct Block {Json position;std::string role;Json tags=Json::array();};
+    std::map<std::string,Block> blocks;
+    const auto positional=kind!="point"&&kind!="annotation";
+    auto consume=[&](Json const* basis,bool shown,std::string const& prefix){
+        if(!basis||!positional)return;
+        auto const& metrics=basis->at("metrics");
+        for(auto const& item:basis->at("labelValues")){
+            auto const type=item.at("kind").get<std::string>();
+            if(kind=="ellipse")continue; // A continuous ellipse has no authored corner/segment labels.
+            const auto id=item.at("id").get<std::string>();
+            auto& block=blocks[id];
+            if(block.position.is_null())block.position=item["position"];
+            block.role=type=="distance"?"segment-label":"angle-label";
+            if(shown&&item["value"].is_number()&&(type=="angle"||metrics["lengthMeters"].is_number())&&
+                display.value(type=="distance"?"distances":"angles",false)){
+                auto text=label(item["value"],type=="angle"?"meters":unit);
+                if(type=="angle"){text.resize(text.size()-2);text+="°";}
+                block.tags.push_back(prefix+" "+text);
+            }
         }
-    }
-    if(!value.at("summaryPosition").is_null()) {
-        std::string summary;
-        auto append=[&](std::string const& text){if(!summary.empty())summary+=" · ";summary+=text;};
-        if(display.value("distances",false)) append("Total "+label(metrics["lengthMeters"],unit));
+        if(!shown||basis->at("summaryPosition").is_null())return;
+        auto& summary=blocks["summary"];summary.role="summary-label";
+        if(summary.position.is_null())summary.position=basis->at("summaryPosition");
+        const auto polygon=metrics["availability"]["area"]["reason"]!="not_polygon";
+        if(!polygon&&metrics.value("segmentCount",0)>1&&display.value("distances",false)&&display.value("total",true)&&metrics["lengthMeters"].is_number())
+            summary.tags.push_back(prefix+" total "+label(metrics["lengthMeters"],unit));
         if(display.value("area",false)&&metrics["areaSquareMeters"].is_number())
-            append(std::string(metrics["measurementBasis"]=="physical"?"Surface area (triangulated) ":"Ground area ")+label(metrics["areaSquareMeters"],unit,true));
-        if(display.value("perimeter",false)&&metrics["availability"]["area"]["reason"]!="not_polygon") append("Perimeter "+label(metrics["perimeterMeters"],unit));
-        if(!summary.empty())add(value["summaryPosition"],summary,"summary-label");
+            summary.tags.push_back(prefix+(prefix=="3D"?" surface area ":" area ")+label(metrics["areaSquareMeters"],unit,true));
+        if(polygon&&display.value("perimeter",false)&&metrics["perimeterMeters"].is_number())
+            summary.tags.push_back(prefix+" perimeter "+label(metrics["perimeterMeters"],unit));
+    };
+    // Both numeric bases share one anchor/text block; physical anchors keep elevated geometry attached.
+    consume(physical,display.value("physical",true),"3D");
+    consume(ground,display.value("ground",true),"2D");
+    if(physical&&kind!="ellipse"&&display.value("heightDelta",true))for(auto const& item:physical->at("labelValues")){
+        if(item["kind"]!="distance"||!item.value("heightDelta",Json(nullptr)).is_number())continue;
+        auto& block=blocks[item.at("id").get<std::string>()];
+        block.position=item["position"];block.role="segment-label";
+        const auto delta=item["heightDelta"].get<double>();
+        block.tags.push_back(std::string("Δh ")+(delta>=0?"+":"")+label(delta,unit));
     }
-    if(display.value("ticks",false)) {
+    for(auto const& [id,block]:blocks){
+        std::string text;for(auto const& tag:block.tags){if(!text.empty())text+="\n";text+=tag.get<std::string>();}
+        if(!text.empty())add(block.position,text,block.role,id,block.tags);
+    }
+    if(display.value("ticks",false)){
         auto markers=drawingMarkerDecorations(paths.is_null()?value.at("markerPaths"):paths,author);
-        metrics["markerLimit"]=markers["limited"];
+        result["metrics"]["markerLimit"]=markers["limited"];
         for(auto& item:markers["decorations"])result["decorations"].push_back(std::move(item));
     }
     return result;
@@ -1271,7 +1268,7 @@ std::string drawingEvaluate(std::string const& text)
             {"maxAuthoringPoints", 10000}, {"maxSamples", MaxVertices}, {"maxAreaVertices", 8192},
             {"mercatorLatitudeLimit", MercatorLimit}, {"maxMarkers", 1000},
             {"pathSemantics", {"authored-geodesic", "imported-coordinate-linear"}},
-            {"placementModes", {"height", "map"}}, {"curveKinds", {"polyline", "polygon"}},
+            {"curveKinds", {"polyline", "polygon"}},
             {"controlPage", {{"maxRows", 100}, {"maxBytes", 65536}}},
             {"surface", {{"algorithm", "newell-earcut-1"}, {"samplingVersion", 1}, {"toleranceMeters", .02},
                 {"maxSamples", 8192}, {"maxExtentMeters", 100000}, {"maxMeshPoints", 300000}}}}.dump();

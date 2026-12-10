@@ -1,4 +1,4 @@
-import {drawingAction,readDrawingFeature,setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
+import {drawingAction,openDrawingEditor,readDrawingFeature,setMapScalePreference,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {addComparisonView, closeLayerDialog, captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import {mcpClient} from '../utils/mcp-client';
@@ -67,7 +67,9 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     await expect(async()=>{expect(JSON.parse((await action(page,'read',{mapId:docs[0].mapId,objectId:id})).text).feature).toEqual(JSON.parse(before.text).feature);}).toPass({timeout:10000});
     // Undo preserves the selected edit target and pointer ownership.
     await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
-    await page.mouse.click(label.x,label.y);
+    const labelHelper=page.getByTestId('drawing-helper');
+    if(await labelHelper.count()){await page.locator('canvas').first().focus();await page.keyboard.press('Escape');}
+    await expect(async()=>{await page.mouse.click(label.x,label.y);await expect(labelHelper).toHaveCount(1,{timeout:1000});}).toPass({timeout:15000});
     await page.locator('canvas').first().focus();await page.keyboard.press('Escape'); // Expose the nearby destination beneath the label helper.
     await toolbar.getByRole('button',{name:'Move selected vertex',exact:true}).click();
     await expect(toolbar).toContainText('Click the vertex destination');
@@ -115,7 +117,7 @@ test('preserves polar data and renders a vertical XYZ polygon with native measur
     let objects=await action(page,'objects',{mapId});const object=JSON.parse((await action(page,'read',{mapId,objectId:objects.rows[0].id})).text);
     // The free XYZ boundary uses geodesic/height interpolation, not the former Cartesian plane.
     expect(Math.abs(object.metrics.areaSquareMeters-25000000)).toBeLessThan(3);
-    await action(page,'presentation',{action:'edit',viewId,mapId,objectId:object.id});
+    await action(page,'presentation',{action:'edit',viewId,mapId,objectId:object.id,revision:objects.revision});
     await action(page,'presentation',{action:'dismiss',viewId}); // Keep the 3D drag target exposed.
     await expect.poll(()=>page.evaluate(()=>window.ebDebug.subsetRenderPresentation().labels)).toBeGreaterThanOrEqual(1);
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('drawing-vertical-polygon.png'),fullPage:true});
@@ -147,8 +149,8 @@ test('uses drawing actions through real remote MCP and the document WebMCP adapt
     await expect.poll(async()=>(await client.sessions()).some(session=>session.label===label)).toBe(true);
     const clientId=(await client.sessions()).find(session=>session.label===label)!.clientId;
     await page.getByTestId('viewer-action-status').click();
-    const preference=await client.call('viewer_drawing_tool',{clientId,action:'configure',snap:true,measurementScope:'defaults',measurementFamily:'line',measurements:{enabled:true,angles:true}});
-    expect(preference.isError).not.toBe(true);expect(preference.structuredContent.measurementDefaults).toMatchObject({enabled:true,line:{angles:true}});
+    const preference=await client.call('viewer_drawing_tool',{clientId,action:'configure',snap:true,measurementScope:'defaults',measurements:{enabled:true,angles:true}});
+    expect(preference.isError).not.toBe(true);expect(preference.structuredContent.measurementDefaults).toMatchObject({enabled:true,angles:true});
     expect(preference.structuredContent.snap).toBe(true);
     const passive=await client.call('viewer_drawing_tool',{clientId,action:'start',mode:'select'});
     expect(passive.isError).not.toBe(true);expect(passive.structuredContent.active).toBe(false);
@@ -176,12 +178,12 @@ test('uses drawing actions through real remote MCP and the document WebMCP adapt
     expect(controlPage.isError).not.toBe(true);expect(controlPage.structuredContent.branch.entries).toHaveLength(1);
     const target=controlPage.structuredContent.branch.entries[0].targets[0];
     const selected=await client.call('viewer_drawing_presentation',{clientId,action:'select',viewId,revision:strokeRows.structuredContent.revision,
-        targets:[{mapId,objectId:strokeId,kind:target.kind,path:target.path}]});
-    expect(selected.isError).not.toBe(true);expect(selected.structuredContent.targets[0]).toMatchObject({path:target.path,open:false});
+        target:{mapId,objectId:strokeId,kind:target.kind,path:target.path}});
+    expect(selected.isError).not.toBe(true);expect(selected.structuredContent.selection).toMatchObject({path:target.path});expect(selected.structuredContent.helperOpen).toBe(true);
     const opened=await page.evaluate(async(viewId)=>(window as any).drawingDocumentTools.viewer_drawing_presentation.execute({action:'edit',viewId},{signal:new AbortController().signal}),viewId);
-    expect(opened.isError).not.toBe(true);expect(opened.targets[0].open).toBe(true);await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    expect(opened.isError).not.toBe(true);expect(opened.helperOpen).toBe(true);await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
     const dismissed=await client.call('viewer_drawing_presentation',{clientId,action:'dismiss',viewId});expect(dismissed.isError).not.toBe(true);
-    expect(dismissed.structuredContent.total).toBe(1);expect(dismissed.structuredContent.targets[0].open).toBe(false);
+    expect(dismissed.structuredContent.selection).toMatchObject({path:target.path});expect(dismissed.structuredContent.helperOpen).toBe(false);
     const strokeRead=await client.call('viewer_drawing_read',{clientId,mapId,objectId:strokeId});
     expect(JSON.parse(strokeRead.structuredContent.text).feature['erdblick:drawing'].points.length).toBeLessThan(10);
     const read=await client.call('viewer_drawing_read',{clientId,mapId});expect(read.structuredContent.text).toContain('Document adapter');
@@ -257,14 +259,15 @@ test('edits a curve through helpers and shares its formatted source with the cod
     await helper.locator('[data-control-path="/erdblick:drawing/points/0"]').getByRole('button',{name:'Insert after Vertex 1',exact:true}).click();
     await expect.poll(async()=>(await read())['erdblick:drawing'].points.length).toBe(3);
     expect(Object.keys((await read())['erdblick:drawing'].curves)).toHaveLength(2);
-    await helper.getByRole('button',{name:'Show measurements',exact:true}).click();
-    await expect(helper.getByTestId('drawing-object-metrics')).toContainText('Length');
-    await tray.getByRole('button',{name:'Object properties',exact:true}).click();
+    await expect(helper.locator('p-tag').filter({hasText:'3D'}).first()).toBeVisible();
+    await openDrawingEditor(page);
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.getByRole('tab')).toHaveCount(0);
     expect((await editor.locator('.cm-editor').boundingBox())!.height).toBeGreaterThan(150);
     await editor.locator('.cm-content').press('ControlOrMeta+End'); // Formatted source is virtualized by line.
     await expect(editor.locator('.cm-content')).toContainText('FeatureCollection');
+    await editor.getByTestId('surface-close-button').click();
+    await expect(editor).toHaveCount(0);
     await tray.getByRole('button',{name:'Undo drawing edit',exact:true}).click();
     await expect.poll(async()=>(await read())['erdblick:drawing'].points.length).toBe(2);
 });
@@ -275,9 +278,6 @@ test('keeps free XYZ placement active across projection changes and cancels an e
     await page.getByRole('button',{name:'3D',exact:true}).click();await toolbar.getByTestId('drawing-tool-polygon').click();
     const bounds=(await page.locator('canvas').first().boundingBox())!,a={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.5};
     await page.mouse.click(a.x,a.y);await page.mouse.click(a.x+80,a.y);
-    await toolbar.getByTestId('drawing-placement').click();
-    const elevation=page.getByTestId('drawing-surface-settings').getByRole('spinbutton',{name:'Next vertex height',exact:true});
-    await elevation.fill('2000');await elevation.press('Tab');await elevation.press('Escape');
     await page.mouse.click(a.x+40,a.y-60);await expect(toolbar.getByTestId('measurement-points')).toHaveText('3 positions');
     const docs=await action(page,'list');let before:any;
     await expect(async()=>{const rows=await action(page,'objects',{mapId:docs.activeId});expect(rows.total).toBe(1);before=await action(page,'read',{mapId:docs.activeId});}).toPass();

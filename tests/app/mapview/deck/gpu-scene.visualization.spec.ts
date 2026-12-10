@@ -2074,3 +2074,26 @@ it('keeps snap owners distinct across channels and stable through unrelated prev
     scene.removeContributions(['feature-channel']);expect(scene.snapGeometryOwner(0)).toBeUndefined();
     expect(scene.snapGeometry(0)).toBe('[]');
 });
+
+it('resolves cloud samples after GPU relocation and rejects a retired source reply',async()=>{
+    const {scene}=createScene();
+    const install=(identity:string,cloudPoint?: (lookup:any)=>Promise<[number,number,number]|undefined>)=>{
+        const reservation=scene.prepareRender(identity,[11,48,0],[{
+            identity,mapTileKey:'Features:Map:Cloud:1:0',styleOrder:0,lod:7,
+            cloudRanges:()=>[{materialKey:'7',firstRecord:0,recordCount:1,sourceCount:1000000,channelOrdinal:0,entryOrdinal:0,endpointRole:0,geometryName:null}],
+            cloudPoint
+        }]);
+        scene.applyPacket(pointPacket(reservation,{featureId:identity}),reservation);scene.finishRender(reservation);
+    };
+    install('unrelated');
+    let release!:(point:[number,number,number])=>void;
+    const lookup=vi.fn(()=>new Promise<[number,number,number]>(resolve=>{release=resolve;}));
+    install('cloud',lookup);
+    const [window]=scene.cloudSampleStores(1);
+    expect(window.first).toBeGreaterThan(0);
+    const pending=scene.cloudSample(1,window.key,window.first);
+    expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ordinal:0,sourceCount:1000000}));
+    scene.removeContributions(['cloud']);release([11,48,32.125]);
+    expect(await pending).toBeUndefined();
+    expect(scene.cloudSampleStores(1)).toEqual([]);
+});

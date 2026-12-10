@@ -23,7 +23,7 @@ describe('Drawing state isolation', () => {
     });
     it('round-trips measurement defaults locally without importing them through shared state', () => {
         const persistence=testPersistence(),{drawing,url}=stateOwners(persistence);
-        const preferred={...drawing.measurementPreferences.value,enabled:true,line:{distances:true,angles:true,ticks:true,intervalMeters:125,marker:'tick' as const}};
+        const preferred={...drawing.measurementPreferences.value,enabled:true,distances:true,angles:true,ticks:true,intervalMeters:125,marker:'tick' as const};
         drawing.measurementPreferences.next(preferred);
         const stored=drawing.measurementPreferences.serialize(false)!;
         const restored=testPersistence(),other=stateOwners(restored);

@@ -49,18 +49,17 @@ describe('Drawing physical projection and shared history', () => {
         const view = new WebMercatorViewport({width:800,height:600,longitude:0,latitude:0,zoom:15});
         const parts = [{line:true,closed:false,points:[[0,0,50],[.01,0,70]] as [number,number,number][]}];
         const p = view.project([0,0,50]);
-        const options = {snapPoints:true,snapSegments:true,tolerance:10};
+        const options = {tolerance:10};
         expect(drawingSnapCandidate(view,[p[0]+1,p[1]],parts,'a',options)?.key).toContain(':v0');
         const middle = view.project([.005,0,60]);
         const snapped = drawingSnapCandidate(view,[middle[0],middle[1]],parts,'a',options);
         expect(snapped?.key).toContain(':s0'); expect(snapped?.position[2]).toBeCloseTo(60,2);
         expect(drawingSnapCandidate(view,[middle[0],middle[1]+30],parts,'a',options)).toBeUndefined();
-        expect(drawingSnapCandidate(view,[middle[0],middle[1]],parts,'a',{...options,snapSegments:false})).toBeUndefined();
     });
     it('does not turn a missing segment height into an acquired zero height',()=>{
         const view=new WebMercatorViewport({width:800,height:600,longitude:0,latitude:0,zoom:15});
         const parts=[{line:true,closed:false,points:[[0,0],[.01,0]] as [number,number][]}];
-        const p=view.project([.005,0]),options={snapPoints:true,snapSegments:true,tolerance:10};
+        const p=view.project([.005,0]),options={tolerance:10};
         expect(drawingSnapCandidate(view,[p[0],p[1]],parts,'missing',options)?.position).toHaveLength(2);
         expect(drawingSnapCandidate(view,[p[0],p[1]],parts,'missing',{...options,requireHeight:true})).toBeUndefined();
     });
@@ -75,16 +74,12 @@ describe('Drawing physical projection and shared history', () => {
     });
 });
 
-it('keeps angle constraints and self-vertex exclusions independent of geometry snapping',()=>{
+it('does not expose derived tessellation vertices as logical snap points',()=>{
     const view=new WebMercatorViewport({width:800,height:600,longitude:0,latitude:0,zoom:15});
-    const options={snapPoints:true,snapSegments:true,tolerance:12};
-    const points:[[number,number,number],[number,number,number],[number,number,number]]=[[0,0,0],[.001,0,0],[.002,.001,0]];
-    const parts=[{line:true,closed:false,points}];
-    const pixel=view.project(points[1]);
-    expect(drawingSnapCandidate(view,[pixel[0],pixel[1]],parts,'a',{...options,excluded:points[0]})?.key).toContain(':v1');
-    const first=view.project(points[0]);
-    expect(drawingSnapCandidate(view,[first[0],first[1]],parts,'a',{...options,excluded:points[0]})).toBeUndefined();
-    expect(drawingSnapCandidate(view,[pixel[0],pixel[1]],parts,'a',{...options,constrain:p=>[p[0],p[1]+.01,p[2]]})).toBeUndefined();
+    const points:[[number,number,number],[number,number,number]]=[[0,0,0],[.001,0,20]];
+    const pixel=view.project(points[0]);
+    const candidate=drawingSnapCandidate(view,[pixel[0],pixel[1]],[{line:true,closed:false,vertices:false,points}],'a',{tolerance:12});
+    expect(candidate?.key).toContain(':s0');
 });
 
 it('snaps steep XYZ segments at high pitch using source-space fractions and rejects invisible geometry',()=>{
@@ -98,24 +93,24 @@ it('snaps steep XYZ segments at high pitch using source-space fractions and reje
         const a=points[0],b=points[1],t=.37,expected=a.map((n,i)=>n+(b[i]-n)*t);
         const pixel=view.project(expected);
         const actual=drawingSnapCandidate(view,[pixel[0],pixel[1]],[{points,line:true,closed:false}],'elevated',
-            {snapPoints:true,snapSegments:true,tolerance:10,requireHeight:true})!;
+            {tolerance:10,requireHeight:true})!;
         expect(actual).toBeDefined();expect(actual.position[0]).toBeCloseTo(expected[0],7);
         expect(actual.position[1]).toBeCloseTo(expected[1],7);expect(actual.position[2]).toBeCloseTo(expected[2],1);
     }
     const distant=[11,-80,0] as [number,number,number],pixel=view.project(distant);
     expect(drawingSnapCandidate(view,[pixel[0],pixel[1]],[{points:[distant],line:false,closed:false}],'behind',
-        {snapPoints:true,snapSegments:true,tolerance:10})).toBeUndefined();
+        {tolerance:10})).toBeUndefined();
 });
 
 it('takes the short dateline segment without interpolating across Greenwich',()=>{
     const view=new WebMercatorViewport({width:800,height:600,longitude:179.999,latitude:0,zoom:14,pitch:40});
     const points:[[number,number,number],[number,number,number]]=[[179.998,0,10],[-179.998,0,30]],pixel=view.project([179.999,0,15]);
     const candidate=drawingSnapCandidate(view,[pixel[0],pixel[1]],[{points,line:true,closed:false}],'date',
-        {snapPoints:true,snapSegments:true,tolerance:10,requireHeight:true})!;
+        {tolerance:10,requireHeight:true})!;
     expect(candidate.position[0]).toBeCloseTo(179.999,6);expect(candidate.position[2]).toBeCloseTo(15,1);
     const otherPixel=view.project([180.001,0,25]);
     const other=drawingSnapCandidate(view,[otherPixel[0],otherPixel[1]],[{points,line:true,closed:false}],'date',
-        {snapPoints:true,snapSegments:true,tolerance:10,requireHeight:true})!;
+        {tolerance:10,requireHeight:true})!;
     expect(other.position[0]).toBeCloseTo(-179.999,6);expect(other.position[2]).toBeCloseTo(25,1);
 
 });

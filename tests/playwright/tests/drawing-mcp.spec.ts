@@ -29,7 +29,7 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.edit(first,[{type:'insert',feature:authored('point',[[11,48,3]],{name:'One'})}]);
         expect((await m.call('state')).undo).toBe(true);
         await m.failure('workspace',{action:'save',target:stale},'stale_revision');
-        await m.failure('workspace',{action:'close',target:await m.target()},'unsaved_document');
+        await m.workspace('close');expect((await m.call('state')).active).toBe(false);await m.workspace('open',{mapId:first});
         for(const direction of ['undo','redo']){await m.call('history',{mapId:first,revision:(await m.target()).revision,direction});expect((await m.call('objects',{mapId:first})).total).toBe(direction==='undo'?0:1);}
         await m.workspace('rename',{name:'Renamed'});expect((await m.call('list')).documents[0].name).toBe('Renamed');
         await m.workspace('save');
@@ -148,7 +148,7 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         const m=await setup(page,request,transport);await m.workspace('new');
         const viewId=(await m.call('viewer_get_controls',{targets:[{control:'app.views'}]})).values[0].value.focusedViewId;
         await m.call('viewer_set_control',{target:{control:'view.projection',viewId},value:'3d'});
-        await m.tool('configure',{viewId,snap:true,color:'#123456',placement:'map',elevation:42,unit:'miles',measurements:{enabled:true,distances:true,angles:true,ticks:true,intervalMeters:50,marker:'tick'},measurementFamily:'line'});
+        await m.tool('configure',{viewId,snap:true,color:'#123456',unit:'miles',measurements:{enabled:true,distances:true,angles:true,ticks:true,intervalMeters:50,marker:'tick'}});
         const start=await m.tool('start',{mode:'polyline',viewId});expect(start).toMatchObject({active:true,snap:true,measurementBasis:'physical'});
         await m.failure('tool',{action:'point',target:await m.target(),position:[11,48,42],unit:'meters'});
         const oldTarget=await m.target();
@@ -181,12 +181,12 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         expect(JSON.parse(await m.read(mapId,{objectId:object.id})).feature['erdblick:drawing'].measurements.enabled).toBe(false);
         await m.call('viewer_set_control',{target:{control:'view.projection',viewId},value:'2d'});
         expect((await m.call('state')).measurementBasis).toBe('ground');
-        await m.failure('read',{mapId,objectId:object.id,viewId,measurementBasis:'physical'});
+        expect(JSON.parse(await m.read(mapId,{objectId:object.id,viewId,measurementBasis:'both'})).metricsByBasis.physical).toBeDefined();
         await m.workspace('save');await m.reload();expect((await m.call('state')).measurementDefaults.enabled).toBe(false);expect((await m.call('state')).snap).toBe(true);
         expect([...m.calls].filter(k=>k.startsWith('mode:')).map(k=>k.slice(5)).sort()).toEqual(['select','polyline','point','polygon','ellipse','annotation','distance','area','angle','pen'].sort());
     });
 
-    test('selects mixed controls and central curve helpers, pages selection and manages tray presentation',async({page,request})=>{
+    test('replaces the single helper across control types and manages tray presentation',async({page,request})=>{
         const m=await setup(page,request,transport),mapId=(await m.workspace('new')).activeId,viewId='0';
         await m.edit(mapId,[{type:'insert',feature:authored('polyline',[[11,48,0],[11.001,48,50]],{}, {curves:{0:[[11.0002,48.0002,10],[11.0008,48.0002,40]]}})},{type:'insert',feature:authored('annotation',[[11,48,0]],{},{text:'Label'})}]);
         const rows=(await m.call('objects',{mapId})).rows;let revision=(await m.target()).revision;
@@ -196,11 +196,11 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         const label=(await m.call('branch',{mapId,objectId:rows[1].id,revision,controls:true})).branch;
         const native=[line.entries.find((r:any)=>r.kind==='vertex').targets[0],...line.entries.find((r:any)=>r.curve?.enabled).targets];
         const targets=[...native.map((h:any)=>({mapId,objectId:rows[0].id,kind:h.kind,path:h.path})),{mapId,objectId:rows[1].id,...label.entries.find((r:any)=>r.kind==='annotation').targets[0]}].map(({mapId,objectId,kind,path})=>({mapId,objectId,kind,path}));
-        await m.call('presentation',{action:'select',viewId,revision,targets});
-        let selection=await m.call('presentation',{action:'read',viewId,count:1});expect(selection.total).toBe(targets.length);expect(selection.nextOffset).toBe(1);
-        await m.call('presentation',{action:'edit',viewId});await expect(page.getByTestId('drawing-helper')).toHaveCount(3);
+        for(const target of targets){await m.call('presentation',{action:'select',viewId,revision,target});await expect(page.getByTestId('drawing-helper')).toHaveCount(1);}
+        let selection=await m.call('presentation',{action:'read',viewId});expect(selection.selection).toMatchObject(targets.at(-1)!);
+        await m.call('presentation',{action:'edit',viewId});await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
         await m.call('presentation',{action:'dismiss',viewId});
-        await m.call('presentation',{action:'edit',viewId,revision,targets:[targets[0]]});
+        await m.call('presentation',{action:'edit',viewId,revision,target:targets[0]});
         await expect(page.getByLabel('Longitude (°)',{exact:true}).first()).toBeVisible();
         for(const action of ['reset','apply']){
             const snapshot=await m.call('viewer_take_snapshot',{limit:300});
@@ -210,16 +210,15 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
             await m.call('presentation',{action,viewId,mapId,revision});expect((await m.call('state')).pendingFields).toBe(false);
             revision=(await m.target()).revision;
         }
-        await m.call('presentation',{action:'dismiss',viewId});selection=await m.call('presentation',{action:'read',viewId});expect(selection.targets.every((t:any)=>!t.open)).toBe(true);
-        await m.call('presentation',{action:'select',viewId,revision,targets:[targets[0]],mode:'remove'});
-        await m.call('presentation',{action:'select',viewId,revision,targets:[targets[0]],mode:'add'});
+        await m.call('presentation',{action:'dismiss',viewId});selection=await m.call('presentation',{action:'read',viewId});expect(selection.helperOpen).toBe(false);
+        await m.call('presentation',{action:'select',viewId,revision,target:targets[0]});
         for(const action of ['highlight','fit'])await m.call('presentation',{action,viewId,mapId,objectId:rows[0].id,revision});
         await m.call('presentation',{action:'unhighlight',viewId});
         for(const action of ['collapse','show','hide']){await m.call('presentation',{action,viewId});const state=await m.call('state');expect(state.trayVisible).toBe(action!=='hide');expect(state.trayCollapsed).toBe(action==='collapse');}
         for(const action of ['apply','reset'])await m.call('presentation',{action,viewId,mapId,revision});
-        await m.call('presentation',{action:'clear',viewId});expect((await m.call('presentation',{action:'read',viewId})).total).toBe(0);
-        await m.failure('presentation',{action:'select',viewId,revision:revision-1,targets},'stale_revision');
-        await m.failure('presentation',{action:'select',viewId:'missing',revision,targets},'missing_target');
+        await m.call('presentation',{action:'clear',viewId});expect((await m.call('presentation',{action:'read',viewId})).selection).toBeNull();
+        await m.failure('presentation',{action:'select',viewId,revision:revision-1,target:targets[0]},'stale_revision');
+        await m.failure('presentation',{action:'select',viewId:'missing',revision,target:targets[0]},'missing_target');
     });
 
     test('opens and formats the source editor, preserves invalid drafts and guards stale replacements',async({page,request})=>{
@@ -243,7 +242,8 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         const undone=await m.failure('history',{mapId,revision:(await m.target()).revision,direction:'undo'},'invalid_draft');expect(undone.outcome).toBe('applied');
         await m.call('history',{mapId,revision:(await m.target()).revision,direction:'redo'});
         await m.call('editor',{action:'convert',target:await m.target()});
-        await m.workspace('save');await m.workspace('close');
+        await m.call('editor',{action:'close',target:await m.target(),decision:'keep'});
+        await m.workspace('save');await m.workspace('close');await m.workspace('open',{mapId});
         const begun=await m.call('transfer',{action:'begin',...await m.target(),total:text.length});
         await m.call('transfer',{action:'append',transferId:begun.transferId,offset:0,text});
         const id=(await m.call('objects',{mapId})).rows[0].id;
@@ -259,20 +259,20 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.call('viewer_set_control',{target:{control:'view.projection',viewId},value:'3d'});
         const object=(await m.call('objects',{mapId:source})).rows[0];
         await m.call('presentation',{action:'fit',viewId,mapId:source,objectId:object.id});
-        await m.tool('start',{mode:'point',viewId,snap:true,placement:'map'});
+        await m.tool('start',{mode:'point',viewId,snap:true});
         let resolved:any;
         await expect.poll(async()=>{resolved=await m.tool('resolve',{position:[11.00025,48,40]});return resolved.resolvedPosition?.[2];}).toBeCloseTo(40,1);
-        expect(resolved.snapTarget).toMatch(/Edge|Vertex/);
+        expect(resolved.snapTarget).toMatch(/Line|Vertex/);
         await m.tool('point',{position:resolved.resolvedPosition});
         const mapId=(await m.target()).mapId;
         const placed=JSON.parse(await m.read(mapId));expect(placed.features[0]['erdblick:drawing'].points[0][2]).toBeCloseTo(40,1);
-        await m.tool('new');await m.tool('configure',{snap:false,placement:'height',elevation:123});
-        const fixed=await m.tool('resolve',{position:[11.00025,48,40]});expect(fixed.resolvedPosition[2]).toBe(123);
+        await m.tool('new');await m.tool('configure',{snap:false});
+        const fixed=await m.tool('resolve',{position:[11.00025,48,40]});expect(fixed.resolvedPosition[2]).toBe(0);
         expect((await m.tool('resolve',{position:[-100,-60,0]})).resolvedPosition).toBeNull();
         await m.tool('done');
         const pointId=(await m.call('objects',{mapId})).rows[0].id;
-        await m.call('presentation',{action:'edit',viewId,revision:(await m.target()).revision,targets:[{mapId,objectId:pointId,kind:'vertex',path:'/erdblick:drawing/points/0'}]});
-        await m.tool('configure',{snap:false,elevation:999});
+        await m.call('presentation',{action:'edit',viewId,revision:(await m.target()).revision,target:{mapId,objectId:pointId,kind:'vertex',path:'/erdblick:drawing/points/0'}});
+        await m.tool('configure',{snap:false});
         expect((await m.tool('resolve',{position:[11.0003,48,40]})).resolvedPosition[2]).toBeCloseTo(40,1);
         await m.call('viewer_set_control',{target:{control:'view.projection',viewId},value:'2d'});
         const groundEdit=await m.tool('resolve',{position:[11.0003,48,0]});expect(groundEdit.resolvedPosition[2]).toBeCloseTo(40,1);

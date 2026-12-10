@@ -16,7 +16,7 @@ import type {
     TileSubsetLayerRenderCatalogInstall,
     TileSubsetLayerRenderCatalogInstalled,
     TileSubsetLayerRenderResult,
-    TileSubsetLayerRenderTask,
+    TileSubsetLayerRenderTask,PointCloudSampleRequest,PointCloudSampleLookup,PointCloudSampleResult,
     TileSubsetLayerRenderWorkerOutbound
 } from "./tile-subset-layer-render.worker.protocol";
 
@@ -224,6 +224,26 @@ export class TileSubsetLayerRenderService implements OnDestroy {
     /** Notify views when the requested point-cloud sampling changes. */
     readonly pointCloudPolicyChanged = new Subject<void>();
     private readonly workerHeapBytes: number[] = [];
+    private readonly sampleQueries=new Map<string,{worker:number;resolve:(point:[number,number,number]|undefined)=>void;reject:(error:Error)=>void}>();
+    /** Resolve one exact source sample on the render owner, reacquiring its immutable input when needed. */
+    pointCloudPoint(visualizationId:string,cacheKey:string,lookup:PointCloudSampleLookup,input:NonNullable<PointCloudSampleRequest['input']>):Promise<[number,number,number]|undefined>{
+        const index=this.pointCloudWorkerByVisualization.get(visualizationId);
+        if(index===undefined||!this.workers[index]||!this.catalogKeysByWorker[index]?.has(`${input.catalogRevision}:${input.mapId}`))return Promise.reject(new Error('Point-cloud source is not ready.'));
+        const reuse=this.workerInputKeys[index]===cacheKey&&!this.runningTaskIdByWorker[index];
+        const requestId=crypto.randomUUID();
+        // A queued normal render must not reuse memory that this request can replace.
+        this.workerInputKeys[index]=undefined;
+        return new Promise((resolve,reject)=>{
+            this.sampleQueries.set(requestId,{worker:index,resolve,reject});
+            try{this.workers[index]!.postMessage({type:'PointCloudSampleRequest',requestId,cacheKey,lookup,...(reuse?{}:{input})} satisfies PointCloudSampleRequest);}
+            catch(error){this.sampleQueries.delete(requestId);reject(error instanceof Error?error:new Error(String(error)));}
+        });
+    }
+    private pointCloudResult(index:number,result:PointCloudSampleResult):void{
+        const query=this.sampleQueries.get(result.requestId);if(!query||query.worker!==index)return;
+        this.sampleQueries.delete(result.requestId);this.workerInputKeys[index]=result.cacheKey;
+        if(result.error)query.reject(new Error(result.error));else query.resolve(result.position);
+    }
     private readonly workerInputKeys: Array<string | undefined> = [];
     private readonly pointCloudWorkerByVisualization = new Map<string, number>();
     private readonly pointCloudOwners = new Set<string>();
@@ -783,7 +803,8 @@ export class TileSubsetLayerRenderService implements OnDestroy {
             throw error;
         }
         worker.onmessage = (event: MessageEvent<TileSubsetLayerRenderWorkerOutbound>) => {
-            if (event.data.type === "TileSubsetLayerRenderCatalogInstalled") {
+            if(event.data.type==='PointCloudSampleResult')this.pointCloudResult(index,event.data);
+            else if (event.data.type === "TileSubsetLayerRenderCatalogInstalled") {
                 this.handleCatalogInstalled(index, event.data);
             } else if (event.data.type === "TileSubsetLayerRenderResult") {
                 this.handleResult(index, event.data);
@@ -1164,6 +1185,7 @@ export class TileSubsetLayerRenderService implements OnDestroy {
 
     /** Clears all state which describes the private memory of one worker. */
     private resetWorkerState(workerIndex: number): void {
+        for(const [id,query] of this.sampleQueries)if(query.worker===workerIndex){this.sampleQueries.delete(id);query.resolve(undefined);}
         this.workerHeapBytes[workerIndex] = 0;
         this.workerInputKeys[workerIndex] = undefined;
         this.runningTaskIdByWorker[workerIndex] = null;

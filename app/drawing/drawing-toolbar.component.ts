@@ -4,11 +4,12 @@ import {Popover} from 'primeng/popover';
 import {ColorPickerChangeEvent} from 'primeng/colorpicker';
 import {Subscription} from 'rxjs';
 import {MenuItem} from 'primeng/api';
-import {DrawingMeasurements,DrawingPlacement} from './drawing.model';
+import {DrawingMeasurements} from './drawing.model';
 import {drawingMeasurementOptions} from './drawing-measurements.util';
 import {DrawingToolsService} from './drawing-tools.service';
 import type {DrawingTool} from './drawing.model';
 import {AppDragController} from '../layout/app-drag.controller';
+import {LayoutService} from '../layout/layout.service';
 
 /** Compact nonmodal map tools; contextual settings and the independent tray share one dock anchor. */
 @Component({selector:'drawing-toolbar',standalone:false,changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./drawing-toolbar.component.html',styleUrls:['../scss/drawing-toolbar.component.scss']})
@@ -16,7 +17,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     readonly modes:{id:DrawingTool;label:string;icon:string}[]=[{id:'select',label:'Select / inspect',icon:'near_me'},{id:'polyline',label:'Polyline',icon:'polyline'},{id:'pen',label:'Free drawing',icon:'draw'},{id:'point',label:'Point',icon:'add_location_alt'},{id:'polygon',label:'Polygon',icon:'pentagon'},{id:'ellipse',label:'Ellipse',icon:'circle'},{id:'annotation',label:'Text annotation',icon:'title'}];
     readonly units=[{label:'Meters',value:'meters'},{label:'Miles',value:'miles'}];
     focusKey='polyline';
-    panel: 'menu'|'measurements'|'surface'|'height'|'color'|'tools'='menu';
+    panel: 'menu'|'measurements'|'height'|'color'|'tools'='menu';
     heightDelta=0;
     menuItems:MenuItem[]=[];
     private popupTrigger?:HTMLElement;
@@ -34,9 +35,10 @@ export class DrawingToolbarComponent implements OnDestroy {
     /** Observe the toolbar size, including wrapping and browser zoom. */
     @ViewChild('bar') set bar(value:ElementRef<HTMLElement>|undefined){this.observer?.disconnect();this.element=value?.nativeElement;if(this.element){this.observer=new ResizeObserver(()=>this.scheduleLayout());this.observer.observe(this.element);if(this.element.parentElement)this.observer.observe(this.element.parentElement);this.scheduleLayout();}}
     /** Keep control and document state owned by their services. */
-    constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef){
+    constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef,private readonly layout:LayoutService){
         this.position=tools.state.toolbarPosition.value;
         this.subscription=tools.changed.subscribe(()=>{this.cdr.markForCheck();this.scheduleLayout();});
+        this.subscription.add(layout.mapAreaChanged.subscribe(()=>this.scheduleLayout()));
         // Numeric results live in Deck; only changed guidance needs a toolbar check.
         let guidance='';
         this.subscription.add(tools.readoutChanged.subscribe(()=>{
@@ -49,7 +51,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     get selectedLabel():string{return this.modes.find(item=>item.id===this.selectedMode)?.label.toLowerCase()??'';}
     get compact():boolean{return this.availableWidth<500;}
     get visibleModes(){return this.compact?this.modes.filter(item=>item.id==='select'||item.id===(this.selectedMode==='select'?'polyline':this.selectedMode)):this.modes;}
-    get measurementOptions(){return drawingMeasurementOptions(this.tools.measurementFamily);}
+    get measurementOptions(){return drawingMeasurementOptions();}
     get measurementInterval():number{return (this.tools.configuredMeasurements.intervalMeters??100)/(this.tools.measurementUnit==='miles'?1609.344:1);}
     get documentStatus():string{const doc=this.documents.activeDocument;return doc?.saving?'Saving…':doc&&this.documents.dirty(doc)?'Unsaved':'Saved';}
     get documentStatusHint():string{const doc=this.documents.activeDocument;return this.documentName+(doc&&this.documents.dirty(doc)?' · Draft kept in this browser; Save keeps this document.':' · Saved in this browser');}
@@ -71,7 +73,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     async openEditor():Promise<void>{try{await this.documents.open(this.documents.activeId);}catch(error){this.documents.notify('editor',String(error));}}
     /** Report domain failures while preserving the current object and input owner. */
     async measurement(value:DrawingMeasurements,unit?:'meters'|'miles'):Promise<void>{
-        try{await this.tools.configureMeasurements(value,unit);}catch(error){this.documents.notify('measurements',String(error));}
+        try{if(!await this.documents.leaveEditor(true))return;await this.tools.configureMeasurements(value,unit);}catch(error){this.documents.notify('measurements',String(error));}
     }
     /** Checkbox choices remain configured while the master display toggle is off. */
     measurementOption(key:keyof DrawingMeasurements,checked:boolean):void{void this.measurement({[key]:checked});}
@@ -91,9 +93,6 @@ export class DrawingToolbarComponent implements OnDestroy {
     colorText(event:Event):void{const value=(event.target as HTMLInputElement).value;if(/^#[0-9a-f]{6}$/i.test(value))this.tools.setColor(value);else this.documents.notify('color','Enter a six-digit color such as #2266cc.');}
     /** Read-only selection enters editing through the same helper path as Enter. */
     async editSelection():Promise<void>{try{await this.tools.openSelectedHelpers();}catch(error){this.documents.notify('tool',String(error));}}
-    /** Ellipsoidal height is explicit for 3D placement. */
-    elevation(event:Event):void{const value=+(event.target as HTMLInputElement).value;if(Number.isFinite(value))this.tools.setElevation(value);}
-    async placement(mode:DrawingPlacement):Promise<void>{try{await this.tools.setPlacement(mode);}catch(error){this.documents.notify('placement',String(error));}}
     async editHeight(event:Event):Promise<void>{
         try{if(this.tools.editing){await this.tools.openSelectedHelpers(true);return;}this.tools.beginHeightEdit();this.heightDelta=0;this.openPanel('height',event);}
         catch(error){this.documents.notify('height',String(error));}
@@ -101,7 +100,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     height(value:number,delta=false):void{if(!Number.isFinite(value))return;this.tools.previewHeight(delta?(this.tools.heightEdit?.original[2]??0)+value:value);}
     async applyHeight():Promise<void>{try{await this.tools.applyHeightEdit();this.options?.hide();}catch(error){this.documents.notify('height',String(error));}}
     moveHeightVertex():void{this.tools.cancelHeightEdit();this.tools.placeSelectedVertex();this.panel='menu';this.options?.hide();}
-    async surfaceTriangles():Promise<void>{try{await this.tools.toggleSurfaceTriangles();}catch(error){this.documents.notify('surface',String(error));}}
+    async surfaceTriangles():Promise<void>{try{if(!await this.documents.leaveEditor(true))return;await this.tools.toggleSurfaceTriangles();}catch(error){this.documents.notify('surface',String(error));}}
     /** Return focus from the options popover to its invoking control. */
     focusOptions():void {
         if(this.observedOptions)this.observer?.unobserve(this.observedOptions);
@@ -120,10 +119,13 @@ export class DrawingToolbarComponent implements OnDestroy {
     fitOptions():void {
         const panel=this.options?.container,target=this.options?.target as HTMLElement|undefined;
         if(!panel||!target)return;
-        const bounds=target.getBoundingClientRect(),gap=8;
-        const left=Math.max(8,Math.min(bounds.left,window.innerWidth-panel.offsetWidth-8));
-        const flipped=bounds.bottom+gap+panel.offsetHeight>window.innerHeight-8&&bounds.top-panel.offsetHeight-gap>=48;
-        const top=Math.max(48,Math.min(flipped?bounds.top-panel.offsetHeight-gap:bounds.bottom+gap,window.innerHeight-panel.offsetHeight-8));
+        const bounds=target.getBoundingClientRect(),area=this.layout.mapAreaBounds?.(),gap=8;
+        const minX=(area?.left??0)+gap,maxX=(area?.right??window.innerWidth)-gap;
+        const minY=(area?.top??40)+gap,maxY=(area?.bottom??window.innerHeight)-gap;
+        panel.style.maxWidth=Math.max(0,maxX-minX)+'px';panel.style.maxHeight=Math.max(0,maxY-minY)+'px';panel.style.overflowY='auto';
+        const left=Math.max(minX,Math.min(bounds.left,maxX-panel.offsetWidth));
+        const flipped=bounds.bottom+gap+panel.offsetHeight>maxY&&bounds.top-panel.offsetHeight-gap>=minY;
+        const top=Math.max(minY,Math.min(flipped?bounds.top-panel.offsetHeight-gap:bounds.bottom+gap,maxY-panel.offsetHeight));
         // PrimeNG's theme margin otherwise adds a second offset after positioning.
         panel.style.margin='0';panel.classList.toggle('p-popover-flipped',flipped);
         panel.setAttribute('data-p-popover-flipped',String(flipped));
@@ -158,11 +160,13 @@ export class DrawingToolbarComponent implements OnDestroy {
 
     get toolbarWidth():number{return this.element?.offsetWidth??0;}
     get dockWidth():number{return this.element?.parentElement?.offsetWidth??this.element?.offsetWidth??0;}
-    /** Reserve the navigation column and bottom scale area inside the owning view. */
+    /** Dock three toolbar em from the rightmost map edge, independently of map focus. */
     private bounds():{left:number;top:number;right:number;bottom:number}{
-        const view=this.tools.viewBounds;
-        const controls=Math.ceil(parseFloat(getComputedStyle(document.documentElement).fontSize)*4)+8;
-        return{left:Math.max(0,view?.left??0)+(this.tools.controlsOnLeft?controls:0),top:Math.max(40,view?.top??40),right:Math.min(window.innerWidth,view?.right??window.innerWidth)-(this.tools.controlsOnLeft?0:controls),bottom:Math.min(window.innerHeight,view?.bottom??window.innerHeight)-80};
+        const view=this.layout.mapAreaBounds?.();
+        const inset=3*parseFloat(getComputedStyle(this.element??document.documentElement).fontSize);
+        const left=Math.max(0,view?.left??0),edge=Math.min(window.innerWidth,view?.right??window.innerWidth);
+        const right=Math.max(left+160,edge-Math.min(inset,Math.max(8,edge-left-this.dockWidth-8)))+8;
+        return{left,top:Math.max(40,view?.top??40),right:Math.min(edge,right),bottom:Math.min(window.innerHeight,view?.bottom??window.innerHeight)-48};
     }
     /** Resizing or changing split-view layouts preserves reachability. */
     @HostListener('window:resize') keepInViewport():void{if(!this.element||this.dragController.active)return;const bounds=this.bounds();const saved=this.tools.state.toolbarPosition.value;this.place(saved?.left??bounds.right-this.dockWidth-8,saved?.top??bounds.top+8);}

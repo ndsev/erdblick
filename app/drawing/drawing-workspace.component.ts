@@ -106,13 +106,13 @@ export class DrawingWorkspaceComponent implements OnDestroy {
     @HostListener('document:focusin', ['$event'])
     trackHistoryFocus(event:Event):void {
         const target=event.target as HTMLElement|null;
-        this.historyFocusOwned=!!target?.closest('.drawing-dock,.drawing-helper,.helper-navigation')||
+        this.historyFocusOwned=!!target?.closest('.drawing-dock,.drawing-helper')||
             target?.tagName==='CANVAS'&&this.ownsFocusedView;
     }
     private get ownsFocusedView():boolean {
         return this.tools.visible&&this.tools.compatibleView&&this.views.viewIdAt(this.views.focusedView)===this.tools.viewId;
     }
-    /** Tool keys are consumed only outside editors and modal dialogs, in the captured view. */
+    /** Tool keys are consumed only outside editors and modal dialogs, in the focused view. */
     @HostListener('window:keydown', ['$event']) key(event: KeyboardEvent): void {
         const target = event.target as HTMLElement | null;
         const modal=document.querySelector('[aria-modal="true"]');
@@ -121,7 +121,7 @@ export class DrawingWorkspaceComponent implements OnDestroy {
             target?.closest('input,textarea,select,[contenteditable="true"],.cm-editor,[aria-modal="true"],[role="menu"]')) return;
         if (event.ctrlKey || event.metaKey) {
             const key=event.key.toLowerCase();
-            const owns=!!target?.closest('.drawing-dock,.drawing-helper,.helper-navigation') || this.ownsFocusedView&&
+            const owns=!!target?.closest('.drawing-dock,.drawing-helper') || this.ownsFocusedView&&
                 (target?.tagName==='CANVAS'||target===document.body&&this.historyFocusOwned);
             if(owns && (key==='z'||key==='y') && this.documents.activeId){
                 event.preventDefault();event.stopPropagation();

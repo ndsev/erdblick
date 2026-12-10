@@ -245,6 +245,8 @@ struct TileSubsetLayer
      */
     /** Bounded original feature geometry for snapping; attribute decorations are ineligible. */
     std::string snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const;
+    /** Resolve one rendered sample ordinal to exact source XYZ, without scanning vertices. */
+    std::string pointCloudPoint(std::string const& request) const;
 
     NativeJsValue resolvePick(
         uint32_t channelOrdinal,

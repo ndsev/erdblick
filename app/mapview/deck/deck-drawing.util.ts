@@ -27,12 +27,12 @@ export function drawingPlanePosition(view: Pick<Viewport, 'project'>, screen: [n
 }
 
 /** Bounded logical geometry from one already-rendered native subset row. */
-export interface DrawingSnapPart {points: DrawingPosition[]; line: boolean; closed: boolean; mesh?:boolean;}
+export interface DrawingSnapPart {points: DrawingPosition[]; line: boolean; closed: boolean; mesh?:boolean;vertices?:boolean;}
 export interface DrawingSnapCandidate {position: DrawingPosition; key: string; score: number;}
 
 /** Refine a broad-phase pick against original geometry; vertices get a small preference. */
 export function drawingSnapCandidate(view: Viewport, screen: [number, number], parts: DrawingSnapPart[], key: string,
-    options: {snapPoints: boolean; snapSegments: boolean; tolerance: number; requireHeight?:boolean; excluded?:DrawingPosition; constrain?:(position:DrawingPosition)=>DrawingPosition}, previous?: string): DrawingSnapCandidate | undefined {
+    options: {tolerance: number; requireHeight?:boolean}, previous?: string): DrawingSnapCandidate | undefined {
     let best: DrawingSnapCandidate | undefined;
     const reference=(view as Viewport & {longitude?:number}).longitude??0;
     const display=(position:DrawingPosition)=>[longitudeInNearestWorld(position[0],reference),position[1],position[2]??0];
@@ -40,7 +40,6 @@ export function drawingSnapCandidate(view: Viewport, screen: [number, number], p
         const common = view.projectPosition(display(position));
         if (!closestVisibleProjectedSegmentPoint(view.pixelProjectionMatrix, common, common, screen)) return;
         const pixel = view.project(display(position));
-        if(options.constrain){const constrained=view.project(display(options.constrain(position)));if(Math.hypot(pixel[0]-constrained[0],pixel[1]-constrained[1])>.5)return;}
         const distance = Math.hypot(pixel[0]-screen[0],pixel[1]-screen[1]);
         if (!Number.isFinite(distance) || distance > options.tolerance) return;
         const score = distance - (vertex ? 1.5 : 0) - (id === previous ? 2 : 0);
@@ -48,11 +47,10 @@ export function drawingSnapCandidate(view: Viewport, screen: [number, number], p
     };
     parts.forEach((part, partIndex) => {
         const points = part.points;
-        const excluded=(point:DrawingPosition)=>options.excluded && point.every((value,axis)=>Math.abs((value??0)-(options.excluded![axis]??0))<1e-9);
         for (let index = 0; index < points.length; ++index) {
             if(options.requireHeight && points[index][2]===undefined)continue;
-            if (options.snapPoints && !excluded(points[index])) offer(points[index], key+':'+partIndex+':v'+index, true);
-            if (!part.line || !options.snapSegments || excluded(points[index]) || excluded(points[(index+1)%points.length]) || (!part.closed && index + 1 === points.length)) continue;
+            if (part.vertices!==false) offer(points[index], key+':'+partIndex+':v'+index, true);
+            if (!part.line || (!part.closed && index + 1 === points.length)) continue;
             const next = points[(index+1)%points.length];
             const longitude = ((next[0]-points[index][0]+540)%360)-180;
             const startLongitude=longitudeInNearestWorld(points[index][0],reference);

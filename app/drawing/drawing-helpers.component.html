@@ -5,20 +5,13 @@
         }
     </svg>
 }
-@if (cards.length > 1) {
-    <nav #navigation class="helper-navigation" aria-label="Drawing helper navigation" [style.left.px]="navLeft" [style.top.px]="navTop">
-        <button pButton type="button" [text]="true" aria-label="Previous helper" (click)="cycle(-1)"><i class="pi pi-chevron-left" aria-hidden="true"></i></button>
-        <span>{{cards.length}} helpers</span>
-        <button pButton type="button" [text]="true" aria-label="Next helper" (click)="cycle(1)"><i class="pi pi-chevron-right" aria-hidden="true"></i></button>
-    </nav>
-}
 @for (card of cards; track card.key) {
     <section #surface class="drawing-helper" role="dialog" aria-modal="false" tabindex="-1"
         [attr.aria-label]="card.helper ? (card.helper.name ? card.helper.name + ' · ' : '') + card.helper.title : 'Add annotation'" [attr.data-helper-key]="card.key"
         [attr.data-testid]="card.helper ? 'drawing-helper' : 'drawing-annotation-popover'"
-        [class.focused]="focused === card.key" [style.left.px]="card.left" [style.top.px]="card.top"
-        [style.width.px]="card.width" [style.max-height.px]="maxHeight" [style.z-index]="focused === card.key ? 196 : 190"
-        (pointerdown)="activate(card)" (focusin)="activate(card)" (keydown)="key($event,card)">
+        [style.left.px]="card.left" [style.top.px]="card.top"
+        [style.width.px]="card.width" [style.max-height.px]="maxHeight" [style.z-index]="190"
+        (keydown)="key($event,card)">
         <header tabindex="0" aria-label="Move editing helper" title="Drag to move · Alt + arrow keys"
             (pointerdown)="beginDrag($event,card)" (pointermove)="drag($event)" (pointerup)="endDrag($event)"
             (pointercancel)="endDrag($event,true)" (lostpointercapture)="endDrag($event)" (keydown)="moveWithKeyboard($event,card)">
@@ -30,14 +23,10 @@
             @if (card.outside) {<p class="helper-hint">Outside view</p>}
             @if (card.helper; as helper) {
                 <p class="helper-hint">{{tools.space === '2d' ? 'Altitude is stored; the 2D view ignores it.' : 'Altitude above the WGS84 ellipsoid.'}}</p>
-                @if(helper.target.kind === 'object'){
-                    @if(helper.measurements?.basis === tools.measurementBasis){
-                        @if(helper.measurements; as values){<p class="helper-hint" data-testid="drawing-object-metrics">{{values.basis === 'ground' ? 'Ground plan' : 'Physical'}} · Length {{tools.format(values.metrics?.lengthMeters,values.unit)}}
-                            @if(values.metrics?.areaSquareMeters != null){ · Area {{tools.formatArea(values.metrics?.areaSquareMeters,values.unit)}} }
-                            @if(values.metrics?.warning){ · {{values.metrics?.warning}}}
-                        </p>}
-                    }@else{<button pButton type="button" [text]="true" [disabled]="helper.loading" (click)="tools.helpers.showMeasurements(helper,tools.measurementBasis)">Show measurements</button>}
-                }
+                <div class="helper-measurements" data-testid="drawing-object-metrics">
+                    @for(value of helper.measurementTags; track $index){<p-tag [value]="value"/>}
+                </div>
+                @for(warning of helper.measurementWarnings; track $index){<p class="helper-hint" role="status">{{warning}}</p>}
                 @if (helper.loading) {<p role="status">Loading controls…</p>}
                 @if (helper.error) {<p class="helper-error" role="status">{{helper.error}}</p>}
                 <drawing-control-rows [mapId]="helper.target.mapId" [objectId]="helper.target.objectId"

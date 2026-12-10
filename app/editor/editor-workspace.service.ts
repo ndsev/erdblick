@@ -25,6 +25,7 @@ export class EditorWorkspaceService implements OnDestroy {
     readonly changed = new Subject<void>();
     readonly entries: EditorWorkspaceEntry[] = [];
     closing?: EditorWorkspaceEntry;
+    private readonly closeWaiters=new Map<EditorWorkspaceEntry,Array<(closed:boolean)=>void>>();
     private factories?: Record<EditorDocumentKind, Type<EditorDocumentController>>;
     private readonly subscriptions = new Subscription();
     private reconciling = false;
@@ -136,12 +137,30 @@ export class EditorWorkspaceService implements OnDestroy {
         this.notify();
     }
 
+    /** Await the existing close decision when another surface needs the same document writer. */
+    closeDocument(kind:EditorDocumentKind,target:string):Promise<boolean>{
+        const entry=this.entries.find(item=>item.descriptor.kind===kind&&item.descriptor.target===target);
+        if(!entry)return Promise.resolve(true);
+        if(this.closing&&this.closing!==entry)return Promise.resolve(false);
+        return new Promise(resolve=>{
+            this.closeWaiters.set(entry,[...(this.closeWaiters.get(entry)??[]),resolve]);
+            this.requestClose(entry);
+        });
+    }
+
+    /** Resolve all callers of one captured document without redirecting their decision. */
+    private settleClose(entry:EditorWorkspaceEntry,closed:boolean):void{
+        const waiters=this.closeWaiters.get(entry);this.closeWaiters.delete(entry);
+        for(const resolve of waiters??[])resolve(closed);
+    }
+
     /** Closes only after the selected document confirms a successful, still-clean save. */
     async saveAndClose(): Promise<void> {
         const entry = this.closing;
         const controller = entry?.content?.instance;
         if (!entry || !controller || controller.busy) return;
-        if (await controller.save() && this.entries.includes(entry) && !controller.dirty) this.dispose(entry);
+        const accepted=await (controller.keepDraft?controller.keepDraft():controller.save());
+        if (accepted && this.entries.includes(entry) && !controller.dirty) this.dispose(entry);
         this.notify();
     }
 
@@ -154,7 +173,7 @@ export class EditorWorkspaceService implements OnDestroy {
     }
 
     /** Keeps all documents intact when the close decision is cancelled. */
-    cancelClose(): void { this.closing = undefined; this.notify(); }
+    cancelClose(): void { if(this.closing)this.settleClose(this.closing,false);this.closing = undefined; this.notify(); }
 
     /** Preserves drafts when an automated presentation replaces visible workspace state. */
     parkForPresentation(): void {
@@ -239,6 +258,7 @@ export class EditorWorkspaceService implements OnDestroy {
 
     /** Releases the Angular content only after document closure, never on shell unmount. */
     private dispose(entry: EditorWorkspaceEntry, persist = true, keepLayout = false): void {
+        this.settleClose(entry,true);
         const index = this.entries.indexOf(entry);
         if (index < 0) return;
         this.entries.splice(index, 1);

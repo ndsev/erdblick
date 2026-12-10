@@ -1,3 +1,4 @@
+import type {EditorState} from '@codemirror/state';
 import {drawingHistory, drawingInputEffect, drawingInputState, type DrawingInputHistory} from './drawing-history.model';
 import {ViewerActionFailure} from '../action/viewer-action-relay.contract';
 import {registerDrawingActions} from './drawing-actions.controller';
@@ -22,10 +23,10 @@ import type {InfoMessageRef} from '../diagnostics/info-message.model';
 export interface DrawingDocument {
     mapId: string; name: string; sessionId: string; implicit?: boolean;
     draft: string; baseline: string; saved: boolean; busy: boolean; saving: boolean; structuredUpdating: boolean; error: string; notice: string;
-    viewId: string;
     pendingObject?: StoredDrawingDocument['pendingObject'];
     revision: number; subscription: Subscription;
     stopInput?: (keepFields?:boolean) => Promise<void>;
+    closeInput?: () => Promise<void>;
     quiesceInput?: () => Promise<() => void>;
     nextInputHistory?: DrawingInputHistory | null;
     historyInput?: (apply: () => Promise<void>) => Promise<void>;
@@ -46,7 +47,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** The one visible field editor participates in Save/switch without owning another history. */
     fieldEditor?: {
         pending(mapId:string):boolean; apply(mapId?:string):Promise<void>; cancel():void; guardEdit(mapId:string):void;
-        guardSelection(target:DrawingTarget,mode:'replace'|'add'|'remove'|'toggle'):void;
+        prepareSelection(target:DrawingTarget):Promise<void>;
     };
     workspaceBusy: 'saving' | 'discarding' | undefined;
     trayVisible = false;
@@ -76,14 +77,14 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     private switchGeneration = 0;
     private switching = false;
     private saveResult?: (saved: boolean) => void;
+    private editorCheckpoint?:{mapId:string;draft:string;accepted:string;native:string;state:EditorState;
+        pending?:StoredDrawingDocument['pendingObject'];error:string;selection?:DrawingTarget};
     private readonly subscriptions = new Subscription();
 
-    /** Automation must choose a stable view or an explicit basis; omitted context is physical. */
-    measurementBasis(viewId?:string,basis?:'ground'|'physical'):'ground'|'physical'{
-        if(viewId && !this.viewState.viewIds.includes(viewId))throw new Error('Drawing view no longer exists.');
-        const resolved=viewId?(this.viewState.mode2dState.getValue(viewId)?'ground':'physical'):basis??'physical';
-        if(viewId&&basis&&basis!==resolved)throw new Error('Measurement basis conflicts with the requested view.');
-        return resolved;
+    /** Explicit measurement bases are independent of view presentation. */
+    measurementBasis(viewId?:string,basis?:'ground'|'physical'|'both'):'ground'|'physical'|'both'{
+        if(viewId&&!this.viewState.viewIds.includes(viewId))throw new Error('Drawing view no longer exists.');
+        return basis??(viewId&&this.viewState.mode2dState.getValue(viewId)?'ground':'physical');
     }
     /** Match history button availability to the same active state used by the source editor and MCP. */
     canHistory(direction: 'undo' | 'redo'): boolean {
@@ -203,7 +204,8 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Convert coordinate input once, then use the same GeoJSON document/session path. */
     async create(kind: DrawingFileKind, name = 'Untitled.geojson',
                  text = kind === 'geojson' ? EMPTY_DRAWING : '', saved = false,
-                 options: {openEditor?: boolean; stopInput?: (keepFields?:boolean) => Promise<void>; requirePersistence?: boolean; signal?: AbortSignal; implicit?: boolean} = {}): Promise<DrawingDocument> {
+                 options: {openEditor?: boolean; stopInput?: (keepFields?:boolean) => Promise<void>;
+    closeInput?: () => Promise<void>; requirePersistence?: boolean; signal?: AbortSignal; implicit?: boolean} = {}): Promise<DrawingDocument> {
         options.signal?.throwIfAborted();
         if (kind === 'coordinates') {
             text = await this.sources.convertCoordinates(text);
@@ -265,6 +267,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         signal?.throwIfAborted();doc=this.assertTarget(target);
         if(this.activeDocument!==doc||!this.editors.hasSession(doc.sessionId))throw new Error('The active drawing changed before draft replacement.');
         if(doc.busy||doc.saving)throw new Error('Wait for an idle document before editing.');
+        this.ensureEditorCheckpoint(doc);
         this.editors.updateSessionSource(doc.sessionId,text);
         await this.validate(doc);
     }
@@ -296,7 +299,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             set baseline(value: string) { editingText ??= {draft: currentSource(), baseline: currentSource()}; editingText.baseline = value; },
             releaseText: () => { editingText = undefined; },
             retainText: () => { editingText ??= {draft:currentSource(),baseline:currentSource()}; },
-            saved, implicit:record.implicit, stopInput, busy: false, saving: false, structuredUpdating: false, error: '', notice: '', viewId: this.viewState.viewIdAt(this.viewState.focusedView),
+            saved, implicit:record.implicit, stopInput, busy: false, saving: false, structuredUpdating: false, error: '', notice: '',
             pendingObject: record.pendingObject, revision: 0, subscription: new Subscription(), pending: Promise.resolve(),
             storagePending: false, storageError: '', structuredPending: false};
         this.documents.set(mapId, doc);
@@ -321,13 +324,70 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         doc.subscription.add(session.saveRequested$.subscribe(() => { void this.saveWithDialog(doc); }));
     }
 
-    /** Open the shared editor only after the previous drawing was saved successfully. */
-    async open(mapId: string): Promise<void> {
+    /** Open one retained raw-editor transaction after the map input queue drains. */
+    async open(mapId:string):Promise<void>{
         await this.selectDocument(mapId);
-        const doc = this.documents.get(mapId)!;
-        await doc.quiesceInput?.();
-        if (!this.viewState.viewIds.includes(doc.viewId)) doc.viewId = this.viewState.viewIdAt(this.viewState.focusedView);
-        this.workspace.open('drawing', mapId); this.changed.next();
+        const doc=this.documents.get(mapId)!;
+        if(this.editorCheckpoint?.mapId!==mapId){
+            await this.fieldEditor?.apply(mapId);
+            await doc.quiesceInput?.();await doc.mutation;await doc.pending;
+            this.captureEditor(doc);
+        }
+        this.workspace.open('drawing',mapId);this.changed.next();
+    }
+
+    /** The checkpoint shares immutable text/history and a small native identity record. */
+    captureEditor(doc:DrawingDocument):void{
+        const source=this.sources.sources.get(doc.mapId),state=this.editors.editorState(doc.sessionId);
+        if(!source?.checkpoint||!state)throw new Error('The drawing editor is not ready.');
+        this.editorCheckpoint={mapId:doc.mapId,draft:doc.draft,accepted:source.text,native:source.checkpoint,state,
+            pending:doc.pendingObject?structuredClone(doc.pendingObject):undefined,error:doc.error,selection:this.selection.primary};
+    }
+    editorDirty(doc:DrawingDocument):boolean{return this.editorCheckpoint?.mapId===doc.mapId&&this.editorCheckpoint.draft!==doc.draft;}
+    /** A retained controller can initialize after restored workspace descriptors become visible. */
+    ensureEditorCheckpoint(doc:DrawingDocument):void{if(this.editorCheckpoint?.mapId!==doc.mapId)this.captureEditor(doc);}
+    /** End only the editor transaction; the drawing and its Save baseline remain alive. */
+    endEditor(doc:DrawingDocument):void{if(this.editorCheckpoint?.mapId===doc.mapId)this.editorCheckpoint=undefined;}
+    /** Keep valid raw changes without implicitly naming or saving a fresh document. */
+    async keepEditor(doc:DrawingDocument):Promise<boolean>{
+        await this.validate(doc);if(doc.error)return false;
+        this.captureEditor(doc);this.changed.next();return true;
+    }
+    /** Roll back raw-editor changes without removing a fresh drawing or rewinding revisions. */
+    async discardEditor(doc:DrawingDocument):Promise<boolean>{
+        const checkpoint=this.editorCheckpoint;
+        if(!checkpoint||checkpoint.mapId!==doc.mapId)return true;
+        clearTimeout(doc.timer);++doc.revision;
+        await doc.pending;await doc.mutation;
+        doc.busy=true;this.changed.next();
+        try{
+            if(this.sources.sources.get(doc.mapId)?.text!==checkpoint.accepted||this.sources.sources.get(doc.mapId)?.checkpoint!==checkpoint.native)
+                await this.sources.change({type:'replace',mapId:doc.mapId,text:checkpoint.accepted,checkpoint:checkpoint.native});
+            doc.structuredUpdating=true;
+            try{this.editors.acceptState(doc.sessionId,checkpoint.state,checkpoint.draft);}
+            finally{doc.structuredUpdating=false;}
+            doc.pendingObject=checkpoint.pending?structuredClone(checkpoint.pending):undefined;doc.error=checkpoint.error;
+            if(checkpoint.selection)this.selection.update(checkpoint.selection);else this.selection.clear();
+            const persisted=this.persist(doc);this.notify(doc.mapId+':validation',doc.error);return persisted;
+        }catch(error){this.notify('editor-discard',this.message(error));return false;}
+        finally{doc.busy=false;this.changed.next();}
+    }
+    /** Resolve the one raw writer before structured UI work; MCP must explicitly close dirty raw text. */
+    async leaveEditor(interactive=false):Promise<boolean>{
+        const checkpoint=this.editorCheckpoint;if(!checkpoint)return true;
+        const doc=this.documents.get(checkpoint.mapId);if(!doc){this.editorCheckpoint=undefined;return true;}
+        if(this.editorDirty(doc)&&!interactive)throw new Error('Close the GeoJSON editor with keep or discard before editing the drawing.');
+        const closed=await this.workspace.closeDocument('drawing',doc.mapId);
+        if(closed)this.endEditor(doc);
+        return closed;
+    }
+
+    /** Explicit automation close resolves the same checkpoint without opening a decision dialog. */
+    async closeEditor(doc:DrawingDocument,decision?:'keep'|'discard'):Promise<boolean>{
+        if(this.editorDirty(doc)&&!decision)throw new Error('Choose keep or discard for the editor changes.');
+        if(decision==='keep'&&!await this.keepEditor(doc))return false;
+        if(decision==='discard'&&!await this.discardEditor(doc))return false;
+        return this.leaveEditor();
     }
 
     /** Release editor-only resources while preserving the visible native datasource. */
@@ -336,7 +396,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             this.workspace.requestClose(entry);
         clearTimeout(doc.timer); clearTimeout(doc.storageTimer);
         doc.subscription.unsubscribe(); this.editors.closeSession(doc.sessionId); doc.releaseText();
-        doc.stopInput = undefined; doc.quiesceInput = undefined; doc.historyInput = undefined;
+        doc.stopInput = undefined; doc.closeInput = undefined; doc.quiesceInput = undefined; doc.historyInput = undefined;
     }
 
     /** Compare the exact current text with the last explicit local save. */
@@ -372,6 +432,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Structured changes enter the same CodeMirror history as source edits. */
     async edit(doc: DrawingDocument, operation: Extract<DrawingOperation, {type: 'description' | 'append' | 'join' | 'tool' | 'objects'}>, producer = false, signal?: AbortSignal): Promise<void> {
         signal?.throwIfAborted();
+        if(this.editorCheckpoint?.mapId===doc.mapId)await this.leaveEditor();
         this.fieldEditor?.guardEdit(doc.mapId);
         if (!producer && doc.stopInput) await doc.stopInput();
         if (!this.documents.has(doc.mapId) || doc.busy || doc.saving || doc.error || doc.draft !== this.sources.sources.get(doc.mapId)?.text) throw new Error('Wait for a valid, idle document before editing.');
@@ -413,10 +474,9 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         finally { doc.nextInputHistory=undefined; doc.busy = false; doc.structuredPending = false; if(doc.mapId===this.activeId)this.persist(doc); this.changed.next(); }
     }
 
-    /** Center the captured view, keeping camera orientation and scale unchanged. */
+    /** Center the focused view without retaining a document-to-canvas binding. */
     center(doc: DrawingDocument): void {
-        const targetView = this.viewState.viewIds.indexOf(doc.viewId);
-        if (targetView < 0) { doc.notice = 'The target view was closed. Reopen the editor to choose a view.'; this.changed.next(); return; }
+        const targetView = this.viewState.focusedView;
         const bounds = this.sources.sources.get(doc.mapId)?.summary.bounds;
         const south=Math.max(-85.0511287798066,bounds?.[1] ?? 0),north=Math.min(85.0511287798066,bounds?.[3] ?? 0);
         const position = (bounds && south<=north ? [(bounds[0] + bounds[2]) / 2, (south + north) / 2] : undefined);
@@ -445,6 +505,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             doc.baseline = text; doc.saved = true;
             if (!this.persist(doc)) { doc.baseline = baseline; doc.saved = saved; return false; }
             this.sources.reveal(doc.mapId);
+            if(this.editorCheckpoint?.mapId===doc.mapId)this.captureEditor(doc);
             doc.notice = 'Saved locally.';
             return true;
         } catch (error) {
@@ -526,7 +587,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         if(doc.draft===doc.baseline)return true;
         if(this.editors.hasSession(doc.sessionId))this.editors.updateSessionSource(doc.sessionId, doc.baseline);
         else doc.draft=doc.baseline;
-        await this.validate(doc); return !doc.error;
+        await this.validate(doc); return !doc.error&&this.persist(doc);
     }
 
     /** Removing a map is explicit and releases its editor, source, and native ownership. */
@@ -555,7 +616,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         }
         clearTimeout(doc.timer); clearTimeout(doc.storageTimer); doc.subscription.unsubscribe(); this.editors.closeSession(doc.sessionId);
         for (const scope of [...this.messages.keys()]) if (scope.startsWith(mapId + ':')) this.notify(scope, '');
-        this.documents.delete(mapId);
+        this.endEditor(doc);this.documents.delete(mapId);
         if (this.activeId === mapId) this.activate('');
         await this.sources.remove(mapId); this.changed.next();
     }
@@ -600,6 +661,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Serialize save-before-switch, retiring stale activations without retaining extra histories. */
     async selectDocument(mapId: string, producer = false): Promise<void> {
         if (!this.documents.has(mapId)) throw new Error('Drawing not found.');
+        if(this.editorCheckpoint&&this.editorCheckpoint.mapId!==mapId)await this.leaveEditor();
         if (mapId === this.activeId && !this.switching) { this.attachSession(this.documents.get(mapId)!); return; }
         if (this.workspaceBusy || this.dialog) throw new Error('Finish the current drawing dialog before switching documents.');
         const generation = ++this.switchGeneration, history = this.historyQueue;
@@ -646,23 +708,16 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** One selection feeds map editing, helpers and the flat tray. */
     async selectObject(mapId: string, objectId: string, path = '', producer = false): Promise<void> {
         await this.selectTarget({mapId,objectId,path,kind:path.startsWith('segment/')?'segment':
-            path.includes('/curves/')?'curve':path? 'vertex':'object'},'replace',producer);
+            path.includes('/curves/')?'curve':path? 'vertex':'object'},producer);
     }
 
-    /** One active document owns every typed selection; adding another document is never implicit. */
-    async selectTarget(target:DrawingTarget,mode:'replace'|'add'|'remove'|'toggle'='replace',producer=false):Promise<void> {
-        if(mode!=='replace'&&this.activeId&&target.mapId!==this.activeId)
-            throw new Error('Open the other document with a normal click before selecting its objects.');
-        if(target.mapId===this.activeId)this.fieldEditor?.guardSelection(target,mode);
+    /** One target and one pending field writer cross every selection boundary. */
+    async selectTarget(target:DrawingTarget,producer=false):Promise<void> {
+        if(!await this.leaveEditor())return;
+        if(target.mapId===this.activeId)await this.fieldEditor?.prepareSelection(target);
         // Producers must not wait on a switch which is draining that producer.
         if(!producer||target.mapId!==this.activeId)await this.selectDocument(target.mapId,producer);
-        this.selection.update(target,mode);
-        this.changed.next();
-    }
-
-    /** Focus projects the primary target without replacing a mixed selection. */
-    focusTarget(target:DrawingTarget):void {
-        this.selection.focus(target);this.changed.next();
+        this.selection.update(target);this.changed.next();
     }
 
     /** Reveal an explicitly picked object after saving the previously edited document. */
@@ -681,9 +736,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         if(!doc)throw new Error('Drawing document no longer exists.');
         const branch=await this.sources.branch(mapId,{id,revision,count:1});
         const author=recognizedDrawingAuthoring(branch.object?.feature['erdblick:drawing']);
-        const family=drawingMeasurementFamily(author?.kind,branch.row?.geometryType);
-        if(!family)throw new Error('This object has no line or area measurements.');
-        const measurements=configureDrawingMeasurements(author?.measurements??{},value,family,fallback);
+        const measurements=configureDrawingMeasurements(author?.measurements??{},value,fallback);
         await this.objectEdit(doc,[{type:'author',id,value:{measurements,...(unit?{unit}:{})}}],revision,producer);
     }
     async objectEdit(doc: DrawingDocument, operations: DrawingObjectEdit[], revision?: number, producer = false, signal?: AbortSignal): Promise<void> {
@@ -768,7 +821,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
 
     /** Save the only active document; explicit first Save opens the naming form. */
     async saveWorkspace(): Promise<boolean> {
-        const doc = this.activeDocument;
+        const doc = this.saveTarget?this.assertTarget(this.saveTarget):this.activeDocument;
         if (!doc || this.workspaceBusy) return false;
         if (!doc.saved) { await this.requestSave(doc); return false; }
         const saved = await this.save(doc);
@@ -798,14 +851,29 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Closing may discard; hiding or collapsing the tray never destroys current work. */
     requestClose(): boolean {
         if (this.workspaceBusy) return false;
-        if (this.activeDocument && this.dirty(this.activeDocument)) {
-            this.dialog = 'close'; this.changed.next(); return false;
+        if (this.activeDocument?.saved && this.dirty(this.activeDocument)) {
+            this.saveTarget=this.captureTarget(this.activeId);this.dialog = 'close'; this.changed.next(); return false;
         }
         this.trayVisible = false; this.changed.next(); return true;
     }
 
+    /** Close a workspace through one domain boundary shared by UI and automation. */
+    async releaseWorkspace(doc=this.activeDocument):Promise<void>{
+        if(!doc||this.activeDocument!==doc)return;
+        if(doc.saved&&this.dirty(doc))throw new Error('Save or discard this drawing before closing it.');
+        const closeInput=doc.closeInput;
+        await doc.stopInput?.();await doc.mutation;await doc.pending;
+        this.fieldEditor?.cancel();this.selection.clear();this.trayVisible=false;
+        if(doc.saved){
+            if(!await this.leaveEditor())return;
+            this.detachSession(doc);this.activate('');
+            try{this.storage.activeId='';}catch(error){this.notify('active',this.message(error));}
+        }
+        await closeInput?.();this.changed.next();
+    }
+
     /** Discard is a single-document operation for the active document. */
-    async discardCurrent(target = this.captureTarget(), signal?: AbortSignal): Promise<boolean> {
+    async discardCurrent(target = this.saveTarget??this.captureTarget(), signal?: AbortSignal): Promise<boolean> {
         if (!target) return true;
         if (this.workspaceBusy) throw new Error('Finish the current drawing operation.');
         const doc = this.assertTarget(target); signal?.throwIfAborted();

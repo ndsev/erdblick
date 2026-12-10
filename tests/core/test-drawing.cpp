@@ -453,7 +453,7 @@ TEST_CASE("Angle labels occupy the measured wedge using curve tangents and the p
         CHECK(std::abs(p[1].get<double>()) < .0015);
     }
     auto curve = authored("polyline", {{-.01, 0}, {0, 0}, {.01, 0}});
-    curve["measurements"] = {{"angles", true}};
+    curve["measurements"] = {{"angles", true},{"heightDelta",false}};
     curve["curves"] = {{"0", {{-.008, 0}, {0, .005}}}};
     auto curved = anchor(evaluateDrawingShape(curve));
     CHECK(curved[0].get<double>() > 0); CHECK(curved[1].get<double>() > 0);
@@ -465,21 +465,21 @@ TEST_CASE("Angle labels occupy the measured wedge using curve tangents and the p
     CHECK(evaluateDrawingShape(curve)["decorations"].empty());
 
     // The ordinary GeoJSON evaluator and geographic authoring use the same labels.
-    Json ordinary = {{"version",2},{"kind","ordinary"},{"measurements",{{"angles",true}}}};
+    Json ordinary = {{"version",2},{"kind","ordinary"},{"measurements",{{"angles",true},{"heightDelta",false}}}};
     auto p = anchor(evaluateDrawingShape(ordinary, {{"type","LineString"},{"coordinates",{{0,.01},{0,0},{.01,0}}}},"ground"));
     CHECK(p[0].get<double>() > 0); CHECK(p[1].get<double>() > 0);
     auto polar = authored("polyline", {{179.99,84.99},{179.99,85},{-179.99,85}});
-    polar["measurements"] = {{"angles",true}};
+    polar["measurements"] = {{"angles",true},{"heightDelta",false}};
     auto edge = anchor(evaluateDrawingShape(polar));
     CHECK(edge[1].get<double>() < 85); CHECK(std::abs(edge[0].get<double>()) <= 180);
 
     Json frame = {{"origin",{0,0,0}},{"u",{0,1,0}},{"v",{1,0,0}}};
     auto global = [&](double x,double y) { return Json::parse(drawingPlane(Json{{"action","global"},{"plane",frame},{"position",{x,y}}}.dump())); };
     auto spatial = authored("polyline", {global(0,100),global(0,0),global(100,0)});
-    spatial["measurements"] = {{"angles",true}};
+    spatial["measurements"] = {{"angles",true},{"heightDelta",false}};
     auto local = Json::parse(drawingPlane(Json{{"action","local"},{"plane",frame},{"position",anchor(evaluateDrawingShape(spatial))}}.dump()));
-    CHECK(local[0].get<double>() == Catch::Approx(15 / std::sqrt(2)).margin(.001));
-    CHECK(local[1].get<double>() == Catch::Approx(15 / std::sqrt(2)).margin(.001));
+    CHECK(local[0].get<double>() == Catch::Approx(8 / std::sqrt(2)).margin(.001));
+    CHECK(local[1].get<double>() == Catch::Approx(8 / std::sqrt(2)).margin(.001));
     CHECK(local[2].get<double>() == Catch::Approx(0).margin(.001));
 }
 
@@ -678,7 +678,7 @@ TEST_CASE("Authored annotations render native labels with object color, size and
     // apply the ordinary annotation's upward pixel offset on top of that anchor.
     source.replace(R"({"type":"FeatureCollection","features":[]})");
     author=authored("polyline",{{0,.01},{0,0},{.01,0}});
-    author["measurements"]={{"angles",true}};insertObject(source,author);
+    author["measurements"]={{"angles",true},{"heightDelta",false}};insertObject(source,author);
     source.filter(Json{{"filterId","angle"},{"generation",1},{"channels",plan.toJsValue()["channels"]},{"bindings",{{"drawingColor","#20a6d2"}}}}.dump(),subset);
     source.dictionary(dictionary);parser.addFieldDict(dictionary);
     TileSubsetLayerRenderer angles(0,"angle",style,FeatureStyleRule::NoHighlight,7);
@@ -734,8 +734,12 @@ TEST_CASE("Drawing lines and vertical polygons render without a preview property
     TileLayerParser parser;parser.installMapSchema(schema,metadata["schemaId"]);parser.setDataSourceInfo(SharedUint8Array(Json::array({metadata}).dump()));parser.addFieldDict(dictionary);
     auto decoded=parser.readTileSubsetLayer(subset);
     bool snapFound=false;
-    for(uint32_t channel=0;channel<plan.toJsValue()["channels"].size();++channel)
-        snapFound |= !Json::parse(decoded.snapGeometry(channel,0)).empty();
+    for(uint32_t channel=0;channel<plan.toJsValue()["channels"].size();++channel) {
+        auto parts=Json::parse(decoded.snapGeometry(channel,0));
+        if(parts.empty())continue;
+        snapFound=true;CHECK(parts[0]["points"]==author["points"]);
+        for(size_t i=1;i<parts.size();++i)CHECK(parts[i]["vertices"]==false);
+    }
     CHECK(snapFound);
     TileSubsetLayerRenderer renderer(0,"vertical",style,FeatureStyleRule::NoHighlight,7);renderer.addTileSubsetContribution(decoded,1,0,1,0,1);renderer.run();
     auto bytes=renderer.renderPacketBytes();auto packet=GpuRenderPacketCodec::validate(bytes);
@@ -1016,11 +1020,17 @@ TEST_CASE("XYZ normalization drops affected XY bboxes and preserves foreign valu
     CHECK(feature["properties"]["bbox"]==Json::array({7,8}));CHECK(feature["properties"]["integer"].get<uint64_t>()==uint64_t{9007199254740993});
 }
 
-TEST_CASE("Simultaneous viewport subscriptions select independent labels without ticks or source changes", "[drawing]") {
+TEST_CASE("Simultaneous viewport subscriptions share both measurement bases without duplicate totals", "[drawing]") {
     DrawingSource source("per-view-labels");
     auto author=authored("polyline",{{11,48,100},{11,48,200}});
     author["measurements"]={{"distances",true},{"ticks",false}};
-    insertObject(source,author);auto before=source.source();
+    SECTION("accepted geometry") { insertObject(source,author); }
+    SECTION("first live segment") {
+        author["points"]={{11,48,100}};
+        source.preview(Json{{"authoring",author},{"cursor",{11,48,200}},{"visible",true},
+            {"color","#20a6d2"},{"measurementBasis","ground"}}.dump());
+    }
+    auto before=source.source();
     std::ifstream input(std::string(ERDBLICK_TEST_STYLES_DIRECTORY)+"/drawing-style.yaml");
     FeatureLayerStyle style{SharedUint8Array(std::string((std::istreambuf_iterator<char>(input)),std::istreambuf_iterator<char>()))};
     auto plan=planStyleFilter(style,*source.model()->layerInfo(),FeatureStyleRule::NoHighlight,7);
@@ -1035,7 +1045,9 @@ TEST_CASE("Simultaneous viewport subscriptions select independent labels without
     };
     auto ground=filtered("ground"),physical=filtered("physical");
     INFO(ground);INFO(physical);
-    CHECK(ground.find("Total 0.00 m")!=std::string::npos);CHECK(physical.find("Total 100.00 m")!=std::string::npos);
+    CHECK(ground.find("2D 0.00 m")!=std::string::npos);CHECK(physical.find("3D 100.00 m")!=std::string::npos);
+    CHECK(ground.find("total")==std::string::npos);CHECK(physical.find("total")==std::string::npos);
+    CHECK(ground==physical);
     CHECK(filtered("ground")==ground);CHECK(filtered("physical")==physical);CHECK(source.source()==before);
 }
 
@@ -1238,4 +1250,50 @@ TEST_CASE("Formatting expansion keeps valid source when indentation would exceed
     const std::string source="{\"x\":\""+std::string(32*1024*1024-9,'x')+"\"}";
     auto result=Json::parse(drawingFormatJson(source));
     CHECK(result["formatLimited"]==true);CHECK(result["text"]==source);
+}
+
+TEST_CASE("Paired measurement labels use logical segments and retain independent display choices", "[drawing][drawing-final]") {
+    DrawingSource source("paired-measurements");
+    auto author=authored("polyline",{{11,48,100},{11,48,200}});
+    author["measurements"]={{"enabled",true},{"distances",true},{"angles",true},{"area",true},{"perimeter",true},
+        {"ground",true},{"physical",true},{"heightDelta",true},{"total",true},{"ticks",false}};
+    auto id=insertObject(source,author);
+    auto read=Json::parse(source.object(id,"both"));
+    CHECK(read["metrics"].is_null());
+    CHECK(read["metricsByBasis"]["ground"]["lengthMeters"]==0);
+    CHECK(read["metricsByBasis"]["physical"]["lengthMeters"].get<double>()==Catch::Approx(100));
+    auto page=Json::parse(source.branch(Json{{"id",id},{"controls",true},{"measurements",true},{"targetPath","segment/0"}}.dump()));
+    CHECK(page["measurementTags"]==Json::array({"3D 100.00 m","2D 0.00 m","Δh +100.00 m"}));
+    auto objectPage=Json::parse(source.branch(Json{{"id",id},{"controls",true},{"measurements",true}}.dump()));
+    for(auto const& tag:objectPage["measurementTags"])CHECK(tag.get<std::string>().find("total")==std::string::npos);
+    auto update=[&](Json value){source.editObjects(Json{{"revision",Json::parse(source.describe())["revision"]},
+        {"operations",Json::array({{{"type","author"},{"id",id},{"value",value}}})}}.dump());};
+    author["points"].push_back({11.001,48,150});update({{"points",author["points"]}});
+    objectPage=Json::parse(source.branch(Json{{"id",id},{"controls",true},{"measurements",true}}.dump()));
+    CHECK(objectPage.dump().find("3D total")!=std::string::npos);
+    CHECK(objectPage.dump().find("Δh -50.00 m")!=std::string::npos);
+    author["measurements"]["physical"]=false;author["measurements"]["total"]=false;
+    update({{"measurements",author["measurements"]}});
+    CHECK(Json::parse(source.describe())["evaluationStats"]["evaluatedObjects"]==0);
+    objectPage=Json::parse(source.branch(Json{{"id",id},{"controls",true},{"measurements",true}}.dump()));
+    CHECK(objectPage.dump().find("3D ")==std::string::npos);
+    CHECK(objectPage.dump().find("total")==std::string::npos);
+    CHECK(objectPage.dump().find("Δh -50.00 m")!=std::string::npos);
+    CHECK(Json::parse(source.object(id,"both"))["metricsByBasis"]["physical"]["lengthMeters"].is_number());
+}
+
+TEST_CASE("Staged editor checkpoint restores IDs without rewinding accepted revision or identity allocation", "[drawing][drawing-final]") {
+    DrawingSource source("editor-checkpoint");
+    source.replace(R"({"type":"FeatureCollection","features":[{"type":"Feature","id":18446744073709551615,"properties":{"name":"Before editor"},"geometry":{"type":"Point","coordinates":[11,48,1]}}]})");
+    auto before=source.source(),checkpoint=source.checkpoint();
+    auto original=Json::parse(source.rows(0,10))[0]["id"];
+    source.replace(R"({"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Raw replacement"},"geometry":{"type":"Point","coordinates":[12,49,2]}}]})");
+    auto changed=source.source();auto revision=Json::parse(source.describe())["revision"];
+    source.stage(Json{{"type","replace"},{"text",before},{"checkpoint",checkpoint}}.dump());
+    CHECK(source.source()==changed);source.cancelStage();CHECK(source.source()==changed);
+    source.stage(Json{{"type","replace"},{"text",before},{"checkpoint",checkpoint}}.dump());source.commitStage();
+    CHECK(source.source()==before);CHECK(Json::parse(source.rows(0,10))[0]["id"]==original);
+    CHECK(Json::parse(source.describe())["revision"].get<uint32_t>()>revision.get<uint32_t>());
+    CHECK(source.source().find("18446744073709551615")!=std::string::npos);
+    CHECK(Json::parse(source.checkpoint())["nextId"].get<std::string>()>Json::parse(checkpoint)["nextId"].get<std::string>());
 }

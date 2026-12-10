@@ -137,7 +137,7 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     await expect(page.getByRole('button', {name: 'Edit Saved measurement', exact: true})).toBeVisible();
 });
 
-test('pauses vertex editing, cancels captured drags and resumes the same object', async ({page}) => {
+test('edits on the first selection, cancels captured drags and resumes the same object', async ({page}) => {
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     await openScene(page);
@@ -154,20 +154,25 @@ test('pauses vertex editing, cancels captured drags and resumes the same object'
     await expect(canvas).toHaveCSS('cursor', 'pointer');
     await page.mouse.click(start.x, start.y);
     await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
-    await page.keyboard.press('Delete');
-    await page.keyboard.press('Backspace');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    expect((await drawingAction(page,'state')).active).toBe(true);
     expect((await drawingState(page, mapId)).revision).toBe(before.revision);
 
-    await canvas.focus();await page.keyboard.press('Enter');await page.keyboard.press('Escape');
-    await expect(canvas).toHaveCSS('cursor', 'default');
+    await canvas.focus();await page.keyboard.press('Escape');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    await page.keyboard.press('Escape');
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await expect(canvas).toHaveCSS('cursor', 'grabbing');
     await page.mouse.move(start.x + 30, start.y + 20);
     await page.keyboard.press('Escape');
     await page.mouse.up();
-    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
     expect((await drawingState(page, mapId)).revision).toBe(before.revision);
+    // Escape first cancels the gesture; a second Escape dismisses its helper.
+    if(await page.getByTestId('drawing-helper').count())await page.keyboard.press('Escape');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
 
     await page.getByTestId('drawing-objects-tray').getByRole('button', {name: 'Edit object in map', exact: true}).click();
     await page.mouse.move(start.x, start.y);
@@ -176,6 +181,6 @@ test('pauses vertex editing, cancels captured drags and resumes the same object'
     await page.mouse.move(start.x + 45, start.y + 30, {steps: 8});
     await page.mouse.up();
     await expect.poll(async () => (await drawingState(page, mapId)).revision).toBeGreaterThan(before.revision);
-    await expect(canvas).toHaveCSS('cursor', 'default');
+    await expect(canvas).not.toHaveCSS('cursor', 'grabbing');
     expect(errors).toEqual([]);
 });

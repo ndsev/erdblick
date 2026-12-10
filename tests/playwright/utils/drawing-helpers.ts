@@ -16,6 +16,13 @@ export async function startDrawing(page:Page,measurements=false):Promise<void>{
     }
 }
 
+/** The raw editor is a workspace action, not an object-row action. */
+export async function openDrawingEditor(page:Page):Promise<void>{
+    await page.getByTestId('drawing-options-toggle').click();
+    await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
+    await expect(page.locator('editor-surface[data-editor-kind="drawing"] .cm-content')).toBeVisible();
+}
+
 /** Use the native owner; retry only revision races on unversioned reads. */
 export async function drawingAction(page:Page,name:string,input:Record<string,unknown>={}):Promise<any>{
     let result:any;

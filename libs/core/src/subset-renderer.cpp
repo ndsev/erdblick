@@ -544,6 +544,7 @@ void TileSubsetLayerRenderer::resetForNextTile()
     featureGeometriesScratch_.clear();
     featureProjectionCacheScratch_.reset();
     vertexCount_ = 0U;
+    pointCloudRanges_=nlohmann::json::array();
     bridgePickResults_.clear();
     pickRefs_.clear();
     pickIndices_.clear();
@@ -1850,12 +1851,22 @@ bool TileSubsetLayerRenderer::renderGeometryCollection(
         pointCloudRenderedCount_ += selection.size();
         auto const zIndex = resolvedStyle ? resolvedStyle->zIndex : resolvedZIndex(rule, evalFun);
         auto const icon = rule.hasIconUrl() ? rule.iconUrl(evalFun) : std::string{};
+        std::optional<GpuInstanceRecordHandle> first;
+        uint32_t emitted=0;
         mapget::PointCloudGeometrySample::forEach(collection, selection, [&](auto const& record) {
             auto const point = projectWgsPoint(transformPoint(record.point, rule, offset));
             if (!labelPosition) labelPosition = point;
-            if (rule.hasIconUrl()) appendIcon(point, icon, rule, evalFun, *color, zIndex, pick);
-            else appendPoint(point, rule, evalFun, *color, zIndex, pick);
+            auto handle=rule.hasIconUrl()?appendIcon(point,icon,rule,evalFun,*color,zIndex,pick):
+                std::optional<GpuInstanceRecordHandle>{appendPoint(point,rule,evalFun,*color,zIndex,pick)};
+            if(handle){if(!first)first=handle;++emitted;}
         }, rule.geometryName());
+        if(first&&pick!=kUnselectable&&emitted==selection.size()){
+            auto const& ref=pickRefs_.at(pick);
+            pointCloudRanges_.push_back({{"materialKey",std::to_string(first->materialKey)},
+                {"firstRecord",first->record},{"recordCount",emitted},{"sourceCount",sourceCount},
+                {"channelOrdinal",ref.channelOrdinal},{"entryOrdinal",ref.entryOrdinal},{"endpointRole",ref.endpointRole},
+                {"geometryName",rule.geometryName()?nlohmann::json(*rule.geometryName()):nlohmann::json(nullptr)}});
+        }
         if (labelPosition && rule.hasLabel()) {
             auto const text = rule.labelText(evalFun);
             if (!text.empty()) appendLabel(*labelPosition, text, rule, evalFun, zIndex, pick);
@@ -3382,7 +3393,7 @@ void TileSubsetLayerRenderer::recordRuntimeIssue(
     });
 }
 
-void TileSubsetLayerRenderer::appendPoint(
+GpuInstanceRecordHandle TileSubsetLayerRenderer::appendPoint(
     mapget::Point const& point,
     FeatureStyleRule const& rule,
     BoundEvalFun const& evalFun,
@@ -3393,7 +3404,7 @@ void TileSubsetLayerRenderer::appendPoint(
     auto const radius = std::max(
         0.0f,
         rule.width(evalFun) * 0.5f);
-    gpuPacketBuilder_.appendPoint(
+    auto handle=gpuPacketBuilder_.appendPoint(
         GpuPointRecordData{
             .position = point,
             .radius = radius,
@@ -3402,6 +3413,7 @@ void TileSubsetLayerRenderer::appendPoint(
         rule.billboard().value_or(false),
         rule.depthTest(), false, rule.squareOutline());
     ++vertexCount_;
+    return handle;
 }
 
 void TileSubsetLayerRenderer::appendPointRing(
@@ -3425,7 +3437,7 @@ void TileSubsetLayerRenderer::appendPointRing(
     ++vertexCount_;
 }
 
-void TileSubsetLayerRenderer::appendIcon(
+std::optional<GpuInstanceRecordHandle> TileSubsetLayerRenderer::appendIcon(
     mapget::Point const& point,
     std::string const& uri,
     FeatureStyleRule const& rule,
@@ -3435,7 +3447,7 @@ void TileSubsetLayerRenderer::appendIcon(
     uint32_t pick)
 {
     if (uri.empty()) {
-        return;
+        return {};
     }
     auto const resource = gpuIconResources_.find(uri);
     if (resource == gpuIconResources_.end()) {
@@ -3443,13 +3455,13 @@ void TileSubsetLayerRenderer::appendIcon(
             .resourceKind = static_cast<uint32_t>(GpuResourceKind::Icon),
             .uri = uri,
         });
-        return;
+        return {};
     }
     auto const scale = std::max(0.0F, rule.width(evalFun));
     if (scale <= 0.0F) {
-        return;
+        return {};
     }
-    gpuPacketBuilder_.appendIcon(
+    auto handle=gpuPacketBuilder_.appendIcon(
         GpuIconRecordData{
             .position = point,
             .pixelSize = {
@@ -3465,6 +3477,7 @@ void TileSubsetLayerRenderer::appendIcon(
         rule.billboard().value_or(true),
         rule.depthTest());
     ++vertexCount_;
+    return handle;
 }
 
 void TileSubsetLayerRenderer::appendSurface(
@@ -4210,6 +4223,7 @@ NativeJsValue TileSubsetLayerRenderer::renderBridgeResult() const
         // Identities were captured in the single entry traversal. Do not repeatedly
         // scan entries by ordinal, or deserialize the full cloud on the main thread.
         result.set("pointCloudPicks", pickResultsToJs(true));
+        result.set("pointCloudRanges",JsValue(pointCloudRanges_.dump()));
     }
     if (subset_ && subset_->glbAttachmentName())
     {

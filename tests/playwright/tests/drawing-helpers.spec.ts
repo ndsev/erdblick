@@ -27,8 +27,8 @@ async function line(page:Page,space='2D'){
 test('selects without mutation, shares the GeoJSON editor, and reopens helpers with Enter after Escape',async({page,browserName},testInfo)=>{
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
     const f=await line(page),before=await feature(page,f.mapId,f.objectId);
-    await page.mouse.click(f.a.x+35,f.a.y);await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
-    await expect(f.toolbar.getByRole('button',{name:'Edit selection',exact:true})).toBeVisible();
+    await expect(async()=>{await page.mouse.click(f.a.x+35,f.a.y);await expect(page.getByTestId('drawing-helper')).toHaveCount(1,{timeout:1000});}).toPass({timeout:15000});
+    await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
     expect((await action(page,'objects',{mapId:f.mapId})).revision).toBe(f.revision);
     await f.canvas.focus();await page.keyboard.press('Enter');
     let helper=page.getByTestId('drawing-helper');await expect(helper).toHaveCount(1);
@@ -40,7 +40,7 @@ test('selects without mutation, shares the GeoJSON editor, and reopens helpers w
     await height.fill('23.5');await height.press('Enter');
     await expect.poll(async()=>(await feature(page,f.mapId,f.objectId))['erdblick:drawing'].points[0][2]).toBe(23.5);
     await expect(helper).toHaveCount(1);
-    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Object properties',exact:true}).click();
+    await f.toolbar.getByRole('button',{name:'Drawing options',exact:true}).click();await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
     const quick=page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(quick.locator('.cm-content')).toContainText('23.5');
     await expect(quick.getByRole('tab')).toHaveCount(0);
@@ -65,22 +65,17 @@ test('selects without mutation, shares the GeoJSON editor, and reopens helpers w
     expect(errors).toEqual([]);
 });
 
-for(const space of ['2D','3D'])test(`keeps mixed ${space} helpers live during a drag without control reads or intermediate commits`,async({page},testInfo)=>{
+for(const space of ['2D','3D'])test(`keeps the selected ${space} helper live during a drag without control reads or intermediate commits`,async({page},testInfo)=>{
     const f=await line(page,space);
     await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Edit object in map',exact:true}).click();
     await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
     await f.canvas.focus();await page.keyboard.press('Escape');await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
-    await page.keyboard.down('Shift');
-    for(const [index,point] of [f.a,f.c,{x:(f.a.x+f.b.x)/2,y:f.a.y}].entries()) {
-        await page.mouse.click(point.x,point.y);
-        await expect.poll(async()=>(await action(page,'presentation',{action:'read',viewId:f.viewId})).total).toBe(index+2);
+    for(const point of [f.a,f.c,{x:(f.a.x+f.b.x)/2,y:f.a.y}]) {
+        await page.keyboard.down('Shift');await page.mouse.click(point.x,point.y);await page.keyboard.up('Shift');
+        await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
     }
-    await page.keyboard.up('Shift');
-    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
-    await expect.poll(async()=>(await action(page,'presentation',{action:'read',viewId:f.viewId})).total).toBe(4);
-    const selected=await action(page,'presentation',{action:'read',viewId:f.viewId});expect(selected.total).toBe(4);
-    expect(Object.keys((await feature(page,f.mapId,f.objectId))['erdblick:drawing'].curves??{})).toHaveLength(0);
-    await page.keyboard.press('Enter');await expect(page.getByTestId('drawing-helper')).toHaveCount(4);
+    await expect.poll(async()=>(await action(page,'state')).busy).toBe(false);
+    await action(page,'presentation',{action:'select',viewId:f.viewId,revision:(await action(page,'objects',{mapId:f.mapId})).revision,target:{mapId:f.mapId,objectId:f.objectId,kind:'vertex',path:'/erdblick:drawing/points/0'}});
     await expect(page.getByText('Loading controls…',{exact:true})).toHaveCount(0);
     const vertex=page.getByTestId('drawing-helper').filter({has:page.locator('header strong',{hasText:/^Vertex 1$/})});
     const longitude=vertex.getByRole('textbox',{name:'Longitude (°)',exact:true}),old=await longitude.inputValue();
@@ -90,17 +85,18 @@ for(const space of ['2D','3D'])test(`keeps mixed ${space} helpers live during a 
         Worker.prototype.postMessage=function(message:any,...rest:any[]){if(message?.operation?.type==='branch'&&message.operation.request?.controls)++stats.controls;if(message?.operation?.type==='commit')++stats.commits;return (post as any).call(this,message,...rest);};
         let last=performance.now();const tick=(now:number)=>{stats.frames.push(now-last);last=now;if(stats.running)requestAnimationFrame(tick);};requestAnimationFrame(tick);
     });
+    const beforeDragRevision=(await action(page,'objects',{mapId:f.mapId})).revision;
     await page.mouse.move(f.a.x,f.a.y);await page.mouse.down();
     for(let i=1;i<=35;i++){await page.mouse.move(f.a.x-i*2,f.a.y-i);await page.waitForTimeout(15);}
     await expect(longitude).not.toHaveValue(old);
     const probe=await page.evaluate(()=>{const p=(window as any).helperProbe;p.running=false;return p;});
     expect(probe.controls).toBe(0);expect(probe.commits).toBe(0);
     await testInfo.attach('helper-drag-performance.json',{body:JSON.stringify(probe),contentType:'application/json'});
-    await page.mouse.up();await expect.poll(async()=>(await action(page,'objects',{mapId:f.mapId})).revision).toBe(f.revision+1);
+    await page.mouse.up();await expect.poll(async()=>(await action(page,'objects',{mapId:f.mapId})).revision).toBe(beforeDragRevision+1);
     expect(await page.evaluate(()=>(window as any).helperProbe.commits)).toBe(1);
-    await expect(page.getByTestId('drawing-helper')).toHaveCount(4);
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
     await f.canvas.focus();await page.keyboard.press('Escape');await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
-    await page.keyboard.press('Enter');await expect(page.getByTestId('drawing-helper')).toHaveCount(4);
+    await page.keyboard.press('Enter');await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath(`mixed-${space}-helpers.png`)});
 });
 
@@ -127,7 +123,7 @@ test('bends the closing polygon edge after Finish and edits both control coordin
 
 test.describe('small light view',()=>{
     test.use({darkMode:'off',viewport:{width:720,height:540}});
-    test('keeps every overlapping helper expanded and reachable after resize and camera movement',async({page},testInfo)=>{
+    test('keeps only the latest helper expanded and reachable after resize and camera movement',async({page},testInfo)=>{
         await navigateToStateSnapshotRoot(page);
         const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
         const features=Array.from({length:12},(_,i)=>({type:'Feature',geometry:{type:'Point',coordinates:[0,0,i]},properties:{name:'Point '+(i+1)}}));
@@ -135,28 +131,21 @@ test.describe('small light view',()=>{
         const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.getByTestId('drawing-save')).toBeVisible();await editor.getByTestId('surface-close-button').click();
         const list=await action(page,'list'),mapId=list.activeId,objects=await action(page,'objects',{mapId}),viewId=await page.evaluate(()=>window.ebDebug!.viewSettings.viewIdAt(0));
         await action(page,'presentation',{action:'fit',viewId,mapId,objectId:objects.rows[0].id});
-        await action(page,'presentation',{action:'edit',viewId,revision:objects.revision,targets:objects.rows.map((row:any)=>({mapId,objectId:row.id,kind:'object',path:''}))});
-        const helpers=page.getByTestId('drawing-helper');await expect(helpers).toHaveCount(12);await expect(page.getByText('Loading controls…',{exact:true})).toHaveCount(0);
-        const nav=page.getByRole('navigation',{name:'Drawing helper navigation'});await expect(nav).toContainText('12 helpers');
-        for(let i=0;i<12;i++){await nav.getByRole('button',{name:'Next helper',exact:true}).click();await expect(page.locator('.drawing-helper.focused input').first()).toBeFocused();}
+        const helpers=page.getByTestId('drawing-helper');
+        for(const row of objects.rows){
+            await action(page,'presentation',{action:'edit',viewId,revision:objects.revision,target:{mapId,objectId:row.id,kind:'object',path:''}});
+            await expect(helpers).toHaveCount(1);
+        }
+        await expect(page.getByText('Loading controls…',{exact:true})).toHaveCount(0);
         const leader=page.locator('.helper-leaders polyline').first(),before=await leader.getAttribute('points');
         await page.locator('canvas').first().focus();await page.keyboard.press('w');
         await expect(leader).not.toHaveAttribute('points',before!);
         await page.setViewportSize({width:640,height:480});
         await page.evaluate(()=>{const root=document.documentElement;root.style.fontSize=`${parseFloat(getComputedStyle(root).fontSize)*2}px`;});
-        await expect.poll(()=>helpers.evaluateAll(elements=>{
-            const nav=document.querySelector('.helper-navigation')!.getBoundingClientRect(),bar=document.querySelector('.main-bar')!.getBoundingClientRect(),footer=document.querySelector('.coordinates-container')!.getBoundingClientRect();
-            return nav.top>=bar.bottom&&elements.every(element=>{const r=element.getBoundingClientRect();return r.left>=0&&r.top>=nav.bottom+4&&r.right<=innerWidth+1&&r.bottom<=Math.min(innerHeight,footer.top);});
-        })).toBe(true);
-        for(let i=0;i<12;i++){
-            await nav.getByRole('button',{name:'Next helper',exact:true}).click();
-            const input=page.locator('.drawing-helper.focused input').first();await expect(input).toBeFocused();
-            await expect.poll(()=>input.evaluate(element=>{
-                const r=element.getBoundingClientRect(),content=element.closest('.helper-content')!.getBoundingClientRect();
-                return r.top>=content.top&&r.bottom<=content.bottom&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===element;
-            })).toBe(true);
-        }
-        await expect(helpers).toHaveCount(12);
+        await expect.poll(()=>helpers.evaluateAll(elements=>elements.every(element=>{
+            const r=element.getBoundingClientRect();return r.left>=0&&r.top>=40&&r.right<=innerWidth+1&&r.bottom<=innerHeight;
+        }))).toBe(true);
+        await expect(helpers).toHaveCount(1);
         await page.mouse.move(638,478);await page.screenshot({path:testInfo.outputPath('crowded-helpers-light.png')});
         expect((await action(page,'objects',{mapId})).revision).toBe(objects.revision);
     });

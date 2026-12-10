@@ -29,7 +29,7 @@ async function start(page:Page):Promise<void>{
 test('remembers measurements, keeps choices when hidden, and names the document in the toolbar',async({page},testInfo)=>{
     await start(page);
     const toolbar=page.getByTestId('drawing-toolbar'),toggle=toolbar.getByTestId('drawing-measurements-toggle');
-    await expect(toggle).toHaveAttribute('aria-pressed','false');await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed','true');
     await toolbar.getByTestId('drawing-measurements-settings').click();
     const settings=page.getByTestId('drawing-measurements-panel');
     await settings.getByRole('checkbox',{name:'Angles',exact:true}).check();
@@ -63,7 +63,7 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
     await page.reload();await waitForAppReady(page);
     const configuration=await action(page,'tool',{action:'configure'});
-    expect(configuration.active).toBe(false);expect(configuration.measurementDefaults).toMatchObject({enabled:true,line:{angles:true,ticks:true,intervalMeters:10000}});
+    expect(configuration.active).toBe(false);expect(configuration.measurementDefaults).toMatchObject({enabled:true,angles:true,ticks:true,intervalMeters:10000});
     await startDrawing(page);
     await expect(toggle).toHaveAttribute('aria-pressed','true');
     await toolbar.getByTestId('drawing-tool-polygon').click();
@@ -76,7 +76,6 @@ test('remembers measurements, keeps choices when hidden, and names the document 
 test('separates selected object edits from remembered defaults and exposes explicit action scope',async({page})=>{
     await start(page);
     const toolbar=page.getByTestId('drawing-toolbar');
-    await toolbar.getByTestId('drawing-measurements-toggle').click();
     const box=(await page.locator('canvas').first().boundingBox())!;
     await page.mouse.click(box.width*.15,box.y+box.height*.5);await page.mouse.click(box.width*.3,box.y+box.height*.5);await page.keyboard.press('Escape');
     const {activeId:mapId}=await action(page,'list');

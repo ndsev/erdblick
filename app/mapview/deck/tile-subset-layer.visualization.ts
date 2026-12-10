@@ -43,7 +43,7 @@ import {
 } from "./tile-subset-interaction.model";
 import { StaleSubsetRenderError, TileSubsetLayerRenderService } from "./tile-subset-layer-render.service";
 import type {
-    PointCloudPickResult,
+    PointCloudPickResult,PointCloudSampleRange,
     TileSubsetLayerRenderBuffers,
     TileSubsetPickResult
 } from "./tile-subset-layer-render.worker.protocol";
@@ -337,6 +337,10 @@ export class TileSubsetLayerVisualization {
         };
         const picksAvailable = () => !this.gpuPicksRetired &&
             catalogRevision === this.owner.mapInfo.mapMetadataGeneration(this.state.mapId);
+        let cloudRanges:PointCloudSampleRange[]=[];
+        const cloudKey=this.pointCloud?.cacheKey;
+        const cloudInput={mapId:this.state.mapId,catalogRevision:this.owner.mapInfo.mapMetadataGeneration(this.state.mapId),
+            stringPoolId,fieldDictBlob,subsetBlob:this.state.subsetBlob!};
         const reservation = scene.prepareRender(
             `${this.viewIndex}:${nativeOrigin
                 ? this.owner.mapgetLayer.origin === "virtual"
@@ -353,8 +357,11 @@ export class TileSubsetLayerVisualization {
                 styleOrder: this.owner.styleOrder,
                 presentationDomain: this.owner.mapgetLayer.origin === "virtual" ? "drawing" : "map",
                 lod: this.lod,
-                snapGeometry: reference => this.state.valueVersion === valueVersion && pointCloudPicks === undefined
+                snapGeometry: reference => this.state.valueVersion === valueVersion && "blob" in pickSource
                     ? this.gpuPickSubset()?.snapGeometry(reference.channelOrdinal, reference.entryOrdinal) ?? '[]' : '[]',
+                cloudRanges:()=>cloudRanges,
+                cloudPoint:lookup=>cloudKey&&this.state.valueVersion===valueVersion?
+                    this.renderService.pointCloudPoint(this.visualizationId,cloudKey,lookup,cloudInput):Promise.resolve(undefined),
                 resolvePick: reference =>
                     picksAvailable() ? this.resolveGpuPick(reference, pickSource) : undefined,
                 findPickReferences: targetFeatureId =>
@@ -438,6 +445,7 @@ export class TileSubsetLayerVisualization {
                 }
                 if (!("blob" in pickSource)) {
                     pickSource = buffers.bridge.pointCloudPicks ?? [];
+                    cloudRanges=JSON.parse(buffers.bridge.pointCloudRanges??'[]');
                 }
                 scene.resolveRenderOrigin(reservation, origin);
                 this.coordinateOrigin = origin;

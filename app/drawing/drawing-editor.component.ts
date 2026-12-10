@@ -37,15 +37,17 @@ export class DrawingEditorComponent implements EditorDocumentController, OnDestr
     constructor(@Inject(EDITOR_DOCUMENT) public readonly ref: EditorDocumentRef,
                 public readonly documents: DrawingDocumentsService, public readonly tools: DrawingToolsService) {
         this.doc = documents.documents.get(ref.descriptor.target ?? '');
+        if(this.doc)documents.ensureEditorCheckpoint(this.doc);
         this.subscription = documents.changed.subscribe(() => ref.changed());
     }
     get title(): string { return this.doc?.name ?? 'Local drawing'; }
-    get dirty(): boolean { return !!this.doc && this.documents.dirty(this.doc); }
+    get dirty(): boolean { return !!this.doc && this.documents.editorDirty(this.doc); }
     get busy(): boolean { return !!this.doc && (this.doc.busy || this.doc.saving); }
     get saveLabel(): string { return 'Save'; }
-    get saveEnabled(): boolean { return !!this.doc && !this.busy && !this.doc.error && (this.dirty || !!this.doc.storageError); }
+    get saveEnabled(): boolean { return !!this.doc && !this.busy && !this.doc.error && (this.documents.dirty(this.doc) || !!this.doc.storageError); }
     get error(): string { return this.doc?.error ?? ''; }
     save(): Promise<boolean> { return this.doc ? this.documents.saveWithDialog(this.doc) : Promise.resolve(false); }
-    discard(): Promise<boolean> { return this.doc ? this.documents.discard(this.doc) : Promise.resolve(true); }
-    ngOnDestroy(): void { this.subscription.unsubscribe(); }
+    discard(): Promise<boolean> { return this.doc ? this.documents.discardEditor(this.doc) : Promise.resolve(true); }
+    keepDraft():Promise<boolean>{return this.doc?this.documents.keepEditor(this.doc):Promise.resolve(true);}
+    ngOnDestroy(): void { this.subscription.unsubscribe();if(this.doc)this.documents.endEditor(this.doc); }
 }

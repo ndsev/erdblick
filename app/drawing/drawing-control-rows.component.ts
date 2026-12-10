@@ -14,7 +14,7 @@ import type {DrawingControlRow, DrawingHandle} from './drawing.model';
     @for (row of rows; track row.path) {
         <section class="drawing-control-row" [attr.data-control-path]="row.path" (mouseenter)="highlight(row)" (mouseleave)="highlight()">
             <div class="row-title">
-                <button pButton type="button" [text]="true" (click)="select(row,$event)" [attr.aria-label]="'Select '+row.label">{{row.label}}</button>
+                <button pButton type="button" [text]="true" (click)="select(row)" [attr.aria-label]="'Select '+row.label">{{row.label}}</button>
                 @if (row.curve) {
                     <button pButton type="button" [text]="true" [disabled]="disabled || fields.busy" data-testid="drawing-curve-toggle"
                         (click)="fields.action(mapId,objectId,revision,row,'curve')">{{row.curve.enabled ? 'Straighten' : 'Bend'}}</button>
@@ -76,13 +76,13 @@ export class DrawingControlRowsComponent implements OnDestroy {
         this.fields.setHighlight(handle?{mapId:this.mapId,objectId:this.objectId,path:handle.path,
             kind:handle.kind==='height'?'vertex':handle.kind??'vertex',position:handle.position}:undefined);
     }
-    /** An explicit row selection shares map/automation semantics, including Shift accumulation. */
-    async select(row:DrawingControlRow,event:MouseEvent):Promise<void> {
+    /** An explicit row selection shares map/automation semantics, with one active helper. */
+    async select(row:DrawingControlRow):Promise<void> {
         const handle:DrawingHandle=row.targets[0];if(!handle)return;
         try {
             await this.documents.selectTarget({mapId:this.mapId,objectId:this.objectId,path:handle.path,
-                kind:handle.kind==='height'?'vertex':handle.kind??'vertex',position:handle.position},event.shiftKey?'toggle':'replace');
-            if(this.tools.active)this.fields.openSelection(false);
+                kind:handle.kind==='height'?'vertex':handle.kind??'vertex',position:handle.position});
+            await this.tools.openSelectedHelpers();
         }catch(error){this.documents.notify('fields',String(error));}
     }
     /** Retired pages stop observing live drags and release their transient highlight. */

@@ -15,20 +15,20 @@ import {DrawingDocumentsService} from './drawing-documents.service';
 import {VirtualSourceService} from './virtual-source.service';
 import {DrawingState} from './drawing.state';
 import type {DrawingInputHistory} from './drawing-history.model';
-import {EMPTY_DRAWING, DrawingTool, DrawingPosition, DrawingHandle, DrawingAuthoring, DrawingObject, DrawingObjectEdit, DrawingPreviewRequest, DrawingReply, DrawingMeasurements, DrawingPlacement, recognizedDrawingAuthoring} from './drawing.model';
-import {configureDrawingMeasurements, drawingMeasurementFamily, drawingMeasurementSchema, DrawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-measurements.util';
+import {EMPTY_DRAWING, DrawingTool, DrawingPosition, DrawingHandle, DrawingAuthoring, DrawingObject, DrawingObjectEdit, DrawingPreviewRequest, DrawingReply, DrawingMeasurements, recognizedDrawingAuthoring} from './drawing.model';
+import {configureDrawingMeasurements, drawingMeasurementFamily, drawingMeasurementSchema, drawingMeasurementPreferencesSchema, DrawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-measurements.util';
 
 
 const drawingToolModeSchema=z.enum(['select','polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']);
 const drawingToolStatusSchema=z.object({viewId:z.string(),measurementBasis:z.enum(['ground','physical']),active:z.boolean(),snap:z.boolean(),
     mode:drawingToolModeSchema,interaction:z.enum(['select','draw','edit']),visible:z.boolean(),color:z.string(),unit:z.enum(['meters','miles']),
-    placement:z.enum(['height','map']),elevation:z.number(),placementHint:z.string(),
-    measurements:drawingMeasurementSchema,measurementDefaults:z.object({enabled:z.boolean(),line:drawingMeasurementSchema,area:drawingMeasurementSchema}),
+    placementHint:z.string(),
+    measurements:drawingMeasurementSchema,measurementDefaults:drawingMeasurementPreferencesSchema,
     activeTarget:drawingDocumentTargetSchema.nullable(),pointCount:z.number(),pendingObject:z.boolean(),pendingFields:z.boolean(),annotationPrompt:z.boolean(),
     canResume:z.boolean(),canContinue:z.boolean(),undo:z.boolean(),redo:z.boolean(),busy:z.boolean(),error:z.string(),
     trayVisible:z.boolean(),trayCollapsed:z.boolean(),snapTarget:z.string(),resolvedPosition:drawingCoordinateSchema.nullable().optional()});
 
-/** One tool owns map clicks at a time, bound to a stable view identity. */
+/** One drawing workspace follows map focus; only provisional gestures belong to a canvas. */
 @Injectable({providedIn: 'root'})
 export class DrawingToolsService implements OnDestroy, AppActionContributor {
     readonly helpers: DrawingHelpersController;
@@ -37,7 +37,9 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     visible = false;
     active = false;
     clearing = false;
-    viewId = '';
+    get viewId(): string { return this.viewState.viewIds.includes(this.viewState.focusedViewIdState.value)
+        ? this.viewState.focusedViewIdState.value : this.viewState.viewIds[0] ?? ''; }
+    private presentationViewId = '';
     points: DrawingPosition[] = [];
     cursor?: DrawingPosition;
     totalMeters = 0;
@@ -49,11 +51,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     get space(): '2d' | '3d' { return this.viewState.mode2dState.getValue(this.viewId || this.viewState.viewIdAt(this.viewState.focusedView)) ? '2d' : '3d'; }
     get measurementBasis(): 'ground'|'physical' { return this.space === '2d' ? 'ground' : 'physical'; }
     private previousBasis?: 'ground'|'physical';
-    elevation = 0;
-    placement: DrawingPlacement = 'height';
     placementHint='';
-    placementAction?:'pick-height';
-    private previousView?:{id:string;restore:()=>void};
     metricsHint='';
     heightEdit?: {mode:'numeric'|'drag'|'horizontal';path:string;original:DrawingPosition;position:DrawingPosition;
         target:{kind:'placement';identity:string;index:number}|{kind:'object';mapId:string;id:string;revision:number}};
@@ -124,34 +122,31 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.subscriptions.add(this.changed.subscribe(() => views.drawingChanged.next()));
         views.drawingInput = {
             labelReplacement: viewId => this.previewLabelReplacement?.viewId === viewId ? this.previewLabelReplacement : undefined,
-            configuration: viewId => viewId === this.viewId && this.compatibleView ? {active: this.active, capturing:!!this.handlePress||!!this.editGesture||!!this.heightEdit||this.dragging, placing: this.active && this.mode !== 'select',
-                cursor: this.heightEdit?.mode === 'drag' ? 'ns-resize' : this.editGesture?.placement ? 'crosshair' : this.mode === 'annotation' ? 'text' : this.mode === 'select' ? this.editGesture ? 'grabbing' : 'default' : 'crosshair', snap: this.snapGeometry,
-                snapPoints: true, snapSegments: true, tolerance: 10,
-                editedPosition:this.editGesture?.start,excludeEditedObject:!!this.editGesture||!!this.heightEdit,constrain:this.shift ? point=>this.snapped(point) : undefined,
+            configuration: viewId => viewId === this.viewId && this.compatibleView ? {epoch:this.inputEpoch,freehand:this.mode==='pen',active: this.active, capturing:!!this.handlePress||!!this.editGesture||!!this.heightEdit||this.dragging, placing: this.active && (this.mode !== 'select'||this.placingVertex),
+                cursor: this.heightEdit?.mode === 'drag' ? 'ns-resize' : this.placingVertex ? 'crosshair' : this.mode === 'annotation' ? 'text' : this.mode === 'select' ? this.editGesture ? 'grabbing' : 'default' : 'crosshair', snap: this.snapGeometry,
+                tolerance: 10,
+                excludeEditedObject:!!this.editing,
                 excludeFeatureId: this.editing?.object.id ? 'DrawingFeature.' + this.editing.object.id : undefined,
                 excludeMapId: this.editing?.mapId, previewMapId: this.previewId,
-                placement:this.placementAction==='pick-height'?'map':this.heightEdit?.mode==='horizontal'?'height':this.editing&&!this.editing.readOnly?'edit':this.placement,
+                snapEligible:this.canSnapPosition,
                 heightDrag:this.heightEdit?.mode==='drag'?this.heightEdit.original:undefined,
                 heightHandle:this.active?this.heightTarget:undefined,
-                elevation: this.heightEdit?.mode==='horizontal' ? this.heightEdit.original[2]??this.elevation : this.editGesture ? this.editGesture.start[2]??this.elevation : this.elevation,
+                fallbackHeight: (this.heightEdit?.original??this.editGesture?.start??this.handlePress?.start??(this.mode==='select'?this.docs.selection.primary?.position:undefined))?.[2]??0,
                 handles: this.displayHandles} : undefined,
             placementHint:message=>{if(this.placementHint!==message){this.placementHint=message;this.readoutChanged.next();}},
             diagnostic: message => this.docs.notify('snap', message),
             snapTarget: target=>{if(this.snapTarget!==target){this.snapTarget=target;this.changed.next();}},
-            select: (viewId,targets,position,shift)=>this.selectPicked(viewId,targets,position,shift),
+            select: (viewId,targets,position)=>this.selectPicked(viewId,targets,position),
             click: (viewId, point, shift) => this.click(viewId, point, shift),
             move: (viewId, point, shift) => this.move(viewId, point, shift),
             down: (viewId, point, shift, handle) => this.down(viewId, point, shift, handle),
             up: (viewId, point) => this.up(viewId, point),
-            cancel: () => this.cancelGesture(),
+            cancel: viewId => { if(viewId===this.viewId)this.cancelGesture(); },
             leave: viewId => { if (viewId === this.viewId) this.move(viewId, undefined); }
         };
-        this.subscriptions.add(viewState.viewIdsState.subscribe(ids => {
-            if (this.viewId && !ids.includes(this.viewId)) { this.finish(); this.docs.notify('view', 'The drawing view closed. Activate drawing in another view to continue.'); }
-            const previewView = this.viewId;
-            if (this.previewId && ids.includes(previewView) && sources.sources.has(this.previewId))
-                this.restrictView(this.previewId, this.active || this.editGesture ? previewView : '');
-        }));
+        this.presentationViewId=this.viewId;
+        this.subscriptions.add(viewState.viewIdsState.subscribe(()=>this.followFocusedView()));
+        this.subscriptions.add(viewState.focusedViewIdState.subscribe(()=>this.followFocusedView()));
         this.subscriptions.add(sources.recovered.subscribe(id => {
             if (id === this.previewId) this.restrictView(id, this.active || this.editGesture ? this.viewId : '');
             if (id === this.editing?.mapId) { this.cancelGesture(); this.editing = undefined; this.handles = []; this.docs.notify('drag', 'Drawing recovered. Select the object again before dragging.'); }
@@ -164,8 +159,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 this.active = active && this.compatibleView; this.previousBasis = this.measurementBasis;
                 this.measurementSelectionKey = ''; void this.refreshMeasurementSelection();
             }
-            if ((this.active || this.editGesture) && !this.compatibleView) this.finish();
-            else if(this.compatibleView)this.docs.notify('view','');
+            this.docs.notify('view',this.compatibleView?'':'Pointer drawing is unavailable in this view. Select a map view to continue.');
             if (this.cursor || this.editGesture) this.publishPreview();
             this.changed.next();
         }));
@@ -183,8 +177,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.subscriptions.add(state.measurementPreferences.subscribe(()=>this.changed.next()));
     }
 
-    /** Select local geometry without conflating inspection, mixed selection and mutation ownership. */
-    private async selectPicked(viewId:string, targets:{mapTileKey:string;featureId:string}[], position?:DrawingPosition, shift=false):Promise<boolean>{
+    /** Select local geometry through the shared document and editing transition. */
+    private async selectPicked(viewId:string, targets:{mapTileKey:string;featureId:string}[], position?:DrawingPosition):Promise<boolean>{
         const edit=this.active&&this.visible&&this.compatibleView&&this.mode==='select'&&viewId===this.viewId;
         const epoch=this.inputEpoch;
         for(const target of targets) {
@@ -193,18 +187,17 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             if(!this.docs.documents.has(mapId))continue;
             // Local drawing clicks never fall through to ordinary feature inspection.
             if(this.active&&!edit||this.docs.workspaceBusy)return true;
-            if(mapId===this.docs.activeId&&!this.helpers.guardGesture())return true;
             try {
-                if(shift&&mapId!==this.docs.activeId)throw new Error('Open the other document with a normal click before selecting its objects.');
+                if(!await this.docs.leaveEditor(true))return true;
                 const branch=await this.sources.branch(mapId,{id,count:1});
                 if(epoch!==this.inputEpoch||this.destroyed)return true;
                 const annotation=branch.object?.feature['erdblick:drawing']?.kind==='annotation';
-                await this.docs.selectTarget({mapId,objectId:id,kind:annotation?'annotation':'object',path:annotation?'/erdblick:drawing/text':'',position},shift?'toggle':'replace',true);
+                await this.docs.selectTarget({mapId,objectId:id,kind:annotation?'annotation':'object',path:annotation?'/erdblick:drawing/text':'',position},true);
                 const selected=this.docs.selection.primary;
                 if(!selected){this.doneEditing();return true;}
-                this.docs.documents.get(mapId)!.viewId=viewId;
                 this.helpers.dismiss();
-                await this.editTarget(selected.mapId,selected.objectId,{active:false,preserveSelection:true});
+                await this.editTarget(selected.mapId,selected.objectId,{preserveSelection:true});
+                this.helpers.openSelection(false);
             }catch(error){this.docs.notify('edit',String(error));}
             return true;
         }
@@ -212,6 +205,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** Maps Edit enters the existing document workspace without opening the raw Editor. */
     async openDocument(mapId:string):Promise<void> {
+        if(!await this.docs.leaveEditor(true))return;
         await this.docs.openTray(mapId);
         this.state.trayCollapsed.next(false);
         await this.select('select');
@@ -239,7 +233,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.docs.notify('handles','This object exceeds the map-handle budget. Edit all coordinates through its paged helper or GeoJSON Editor.');
         }
     }
-    /** Bind a bounded object's control handles to its captured compatible view. */
+    /** Bind bounded object controls to the shared workspace in the focused view. */
     async editObject(mapId: string, object: DrawingObject, options:{active?:boolean;preserveSelection?:boolean;fieldsOnly?:boolean}={}): Promise<void> {
         this.focusedHandlePath='';
         const author = recognizedDrawingAuthoring(object.feature['erdblick:drawing']);
@@ -256,7 +250,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.editing = {mapId, object,fieldsOnly:options.fieldsOnly,readOnly:options.active===false}; this.visible = true; this.docs.trayVisible = true;
         const doc = this.docs.documents.get(mapId);
         if(doc)this.bindDocumentInput(doc);
-        this.viewId = doc?.viewId && this.viewState.viewIds.includes(doc.viewId) ? doc.viewId : this.viewState.viewIdAt(this.viewState.focusedView);
         this.active = options.active!==false && this.compatibleView;
         const color=object.feature.properties?.['color'];if(typeof color==='string'&&/^#[0-9a-f]{6}$/i.test(color))this.color=color;
         this.restoreHandles();
@@ -293,12 +286,12 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if(!this.handleCache||this.handleCache.primary!==this.handles||this.handleCache.secondary!==secondary||
             this.handleCache.selection!==selection.version||this.handleCache.focus!==focus) {
             const byKey=new Map<string,DrawingHandle>();
-            const objects=new Set(selection.targets.filter(target=>target.kind==='object').map(target=>JSON.stringify([target.mapId,target.objectId])));
+            const object=selection.primary?.kind==='object'?selection.primary:undefined;
             const values=[...this.handles,...secondary];if(focus?.position)values.push({...focus,position:focus.position});
             for(const handle of values) {
                 const key=JSON.stringify([handle.mapId,handle.objectId,handle.path]);if(byKey.has(key))continue;
                 const target=this.handleTarget(handle);
-                byKey.set(key,{...handle,selected:!!target&&(selection.has(target)||objects.has(JSON.stringify([target.mapId,target.objectId]))),
+                byKey.set(key,{...handle,selected:!!target&&(selection.has(target)||object?.mapId===target.mapId&&object?.objectId===target.objectId),
                     focused:!!target&&!!focus&&drawingTargetKey(target)===drawingTargetKey(focus)});
             }
             this.handleCache={primary:this.handles,secondary,selection:selection.version,focus,values:[...byKey.values()],byKey};
@@ -317,12 +310,17 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         }else if(this.liveHandleKey){this.liveHandleKey='';this.handleCache=undefined;return this.displayHandles;}
         return this.handleCache.values;
     }
+    /** Positional controls share snapping; curve tangents and edge diamonds never acquire map geometry. */
+    private get canSnapPosition():boolean {
+        const kind=this.editGesture?.target?.kind??this.handlePress?.handle.kind??(this.mode==='select'?this.docs.selection.primary?.kind:undefined);
+        return kind!=='curve'&&kind!=='segment'&&this.heightEdit?.mode!=='horizontal';
+    }
     /** Native handle descriptors carry identity separately from coordinate mutation paths. */
     private handleTarget(handle:DrawingHandle):DrawingTarget|undefined {
         return handle.mapId&&handle.objectId?{mapId:handle.mapId,objectId:handle.objectId,path:handle.path,
             kind:handle.kind==='height'?'vertex':handle.kind??'vertex',position:handle.position}:undefined;
     }
-    /** Enter activates the selected target without rewriting its source or replacing mixed selection. */
+    /** Enter activates the selected target without rewriting its source or losing its semantic address. */
     async openSelectedHelpers(altitude=false):Promise<void> {
         const target=this.docs.selection.primary;if(!target)return;
         if(!this.editing||this.editing.mapId!==target.mapId||this.editing.object.id!==target.objectId)
@@ -334,7 +332,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     projectHelper(position:DrawingPosition):[number,number]|undefined {return this.views.drawingViewGeometry.get(this.viewId)?.project(position);}
     cancelGesture(): void {
         this.handlePress=undefined;this.helpers.preview();
-        if(this.placementAction){this.placementAction=undefined;this.changed.next();return;}
         if(this.heightEdit){this.cancelHeightEdit();return;}
         if (this.annotationPrompt) { this.annotationPrompt=false;this.changed.next();void this.clear().catch(error=>this.fail(error));return; }
         this.editGesture = undefined;if(this.editing)this.restoreHandles();this.finish();
@@ -342,8 +339,9 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** Escape leaves vertex editing, rolling back any uncommitted drag. */
     escape(): void {
-        if(this.helpers.hasOpen){this.resetProvisionalGeometry();this.handlePress=undefined;this.helpers.dismiss();this.changed.next();return;}
         if(this.heightEdit){this.cancelHeightEdit();return;}
+        if(this.editGesture||this.dragging){this.handlePress=undefined;this.views.drawingViewGeometry.get(this.viewId)?.releaseInput();this.resetProvisionalGeometry();this.changed.next();return;}
+        if(this.helpers.hasOpen){this.handlePress=undefined;this.helpers.dismiss();this.changed.next();return;}
         if (this.editing) this.doneEditing();
         else this.cancelGesture();
     }
@@ -358,6 +356,20 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         void this.flushColor().catch(error => this.fail(error));
     }
     get viewBounds(): DOMRect | undefined { return this.views.drawingViewBounds.get(this.viewId)?.(); }
+    /** A view change retires provisional projection work, never accepted document mutations. */
+    private followFocusedView():void {
+        const viewId=this.viewId;
+        if(this.presentationViewId===viewId)return;
+        this.views.drawingViewGeometry.get(this.presentationViewId)?.releaseInput();
+        this.presentationViewId=viewId;
+        this.handlePress=undefined;
+        this.resetProvisionalGeometry();
+        this.previousBasis=this.measurementBasis;
+        this.measurementSelectionKey='';void this.refreshMeasurementSelection();
+        if(this.previewId&&this.sources.sources.has(this.previewId))this.restrictView(this.previewId,this.active?viewId:'');
+        this.docs.notify('view',this.compatibleView?'':'Pointer drawing is unavailable in this view. Select a map view to continue.');
+        this.changed.next();
+    }
     /** Navigation cancels only unaccepted geometry, preserving input intent and continuation. */
     private resetProvisionalGeometry(): void {
         if(this.dragging && this.mode==='pen') { this.points=[]; this.curves={}; this.strokeTolerance=undefined; void this.persistPending(); }
@@ -408,71 +420,52 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
 
     registerActions(actions: AppActionRegistration): void {
         actions = drawingActions(actions);
-        actions.registerAction({name:'viewer_drawing_state',description:'Read drawing mode, owning view, active target, point count, pending input/fields, history availability, tray state, errors and measurement preferences without changing them.',mutation:false,
+        actions.registerAction({name:'viewer_drawing_state',description:'Read drawing mode, focused view, active target, point count, pending input/fields, history availability, tray state, errors and measurement preferences without changing them.',mutation:false,
             inputSchema:z.strictObject({}),outputSchema:drawingToolStatusSchema},()=>this.toolStatus());
-        actions.registerAction({name:'viewer_drawing_presentation',description:'Select native typed targets without editing their source, enter editing/open helpers, dismiss helpers, clear or page selection, highlight/unhighlight/fit an object, show/collapse/hide the tray, or apply/reset pending helper fields (with mapId and revision). Typed selection requires a document revision and one explicit view. Geometry edits use viewer_drawing_edit.',mutation:true,
-            inputSchema:z.strictObject({action:z.enum(['select','edit','dismiss','clear','read','highlight','unhighlight','fit','show','collapse','hide','apply','reset']),viewId:z.string(),
-                mapId:z.string().optional(),objectId:z.string().optional(),revision:z.number().int().nonnegative().optional(),
-                targets:z.array(drawingTargetSchema).min(1).max(100).optional(),mode:z.enum(['replace','add','remove']).default('replace'),
-                offset:z.number().int().nonnegative().default(0),count:z.number().int().min(1).max(100).default(50)}),
-            outputSchema:z.object({viewId:z.string(),activeId:z.string(),revision:z.number(),active:z.boolean(),total:z.number(),nextOffset:z.number().nullable(),
-                primary:drawingTargetSchema.nullable(),targets:z.array(drawingTargetSchema.extend({open:z.boolean()}))})},async input=>{
-                if(!this.viewState.viewIds.includes(input.viewId))throw new Error('Drawing view no longer exists.');
-                if(['edit','dismiss','clear'].includes(input.action)&&!input.targets&&this.viewId&&input.viewId!==this.viewId)throw new Error('Use the selection owning view.');
-                if(input.targets&&input.revision===undefined)throw new Error('Typed selection requires an explicit document revision.');
-                if(['select','edit'].includes(input.action)&&(input.targets||input.objectId)) {
-                    const requested=(input.targets??[{mapId:input.mapId??'',objectId:input.objectId!,kind:'object' as const,path:''}]) as DrawingTarget[];
-                    if(new Set(requested.map(target=>target.mapId)).size!==1)throw new Error('A selection belongs to one drawing document.');
-                    if(input.mode!=='replace'&&this.docs.selection.size&&(requested[0].mapId!==this.docs.activeId||this.viewId!==input.viewId))
-                        throw new Error('Add/remove targets only in the active document and owning view.');
-                    const resolved:DrawingTarget[]=[];
-                    for(const target of requested)resolved.push(await this.resolveTarget(target,input.revision));
-                    for(const target of resolved)if(target.mapId===this.docs.activeId)this.docs.fieldEditor?.guardSelection(target,input.mode);
-                    for(let i=0;i<resolved.length;++i)await this.docs.selectTarget(resolved[i],input.mode==='replace'&&i>0?'add':input.mode);
-                    const doc=this.docs.activeDocument;if(doc)doc.viewId=input.viewId;
-                    this.viewId=input.viewId;
-                    const primary=this.docs.selection.primary;
-                    if(primary)await this.editTarget(primary.mapId,primary.objectId,{active:input.action==='edit'||this.active,preserveSelection:true});
-                    if(this.helpers.hasOpen)this.helpers.openSelection(false);
-                }
-                if(input.action==='edit') {
-                    if(this.viewId&&this.viewId!==input.viewId)throw new Error('Use the selection owning view.');
+        actions.registerAction({name:'viewer_drawing_presentation',description:'Select and edit one native typed target with one anchored helper. Dismiss/reopen its helper, fit/highlight an object, show/collapse/hide the tray or apply/reset pending fields. Omitted viewId uses the focused view. Selection and geometry writes remain revision checked.',mutation:true,
+            inputSchema:z.strictObject({action:z.enum(['select','edit','dismiss','clear','read','highlight','unhighlight','fit','show','collapse','hide','apply','reset']),viewId:z.string().optional(),
+                mapId:z.string().optional(),objectId:z.string().optional(),revision:z.number().int().nonnegative().optional(),target:drawingTargetSchema.optional()}),
+            outputSchema:z.object({viewId:z.string(),activeId:z.string(),revision:z.number(),active:z.boolean(),selection:drawingTargetSchema.nullable(),helperOpen:z.boolean()})},async input=>{
+                const viewId=input.viewId??this.viewId;
+                if(!this.viewState.viewIds.includes(viewId))throw new Error('Drawing view no longer exists.');
+                if(input.action!=='read')this.viewState.focusedViewIdState.next(viewId);
+                if(['select','edit'].includes(input.action)){
+                    const requested=input.target??(input.mapId&&input.objectId?{mapId:input.mapId,objectId:input.objectId,kind:'object' as const,path:''}:undefined);
+                    if(requested){
+                        if(input.revision===undefined)throw new Error('Selection requires an explicit document revision.');
+                        const target=await this.resolveTarget(requested,input.revision);
+                        await this.docs.selectTarget(target);
+                    }
+                    if(!this.docs.selection.primary)throw new Error('Select a drawing object first.');
                     await this.openSelectedHelpers();
-                } else if(input.action==='dismiss') {
-                    if(input.targets)for(const target of input.targets)this.helpers.dismissTarget(target);else this.helpers.dismiss();
-                } else if(input.action==='clear') {
-                    if(this.docs.fieldEditor?.pending(this.docs.activeId))throw new Error('Apply or reset the pending fields before clearing selection.');
-                    this.doneEditing();this.docs.selection.clear();this.docs.changed.next();
-                } else if(input.action==='highlight'||input.action==='fit') {
-                    if(!input.mapId||!input.objectId)throw new Error('Document and object identity are required.');
-                    await this.resolveTarget({mapId:input.mapId,objectId:input.objectId,kind:'object',path:''},input.revision);
-                    if(input.action==='highlight')this.highlight(input.mapId,input.objectId);
-                    else await this.fitObject(input.mapId,input.objectId,input.viewId);
-                } else if(input.action==='unhighlight') {
-                    this.highlight('');
-                } else if(input.action==='apply'||input.action==='reset') {
-                    if(!input.mapId||input.mapId!==this.docs.activeId||input.revision!==this.sources.sources.get(input.mapId)?.summary.revision)throw new Error('Pending fields require the active document and current revision.');
+                }else if(input.action==='dismiss')this.helpers.dismiss();
+                else if(input.action==='clear'){this.helpers.dismiss();this.docs.selection.clear();this.doneEditing();this.editing=undefined;this.handles=[];this.docs.changed.next();}
+                else if(['apply','reset'].includes(input.action)){
+                    if(!input.mapId||input.revision===undefined||this.sources.sources.get(input.mapId)?.summary.revision!==input.revision)throw new Error('Supply the current document revision.');
                     if(input.action==='apply')await this.helpers.apply(input.mapId);else this.helpers.cancel();
-                } else if(input.action==='hide') {
-                    this.docs.trayVisible=false;this.highlight('');
-                } else if(input.action==='show'||input.action==='collapse') {
-                    this.docs.trayVisible=true;this.visible=true;this.state.trayCollapsed.next(input.action==='collapse');if(input.action==='collapse')this.highlight('');
+                }else if(['highlight','fit'].includes(input.action)){
+                    if(!input.mapId||!input.objectId)throw new Error('Specify a drawing object.');
+                    if(input.action==='fit')await this.fitObject(input.mapId,input.objectId,viewId);else this.highlight(input.mapId,input.objectId);
+                }else if(input.action==='unhighlight')this.highlight('');
+                else if(['show','hide','collapse'].includes(input.action)){
+                    if(input.mapId)await this.docs.openTray(input.mapId);
+                    this.docs.trayVisible=input.action!=='hide';
+                    if(input.action!=='hide')this.state.trayCollapsed.next(input.action==='collapse');
+                    if(input.action!=='show')this.highlight('');
+                    this.docs.changed.next();
                 }
-                this.changed.next();
-                const selected=this.docs.selection.targets;
-                const page=boundedCollection(selected.slice(input.offset,input.offset+input.count).map(target=>({...target,open:this.helpers.isOpen(target)})),input.count,65536);
-                const end=input.offset+page.items.length;
-                return {viewId:this.viewId||input.viewId,activeId:this.docs.activeId,revision:this.sources.sources.get(this.docs.activeId)?.summary.revision??0,
-                    active:this.active,total:selected.length,nextOffset:end<selected.length?end:null,primary:this.docs.selection.primary??null,targets:page.items};
+                if(input.action!=='read')this.changed.next();
+                const selection=this.docs.selection.primary;
+                return{viewId:this.viewId,activeId:this.docs.activeId,revision:this.sources.sources.get(this.docs.activeId)?.summary.revision??0,
+                    active:this.active,selection:selection??null,helperOpen:!!selection&&this.helpers.isOpen(selection)};
             });
-        actions.registerAction({name: 'viewer_drawing_tool', description: 'Configure/start the view-bound drawing tool, snapping, elevation and measurement defaults. Measurement changes default to future objects; current scope requires an explicit document/object/revision target and also updates defaults. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. New starts another object in the same document. Resolve projects position into the owning view and returns resolvedPosition through the live snapping/placement path (null on a miss). Pass that position to point or viewer_drawing_edit to accept it. Point places one explicit lon/lat[/height] (no screen hit-test); preview sets its cursor tail. Bend edits a current line segment before continue resumes placement. Point/preview/backspace/clear/new/bend/resolve require the current document target. Use viewer_drawing_edit for complete geometry or freehand strokes.', mutation: true,
+        actions.registerAction({name: 'viewer_drawing_tool', description: 'Configure/start the focused-view drawing tool, geometry snapping and measurement defaults. Measurement changes default to future objects; current scope requires an explicit document/object/revision target and also updates defaults. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. New starts another object in the same document. Resolve projects position into the focused view and returns resolvedPosition through the live snapping/placement path (null on a miss). Pass that position to point or viewer_drawing_edit to accept it. Point places one explicit lon/lat[/height] (no screen hit-test); preview sets its cursor tail. Bend edits a current line segment before continue resumes placement. Point/preview/backspace/clear/new/bend/resolve require the current document target. Use viewer_drawing_edit for complete geometry or freehand strokes.', mutation: true,
             inputSchema: z.strictObject({action: z.enum(['start', 'finish', 'done', 'continue', 'configure','new','point','preview','backspace','clear','bend','resolve']), mode: drawingToolModeSchema.optional(),
                 target:drawingDocumentTargetSchema.optional(),position:drawingCoordinateSchema.optional(),shift:z.boolean().optional(),segment:z.number().int().nonnegative().optional(),
                 viewId:z.string().optional(), unit:z.enum(['meters','miles']).optional(),
-                measurements:drawingMeasurementSchema.optional(),measurementScope:z.enum(['defaults','current']).optional(),measurementFamily:z.enum(['line','area']).optional(),
+                measurements:drawingMeasurementSchema.optional(),measurementScope:z.enum(['defaults','current']).optional(),
                 measurementTarget:z.strictObject({mapId:z.string(),objectId:z.string(),revision:z.number().int().nonnegative()}).optional(),
-                placement:z.enum(['height','map']).optional(),
-                snap: z.boolean().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), elevation: z.number().finite().optional(), annotation: z.string().max(4096).optional()}),
+                snap: z.boolean().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), annotation: z.string().max(4096).optional()}),
             outputSchema: drawingToolStatusSchema}, async (input,signal) => {
                 const abort=()=>this.finish(true,true);signal?.addEventListener('abort',abort,{once:true});
                 try {
@@ -481,7 +474,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         if(!input.target||input.target.mapId!==this.docs.activeId)throw new Error('Supply the active document target before changing placed points.');
                         this.docs.assertTarget(input.target);
                         if(Object.keys(input).some(key=>!['action','target','position','shift','segment','annotation','viewId'].includes(key)))throw new Error('Configure the tool before changing placed points.');
-                        if(input.viewId&&input.viewId!==this.viewId)throw new Error('Use the input owning view.');
+
                         if(this.editing&&input.action!=='resolve')throw new Error('Finish object editing before changing placed points; use viewer_drawing_edit for selected geometry.');
                         if(!this.helpers.guardGesture())throw new Error('Apply or reset pending fields first.');
                     }
@@ -495,15 +488,13 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     const target=input.viewId??(this.viewId||this.viewState.viewIdAt(this.viewState.focusedView));
                     if(!this.viewState.viewIds.includes(target))throw new Error('Specify an existing viewId.');
                     if(input.mode&&input.mode!=='select'&&input.mode!==this.mode&&this.points.length&&!this.completeShape)throw new Error('Finish or clear the incomplete object before switching tools.');
-                    if(input.viewId && target!==this.viewId){this.invalidatePreview();this.editGesture=undefined;this.heightEdit=undefined;this.viewId=target;this.restoreHandles();}
+                    if(input.viewId && target!==this.viewId)this.viewState.focusedViewIdState.next(target);
                     if(input.mode)await this.select(input.mode);
                     signal?.throwIfAborted();
-                    if(input.placement)await this.setPlacement(input.placement);
-                    if(input.measurements||input.unit)await this.configureMeasurements(input.measurements??{},input.unit,{defaultsOnly:input.measurementScope!=='current',family:input.measurementFamily,target:input.measurementTarget});
+                    if(input.measurements||input.unit)await this.configureMeasurements(input.measurements??{},input.unit,{defaultsOnly:input.measurementScope!=='current',target:input.measurementTarget});
                     signal?.throwIfAborted();
                     if (input.snap !== undefined) this.snapGeometry = input.snap;
                     if (input.color) this.setColor(input.color);
-                    if (input.elevation !== undefined) this.setElevation(input.elevation);
                     if (input.annotation !== undefined) {this.annotation = input.annotation;if(this.annotationPrompt&&input.annotation.trim())this.completeAnnotation(input.annotation);}
                     if (input.action === 'start' && input.mode!=='select') this.start();
                     if (input.action === 'finish') await this.pause();
@@ -528,7 +519,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         // Reuse drag configuration for self-exclusion and the current handle's height.
                         if(handle)this.editGesture={target:this.handleTarget(handle),path:handle.coordinatePath??handle.path,start:handle.position,position:handle.position,revision:input.target!.revision};
                         try {
-                            resolvedPosition=this.views.drawingViewGeometry.get(target)?.resolve(input.position!);
+                            resolvedPosition=await this.views.drawingViewGeometry.get(target)?.resolve(input.position!);
                             if(resolvedPosition){resolvedPosition=this.snapped(resolvedPosition);if(handle)resolvedPosition=this.dragPosition(resolvedPosition,handle.position);}
                         } finally {this.editGesture=undefined;}
                     }
@@ -542,7 +533,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     if(input.action==='clear')await this.clear();
                     await this.starting;await this.flushColor();await this.queue;
                     if(this.error&&['point','backspace','clear'].includes(input.action))throw new Error(this.error);
-                    if(this.points.length && (input.elevation!==undefined||input.placement))await this.persistPending();
                     this.changed.next(); return {...this.toolStatus(),...(input.action==='resolve'?{resolvedPosition:resolvedPosition??null}:{})};
                 } finally {signal?.removeEventListener('abort',abort);}
             });
@@ -552,7 +542,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private toolStatus():z.infer<typeof drawingToolStatusSchema> {
         return {viewId:this.viewId,measurementBasis:this.measurementBasis,active:this.active,snap:this.snapGeometry,
             mode:this.mode,interaction:this.interaction,visible:this.visible,color:this.color,unit:this.measurementUnit,
-            placement:this.placement,elevation:this.elevation,placementHint:this.placementHint,
+            placementHint:this.placementHint,
             measurements:this.measurements,measurementDefaults:this.state.measurementPreferences.value,
             activeTarget:this.docs.captureTarget()??null,pointCount:this.points.length,pendingObject:!!this.docs.activeDocument?.pendingObject,
             pendingFields:!!this.docs.fieldEditor?.pending(this.docs.activeId),annotationPrompt:this.annotationPrompt,
@@ -567,12 +557,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         return this.compatibleView && (!(this.mode === 'point' || this.mode === 'annotation') || this.points.length < 1) && (this.mode !== 'angle' || this.points.length < 3) && (this.mode !== 'ellipse' || this.points.length < 2);
     }
 
-    /** Open the palette and resume incomplete input in its captured view. */
+    /** Open the palette and resume incomplete input in the focused view. */
     start(): void {
         if (this.clearing || this.destroyed) return;
         const epoch = ++this.inputEpoch;
         this.visible = true; this.docs.trayVisible = true;
-        if (!this.viewState.viewIds.includes(this.viewId)) { this.viewId = this.viewState.viewIdAt(this.viewState.focusedView); }
         this.active = this.mode !== 'select' && this.canResume;
         if(this.active&&this.editing)this.editing.readOnly=false;
         if(this.compatibleView)this.docs.notify('view','');
@@ -590,7 +579,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 doc = await this.docs.create('geojson', 'Untitled drawing', EMPTY_DRAWING, false, {openEditor: false, implicit: true});
                 await this.docs.openTray(doc.mapId);
             }
-            this.committedId = doc.mapId; doc.viewId = this.viewId; this.bindDocumentInput(doc); this.restrictView(doc.mapId);
+            this.committedId = doc.mapId; this.bindDocumentInput(doc);
         })().finally(() => { this.starting = undefined; this.changed.next(); });
     }
     private recoverPending(): void {
@@ -600,8 +589,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         const author = pending.authoring as unknown as DrawingAuthoring;
         this.points = (author.points ?? []).map(point => [...point]);
         this.annotation = author.text ?? '';
-        const placement=pending.placement;
-        if(placement){this.placement=placement.mode;this.elevation=placement.height;}
         this.curves = author.curves ?? {};
         this.placementSettings={measurements:structuredClone(author.measurements??{}),unit:author.unit??'meters'};
         this.annotationPrompt=this.mode==='annotation';
@@ -613,8 +600,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if(!this.points.length){const doc=this.docs.documents.get(this.committedId??'');if(doc?.pendingObject){doc.pendingObject=undefined;this.docs.persist(doc);}return;}
         await this.ensureDocument(); const doc = this.docs.documents.get(this.committedId ?? '');
         if (!doc) return;
-        doc.pendingObject = this.mode !== 'select' && this.points.length && !this.completeShape ? {mode: this.mode, color: this.color, identity: this.objectIdentity, authoring: this.authoring() as unknown as NonNullable<typeof doc.pendingObject>['authoring'],
-            placement:{mode:this.placement,height:this.elevation}} : undefined;
+        doc.pendingObject = this.mode !== 'select' && this.points.length && !this.completeShape ? {mode: this.mode, color: this.color, identity: this.objectIdentity, authoring: this.authoring() as unknown as NonNullable<typeof doc.pendingObject>['authoring']} : undefined;
         this.docs.persist(doc);
     }
 
@@ -625,6 +611,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     /** Serialize asynchronous tool changes so pending source creation cannot swallow the next gesture. */
     private async selectMode(mode: DrawingTool): Promise<void> {
         if (this.clearing) return;
+        if(!await this.docs.leaveEditor(true))return;
         await this.helpers.apply();
         if(mode==='select') {
             await this.pause();
@@ -632,7 +619,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             // Pending placement keeps its original tool and controls for resumption;
             // Select/Inspect is defined by input ownership, not a second draft copy.
             this.visible=true;this.docs.trayVisible=true;
-            if(!this.viewId)this.viewId=this.viewState.viewIdAt(this.viewState.focusedView);
             this.changed.next();return;
         }
         const pending=this.docs.activeDocument?.pendingObject;
@@ -651,6 +637,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     /** Start an independent local document using the same activation boundary as automation. */
     newDocument():Promise<void> {
         return this.transition ??= (async()=>{
+            if(!await this.docs.leaveEditor(true))return;
             await this.docs.newDocument();
             await this.newDrawing();
             await this.starting;
@@ -668,9 +655,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.invalidatePreview();
         this.mode = mode === 'select' ? 'polyline' : mode;
         if(['distance','angle','area'].includes(mode)) {
-            const family=mode==='area'?'area':'line';
             const value=mode==='area'?{area:true,perimeter:true}: {distances:mode==='distance',angles:mode==='angle'};
-            this.rememberMeasurements(family,{...this.state.measurementPreferences.value[family],...value,enabled:true});
+            this.rememberMeasurements({...this.state.measurementPreferences.value,...value,enabled:true});
         }
         this.placementSettings=undefined;
         this.annotation=''; this.annotationPrompt=false;
@@ -681,7 +667,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.objectId = undefined; this.objectIdentity = crypto.randomUUID(); this.committedText = '';
         this.points = []; this.cursor = undefined; this.rawCursor = undefined;
         this.heightEdit=undefined;
-        this.placementHint='';this.metricsHint='';this.placementAction=undefined;
+        this.placementHint='';this.metricsHint='';
         this.totalMeters = 0; this.tailMeters = 0; this.areaSquareMeters = 0; this.perimeterMeters = 0; this.angleDegrees = 0;
         this.start();
     }
@@ -691,6 +677,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private bindDocumentInput(doc: import('./drawing-documents.service').DrawingDocument): void {
         this.committedId=doc.mapId;
         doc.stopInput = keepFields => this.releaseDocumentInput(keepFields);
+        doc.closeInput=()=>this.closing??=this.closeMeasurement().finally(()=>{this.closing=undefined;});
         doc.quiesceInput = async () => {
             const active = this.active;
             await this.pause(false,true);
@@ -750,16 +737,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.curves={};this.continuedAuthor=undefined;this.placementSettings=undefined;this.continuation=undefined;this.strokeTolerance=undefined;this.handles=[];
         this.committedText = ''; this.totalMeters = 0; this.changed.next();
     }
-    get placementLabel():string{return this.placement==='map'?'Map elevation':`Fixed height: ${this.elevation.toLocaleString()} m`;}
-    setElevation(height:number):void{if(!Number.isFinite(height))return;this.elevation=height;this.cursor=undefined;this.publishPreview();if(this.points.length)void this.persistPending();this.changed.next();}
-    pickHeight():void{this.placementAction='pick-height';this.active=true;this.cursor=undefined;this.changed.next();this.focusView();}
-    improveView():void{const geometry=this.views.drawingViewGeometry.get(this.viewId);if(geometry?.improveView){this.previousView={id:this.viewId,restore:geometry.improveView()};this.changed.next();}}
-    get canRestoreView():boolean{return this.previousView?.id===this.viewId;}
-    restoreView():void{if(this.previousView?.id===this.viewId){this.previousView.restore();this.previousView=undefined;this.changed.next();}}
-    async setPlacement(mode:DrawingPlacement):Promise<void>{this.placement=mode;this.cursor=undefined;this.publishPreview();this.changed.next();}
     get selectedHandle():DrawingHandle|undefined{return this.editing?.object.id===this.docs.selectedObjectId&&this.editing?.mapId===this.docs.activeId?this.handles.find(handle=>handle.path===this.docs.selectedPath):undefined;}
     get hasSegmentHandles():boolean{return this.handles.some(handle=>handle.kind==='segment');}
-    /** One selected/last vertex gets precision controls; choosing it never changes the next height. */
     get heightTarget():DrawingHandle|undefined{
         if(this.space!=='3d')return undefined;
         if(this.heightEdit)return {path:this.heightEdit.path,position:this.heightEdit.position};
@@ -864,7 +843,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             if(placing)this.continuation={mode,mapId,id};
             await this.docs.selectObject(mapId,id,'/erdblick:drawing/points/'+index,true);
             if(!this.selectedSegmentCurved)await this.curveSegment(true,reportOnly,signal);
-            await this.docs.selectTarget({mapId,objectId:id,path:'segment/'+index,kind:'segment'},'replace',true);
+            await this.docs.selectTarget({mapId,objectId:id,path:'segment/'+index,kind:'segment'},true);
             this.helpers.openSelection(false);
         })().catch(error=>{this.docs.notify('curve',String(error));if(!reportOnly)throw error;}).finally(()=>{this.curveTransition=undefined;this.changed.next();});
     }
@@ -927,41 +906,35 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         return object?drawingMeasurementFamily(object.feature['erdblick:drawing']?.kind,(object.feature.geometry as {type?:string})?.type??this.measurementSelection?.geometryType)
             :drawingMeasurementFamily(this.authoring().kind);
     }
-    get configuredMeasurements():DrawingMeasurements{return this.measurementObject?this.measurementObject.object.feature['erdblick:drawing']?.measurements??{}:this.authoring().measurements??{};}
+    get configuredMeasurements():DrawingMeasurements{return this.measurementObject?this.measurementObject.object.feature['erdblick:drawing']?.measurements??{...this.state.measurementPreferences.value,enabled:false}:this.authoring().measurements??{};}
     get measurements():DrawingMeasurements{return effectiveDrawingMeasurements(this.configuredMeasurements,this.measurementFamily);}
     get measurementUnit():'meters'|'miles'{return this.measurementObject?.object.feature['erdblick:drawing']?.unit??this.authoring().unit??this.state.unit.value;}
-        get measurementEnabled():boolean{return this.measurementFamily?!!this.measurements.enabled:this.state.measurementPreferences.value.enabled;}
-    /** Personal defaults are updated only by explicit toolbar/shortcut actions. */
-    private rememberMeasurements(family:DrawingMeasurementFamily|undefined,measurements:DrawingMeasurements,unit?:'meters'|'miles'):void {
-        const preferences=this.state.measurementPreferences.value,profile={...measurements};delete profile.enabled;
-        this.state.measurementPreferences.next({...preferences,enabled:measurements.enabled!==false,
-            ...(family?{[family]:profile}:{})});
+        get measurementEnabled():boolean{return this.configuredMeasurements.enabled??false;}
+    /** Toolbar preferences apply to the current object and subsequent objects of every kind. */
+    private rememberMeasurements(measurements:DrawingMeasurements,unit?:'meters'|'miles'):void{
+        this.state.measurementPreferences.next(drawingMeasurementPreferencesSchema.parse(configureDrawingMeasurements(this.state.measurementPreferences.value,measurements)));
         if(unit)this.state.unit.next(unit);
     }
     /** Configure one captured object without changing its input/continuation lifetime. */
-    async configureMeasurements(patch:DrawingMeasurements,unit?:'meters'|'miles',options:{defaultsOnly?:boolean;family?:DrawingMeasurementFamily;target?:{mapId:string;objectId:string;revision:number}}={}):Promise<void> {
+    async configureMeasurements(patch:DrawingMeasurements,unit?:'meters'|'miles',options:{defaultsOnly?:boolean;target?:{mapId:string;objectId:string;revision:number}}={}):Promise<void> {
         drawingMeasurementSchema.parse(patch);
         if(!options.defaultsOnly&&this.readSelectedMeasurements&&this.docs.selectedObjectId){
             const key=this.docs.activeId+':'+this.docs.selectedObjectId;await this.refreshMeasurementSelection();
             if(key!==this.docs.activeId+':'+this.docs.selectedObjectId||this.measurementLoading)throw new Error('The selected measurement target changed. Refresh before editing.');
         }
         if(this.measurementBusy||this.docs.workspaceBusy||this.clearing)throw new Error('Wait for the current drawing operation.');
-        const family=options.family??this.measurementFamily,preferences=this.state.measurementPreferences.value;
-        if(!options.defaultsOnly&&options.family&&options.family!==this.measurementFamily)throw new Error('Measurement family does not match the current object.');
-        if(!family&&(options.target||Object.keys(patch).some(key=>key!=='enabled')))throw new Error('Choose a line or area measurement family for these settings.');
-        if(options.defaultsOnly||!family) {
-            const current={...(family?preferences[family]:{}),enabled:preferences.enabled};
-            this.rememberMeasurements(family,family?configureDrawingMeasurements(current,patch,family):{...current,...patch},unit);
-            this.changed.next();return;
+        const preferences=this.state.measurementPreferences.value;
+        if(options.defaultsOnly){
+            this.rememberMeasurements(configureDrawingMeasurements(preferences,patch),unit);this.changed.next();return;
         }
         const selected=this.measurementObject,target=options.target;
         const mapId=selected?.mapId??this.committedId,id=selected?.object.id??this.objectId,generation=this.generation;
         if(target&&(target.mapId!==mapId||target.objectId!==id||target.revision!==this.sources.sources.get(mapId!)?.summary.revision))throw new Error('The measurement target changed. Refresh before editing.');
-        const value=configureDrawingMeasurements(this.configuredMeasurements,patch,family,preferences[family]);
+        const value=configureDrawingMeasurements(this.configuredMeasurements,patch,preferences);
         this.measurementBusy=true;this.changed.next();
         try {
             if(selected) {
-                await this.docs.measurementEdit(selected.mapId,selected.object.id,patch,target?.revision??selected.object.revision,unit,true,preferences[family]);
+                await this.docs.measurementEdit(selected.mapId,selected.object.id,patch,target?.revision??selected.object.revision,unit,true,preferences);
                 await this.refreshEditing();await this.refreshMeasurementSelection();
             } else {
                 this.placementSettings={measurements:value,unit:unit??this.measurementUnit};
@@ -971,7 +944,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 if(this.errors.document)throw new Error(this.errors.document);
                 if(generation!==this.generation)throw new Error('The drawing changed while configuring measurements.');
             }
-            this.rememberMeasurements(family,value,unit);
+            this.rememberMeasurements(value,unit);
             this.docs.notify('measurements','');
         } finally {this.measurementBusy=false;this.changed.next();}
     }
@@ -980,8 +953,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         return {version: 2, kind,
             ...(kind === 'annotation' ? {text: this.annotation} : {}),
             ...this.continuedAuthor,
-            ...(this.placementSettings??{measurements:{...this.state.measurementPreferences.value[kind==='polygon'||kind==='ellipse'?'area':'line'],enabled:this.state.measurementPreferences.value.enabled},unit:this.state.unit.value}),
-            ...(!drawingMeasurementFamily(kind)?{measurements:{}}:{}),
+            ...(this.placementSettings??{measurements:{...this.state.measurementPreferences.value},unit:this.state.unit.value}),
             points, ...(kind==='polyline'?{curves:this.curves}:{})};
     }
     /** Accepted selection is complete; retained placement points must not block a different tool. */
@@ -1014,7 +986,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     blur(): void { this.setShift(false); if (this.dragging) this.finish(); }
     private snapped(point: DrawingPosition): DrawingPosition {
         const origin = this.editGesture?.start ?? this.points.at(-1);
-        if (!this.shift || !origin) return point;
+        if (!this.shift || !origin || this.snapTarget) return point;
         const [x,y]=JSON.parse(coreLib.drawingSnap(origin[0],origin[1],point[0],point[1]));
         return [x,y,point[2]??0];
     }
@@ -1050,7 +1022,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             }
             return true;
         }
-        if(!this.active||this.placementAction)return false;
+        if(!this.active)return false;
         if(this.heightEdit)return true;
         if(this.mode!=='pen')return false;
         const scale=this.views.drawingViewGeometry?.get(viewId)?.metersPerPixel(point);
@@ -1071,10 +1043,10 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private async selectHandle(press:NonNullable<DrawingToolsService['handlePress']>):Promise<void> {
         const target=this.handleTarget(press.handle);
         if(!target)return;
-        await this.docs.selectTarget(target,press.shift?'toggle':'replace',true);
+        await this.docs.selectTarget(target,true);
         await this.revealInTray(target.mapId,target.objectId);
         this.focusedHandlePath=target.path;
-        if(press.active&&(!press.shift||this.helpers.hasOpen))this.helpers.openSelection(false);
+        await this.openSelectedHelpers();
         this.changed.next();
     }
     private up(viewId: string, point?: DrawingPosition): void {
@@ -1089,7 +1061,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             if(press.handle.kind==='segment') {
                 this.editGesture=undefined;
                 if(!press.moved) {
-                    if(press.shift||!press.active)void this.selectHandle(press).catch(error=>this.docs.notify('edit',String(error)));
+                    if(!press.active)void this.selectHandle(press).catch(error=>this.docs.notify('edit',String(error)));
                     else this.beginCurve(Number(press.handle.path.slice(8)));
                 }
                 return;
@@ -1109,8 +1081,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 if(epoch!==this.inputEpoch)return;
                 await this.refreshEditing();
                 if(epoch!==this.inputEpoch||this.editing?.object.id!==editing.object.id)return;
-                if(this.docs.selection.has(target))this.docs.focusTarget(target);
-                else await this.docs.selectTarget(target,'add',true);
+                await this.docs.selectTarget(target,true);
                 this.focusedHandlePath=target.path;this.helpers.openSelection(false);
             }).catch(error=>{this.docs.notify('drag',String(error));this.restoreHandles();void this.refreshEditing();})
                 .finally(()=>{this.helpers.preview();this.changed.next();});
@@ -1123,8 +1094,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     /** Consume tool clicks before feature inspection, while preserving unrelated view input. */
     private click(viewId: string, point: DrawingPosition, shift = false): boolean {
         if (!this.active || !this.compatibleView || this.viewId !== viewId) return false;
-        if(this.placementAction==='pick-height'){this.placementAction=undefined;this.setElevation(point[2]??0);this.placement='height';return true;}
 
+        if(this.placingVertex){this.move(viewId,point,shift);this.up(viewId,point);return true;}
         if(this.heightEdit)return true;
         if (this.mode === 'select') return false;
         if (this.clearing || this.mode === 'pen') return true;
@@ -1138,7 +1109,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private appendPoint(point: DrawingPosition): void {
         if (this.points.length >= 10000) { this.errors.input = 'Drawing is limited to 10,000 positions.'; this.docs.notify('input', this.errors.input); this.changed.next(); return; }
         if (!this.compatibleView) { this.finish(); return; }
-        point = [point[0], point[1], this.space === '3d' ? (this.mode==='ellipse' && this.points.length ? this.points[0][2] ?? 0 : point[2] ?? this.elevation) : 0];
+        point = [point[0], point[1], this.space === '3d' ? point[2] ?? 0 : 0];
+        if(this.mode==='ellipse'&&this.points.length)this.points[0]=[this.points[0][0],this.points[0][1],point[2]];
         if(this.mode==='pen'&&this.strokeTolerance!==undefined){
             const scale=this.views.drawingViewGeometry?.get(this.viewId)?.metersPerPixel(point);
             if(scale!==undefined&&Number.isFinite(scale)&&scale>0)this.strokeTolerance=Math.min(this.strokeTolerance,Math.max(.001,scale*1.5));
@@ -1288,9 +1260,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** Closing retains the local result and releases only cursor/input ownership. */
     async close(): Promise<void> {
-        await this.pause();
-        if (!this.docs.requestClose()) { this.finish(); return; }
-        return this.closing ??= this.closeMeasurement().finally(() => { this.closing = undefined; });
+        if(!await this.docs.leaveEditor(true))return;
+        await this.pause(true,true);
+        if (!this.docs.requestClose()) return;
+        if(this.docs.activeDocument?.closeInput)await this.docs.releaseWorkspace();
+        else{await this.docs.releaseWorkspace();await this.closeMeasurement();}
     }
     private async closeMeasurement(): Promise<void> {
         this.finish(); this.visible = false; this.editing = undefined; this.handles = []; this.changed.next();
@@ -1307,7 +1281,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.committedText = ''; this.previewText = '';
         this.points = []; this.cursor = undefined; this.rawCursor = undefined; this.totalMeters = 0; this.tailMeters = 0;
         this.areaSquareMeters = 0; this.angleDegrees = 0; this.perimeterMeters = 0;
-        this.viewId = ''; this.clearing = false; this.errors.input = ''; this.errors.document = ''; this.errors.preview = ''; this.docs.notify('preview', ''); this.changed.next();
+        this.clearing = false; this.errors.input = ''; this.errors.document = ''; this.errors.preview = ''; this.docs.notify('preview', ''); this.changed.next();
     }
     /** Protect a click waiting for its first document or latest native geometry during page exit. */
     get pendingUpdates(): boolean { return !!this.starting || this.committedFlushing || !!this.committedPending.length || !!this.clearingTask; }
@@ -1472,7 +1446,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.previewFlushing = false;
         }
     }
-    /** New measurements and live previews begin in their captured view. */
+    /** Only transient preview sources are limited to the currently focused view. */
     private restrictView(mapId: string, targetView = this.viewId): void {
         this.viewState.viewIds.forEach((id, index) => this.views.setMapLayerVisibility(index, mapId, 'Drawing', id === targetView));
     }

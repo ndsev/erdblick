@@ -1,6 +1,6 @@
 import {Subject, Subscription} from 'rxjs';
 import type {DrawingDocumentsService} from './drawing-documents.service';
-import type {DrawingMetrics, DrawingMeasurementBasis, DrawingControlPage, DrawingControlRow, DrawingHandle, DrawingObjectEdit, DrawingPosition, DrawingTarget} from './drawing.model';
+import type {  DrawingControlPage, DrawingControlRow, DrawingHandle, DrawingObjectEdit, DrawingPosition, DrawingTarget} from './drawing.model';
 import {drawingTargetKey} from './drawing-selection.model';
 
 /** Curve controls keep their drag identity but share the edge diamond's helper. */
@@ -17,7 +17,7 @@ export interface DrawingHelper {
     key:string; target:DrawingTarget; rows:DrawingControlRow[]; revision:number; offset:number;
     nextOffset:number|null; kind:string; title:string; name?:string; anchor?:DrawingPosition; error:string; loading:boolean;
     signature:string; generation:number; previousOffsets:number[];
-    measurements?: {basis:DrawingMeasurementBasis;unit:'meters'|'miles';metrics:DrawingMetrics|null};
+    measurementTags:string[];measurementWarnings:string[];
 }
 
 /** Shared pending text for a row, including duplicate parent/child representations. */
@@ -31,7 +31,7 @@ export class DrawingHelpersController {
     readonly changed=new Subject<void>();
     readonly highlightChanged=new Subject<void>();
     readonly focusRequested=new Subject<{key:string;field?:string}>();
-    readonly helpers:DrawingHelper[]=[];
+    helper?:DrawingHelper;
     highlight?:DrawingTarget;
     provisional?:{mapId:string;objectId:string;path:string;position:DrawingPosition};
     private draft?:FieldDraft;
@@ -39,11 +39,11 @@ export class DrawingHelpersController {
     private readonly cache=new Map<string,Promise<DrawingControlPage>>();
     private readonly subscription:Subscription;
     private activeId='';
-    private readonly selectedControls=new Map<string,{signature:string;handle?:DrawingHandle}>();
+    private selectedControl?:{signature:string;handle?:DrawingHandle};
     private selectedHandles:DrawingHandle[]=[];
     private alive=true;
     get busy():boolean {return !!this.applying;}
-    get hasOpen():boolean {return !!this.helpers.length;}
+    get hasOpen():boolean {return !!this.helper;}
     get draftError():string{return this.draft?.error??'';}
     get draftText():string{return this.draft?JSON.stringify({...this.draft.values,...(this.draft.text!==undefined?{text:this.draft.text}:{})}):'';}
     /** Keep a stale/hidden row recoverable when a structural edit removed its address. */
@@ -63,7 +63,7 @@ export class DrawingHelpersController {
         const key=JSON.stringify([mapId,objectId,revision,offset,targetPath]);
         let task=this.cache.get(key);
         if(!task) {
-            task=this.documents.sources.controls(mapId,{id:objectId,revision,offset,count:50,targetPath});
+            task=this.documents.sources.controls(mapId,{id:objectId,revision,offset,count:50,targetPath,measurements:true});
             this.cache.set(key,task);
             while(this.cache.size>24)this.cache.delete(this.cache.keys().next().value!);
             void task.catch(()=>{if(this.cache.get(key)===task)this.cache.delete(key);});
@@ -71,48 +71,33 @@ export class DrawingHelpersController {
         return task;
     }
 
-    /** Open every selected target without moving focus once per asynchronous page reply. */
+    /** Enter and first selection open the same single anchored helper. */
     openSelection(focus=true,field?:string):void {
         this.synchronize();
-        for(const target of this.documents.selection.targets)this.open(target);
-        const primary=this.documents.selection.primary;
-        if(focus&&primary)this.focusRequested.next({key:helperKey(primary),field});
+        const target=this.documents.selection.primary;if(!target)return;
+        this.open(target);
+        if(focus)this.focusRequested.next({key:helperKey(target),field});
     }
 
-    /** Add one expanded anchored surface; opening is a read, not an authoring edit. */
+    /** Opening is a bounded read; a new target retires the previous helper. */
     open(target:DrawingTarget):void {
-        target=helperTarget(target);
-        const key=drawingTargetKey(target);
-        if(this.helpers.some(item=>item.key===key))return;
+        target=helperTarget(target);const key=drawingTargetKey(target);
+        if(this.helper?.key===key)return;
+        this.dismiss();
         const helper:DrawingHelper={key,target,rows:[],revision:0,offset:0,nextOffset:null,kind:'',
-            title:target.kind==='object'?'Object':target.kind==='annotation'?'Label':target.kind==='curve'?'Curve control':target.kind==='segment'?'Edge':'Vertex',
-            anchor:target.position,error:'',loading:false,signature:'',generation:0,previousOffsets:[]};
-        this.helpers.push(helper);void this.load(helper);this.changed.next();
+            title:target.kind==='object'?'Object':target.kind==='annotation'?'Label':target.kind==='segment'?'Edge':'Vertex',
+            anchor:target.position,error:'',loading:false,signature:'',generation:0,previousOffsets:[],measurementTags:[],measurementWarnings:[]};
+        this.helper=helper;void this.load(helper);this.changed.next();
     }
 
-    /** Focus the selected physical control represented by a shared edge helper. */
-    focus(helper:DrawingHelper):void {
-        const primary=this.documents.selection.primary;
-        const target=primary&&helperKey(primary)===helper.key?primary:
-            this.documents.selection.targets.find(item=>helperKey(item)===helper.key);
-        if(target)this.documents.focusTarget(target);
-    }
+    /** Report the shared edge helper for its diamond and either curve control. */
+    isOpen(target:DrawingTarget):boolean{return this.helper?.key===helperKey(target);}
 
-    /** Automation and physical controls address the same canonical edge surface. */
-    dismissTarget(target:DrawingTarget):void {this.dismiss(helperKey(target));}
-    /** Report one shared helper consistently for its diamond and either curve control. */
-    isOpen(target:DrawingTarget):boolean {return this.helpers.some(helper=>helper.key===helperKey(target));}
-
-    /** Explicit dismissal discards shared unapplied text, retaining selection and accepted edits. */
+    /** Dismiss unapplied fields, retaining the selected target and accepted edits. */
     dismiss(key?:string):void {
-        if(!key){this.helpers.splice(0);this.cancel();}
-        else {
-            const helper=this.helpers.find(item=>item.key===key);
-            if(helper&&this.draft&&this.represents(helper.target,this.draft))this.cancel();
-            const index=this.helpers.findIndex(item=>item.key===key);
-            if(index>=0){++this.helpers[index].generation;this.helpers.splice(index,1);}
-        }
-        this.setHighlight();this.changed.next();
+        if(key&&this.helper?.key!==key)return;
+        if(this.helper)++this.helper.generation;
+        this.helper=undefined;this.cancel();this.setHighlight();this.changed.next();
     }
 
     /** Reset only pending fields; dirty text must never later apply from a hidden helper. */
@@ -124,12 +109,9 @@ export class DrawingHelpersController {
             (target.kind==='object'||target.path===draft.path||draft.row.targets.some(item=>item.path===target.path));
     }
 
-    /** Prevent a selection transition from hiding an unresolved field draft. */
-    guardSelection(target:DrawingTarget,mode:'replace'|'add'|'remove'|'toggle'):void {
-        const draft=this.draft;if(!draft||this.applying)return;
-        const removes=mode==='remove'||mode==='toggle'&&this.documents.selection.has(target);
-        if(mode==='replace'&&!this.represents(target,draft)||removes&&this.represents(target,draft))
-            throw new Error('Apply or reset the pending fields before changing this selection.');
+    /** Valid field edits commit before changing targets; invalid input remains visible. */
+    async prepareSelection(target:DrawingTarget):Promise<void>{
+        if(this.draft&&!this.represents(target,this.draft))await this.apply(this.draft.mapId);
     }
 
     /** Structured operations cannot silently discard a pending helper through tool quiescence. */
@@ -281,20 +263,16 @@ export class DrawingHelpersController {
     private synchronize():void {
         if(!this.alive)return;
         if(this.activeId!==this.documents.activeId) {
-            this.activeId=this.documents.activeId;this.dismiss();this.cache.clear();this.selectedControls.clear();
+            this.activeId=this.documents.activeId;this.dismiss();this.cache.clear();this.selectedControl=undefined;
         }
         const draft=this.draft;
         if(draft&&!this.applying&&this.documents.sources.sources.get(draft.mapId)?.summary.revision!==draft.revision) {
             draft.stale=true;draft.error=this.validate(draft);
         }
-        const selected=new Set(this.documents.selection.targets.map(helperKey));
-        for(let i=this.helpers.length-1;i>=0;--i)if(!selected.has(this.helpers[i].key)) {
-            const previous=this.helpers[i];++previous.generation;this.helpers.splice(i,1);
-            const object=this.documents.selection.targets.find(target=>target.mapId===previous.target.mapId&&target.objectId===previous.target.objectId&&target.kind==='object');
-            if(object)this.open(object);
-        }
+        const target=this.documents.selection.primary;
+        if(this.helper&&(!target||this.helper.key!==helperKey(target)))this.dismiss();
         this.refreshSelectedControls();
-        for(const helper of this.helpers)void this.load(helper);
+        if(this.helper)void this.load(this.helper);
         this.changed.next();
     }
 
@@ -304,12 +282,12 @@ export class DrawingHelpersController {
         if(revision===undefined)return;
         const signature=JSON.stringify([revision,helper.offset,helper.target.path]);
         if(helper.signature===signature)return;
-        helper.signature=signature;helper.loading=true;helper.error='';helper.measurements=undefined;
+        helper.signature=signature;helper.loading=true;helper.error='';helper.measurementTags=[];helper.measurementWarnings=[];
         const generation=++helper.generation;
         try {
             const page=await this.page(helper.target.mapId,helper.target.objectId,revision,helper.offset,helper.target.kind==='object'?'':helper.target.path);
-            if(!this.alive||generation!==helper.generation||!this.helpers.includes(helper))return;
-            helper.rows=page.entries;helper.revision=page.revision;helper.nextOffset=page.nextOffset;helper.kind=page.kind;helper.name=page.name;
+            if(!this.alive||generation!==helper.generation||this.helper!==helper)return;
+            helper.rows=page.entries;helper.revision=page.revision;helper.nextOffset=page.nextOffset;helper.kind=page.kind;helper.name=page.name;helper.measurementTags=page.measurementTags??[];helper.measurementWarnings=page.measurementWarnings??[];
             const row=page.entries[0];
             helper.anchor=helper.target.kind==='object'?helper.anchor??row?.position:
                 row?.targets.find(target=>target.path===helper.target.path)?.position??row?.position;
@@ -318,50 +296,33 @@ export class DrawingHelpersController {
         finally {if(generation===helper.generation){helper.loading=false;this.changed.next();}}
     }
 
-    /** Exact accepted values remain available on demand without per-frame semantic reads. */
-    async showMeasurements(helper:DrawingHelper,basis:DrawingMeasurementBasis):Promise<void> {
-        const generation=helper.generation;
-        try {
-            const branch=await this.documents.sources.branch(helper.target.mapId,{id:helper.target.objectId,revision:helper.revision,count:1,measurementBasis:basis});
-            if(!this.alive||generation!==helper.generation||!this.helpers.includes(helper))return;
-            const object=branch.object;
-            helper.measurements={basis,unit:object?.feature['erdblick:drawing']?.unit??'meters',metrics:object?.metrics??null};
-            this.changed.next();
-        }catch(error){this.documents.notify('measurements',String(error));}
-    }
-
-    /** Fetch selected child descriptors once per accepted revision, including while helpers are closed. */
+    /** Cache one selected child descriptor even while its helper is dismissed. */
     private refreshSelectedControls():void {
-        const targets=this.documents.selection.targets.filter(target=>target.kind!=='object');
-        const keys=new Set(targets.map(drawingTargetKey));
-        for(const key of this.selectedControls.keys())if(!keys.has(key))this.selectedControls.delete(key);
-        for(const target of targets) {
-            const key=drawingTargetKey(target),revision=this.documents.sources.sources.get(target.mapId)?.summary.revision;
-            if(revision===undefined)continue;
-            const signature=JSON.stringify([revision,target.path]);
-            if(this.selectedControls.get(key)?.signature===signature)continue;
-            const entry={signature,handle:this.selectedControls.get(key)?.handle};this.selectedControls.set(key,entry);
-            void this.page(target.mapId,target.objectId,revision,0,target.path).then(page=>{
-                if(!this.alive||this.selectedControls.get(key)!==entry)return;
-                const handle=page.entries.flatMap(row=>row.targets).find(handle=>handle.path===target.path);
-                entry.handle=handle?{...handle,mapId:target.mapId,objectId:target.objectId}:undefined;
-                this.publishSelectedControls();
-            }).catch(()=>{if(this.selectedControls.get(key)===entry){entry.handle=undefined;this.publishSelectedControls();}});
+        const target=this.documents.selection.primary;
+        if(!target||target.kind==='object'){
+            if(this.selectedControl){this.selectedControl=undefined;this.publishSelectedControl();}return;
         }
-        this.publishSelectedControls();
+        const revision=this.documents.sources.sources.get(target.mapId)?.summary.revision;if(revision===undefined)return;
+        const signature=JSON.stringify([drawingTargetKey(target),revision]);
+        if(this.selectedControl?.signature===signature)return;
+        const entry:{signature:string;handle?:DrawingHandle}={signature};this.selectedControl=entry;
+        void this.page(target.mapId,target.objectId,revision,0,target.path).then(page=>{
+            if(!this.alive||this.selectedControl!==entry)return;
+            const handle=page.entries.flatMap(row=>row.targets).find(handle=>handle.path===target.path);
+            entry.handle=handle?{...handle,mapId:target.mapId,objectId:target.objectId}:undefined;
+            this.publishSelectedControl();
+        }).catch(()=>{if(this.selectedControl===entry){entry.handle=undefined;this.publishSelectedControl();}});
     }
-    /** New descriptor arrays invalidate renderer caches only when their actual contents change. */
-    private publishSelectedControls():void {
-        const handles=[...this.selectedControls.values()].flatMap(entry=>entry.handle?[entry.handle]:[]);
-        if(handles.length===this.selectedHandles.length&&handles.every((handle,index)=>handle===this.selectedHandles[index]))return;
-        this.selectedHandles=handles;this.highlightChanged.next();
+    /** Reuse one stable handle array until the native descriptor changes. */
+    private publishSelectedControl():void{
+        this.selectedHandles=this.selectedControl?.handle?[this.selectedControl.handle]:[];this.highlightChanged.next();
     }
-    /** Secondary controls do not require a second complete editing-object transfer. */
-    handles():DrawingHandle[] {return this.selectedHandles;}
+    /** The renderer consumes a bounded descriptor, never another selection set. */
+    handles():DrawingHandle[]{return this.selectedHandles;}
 
     /** Release the optional field-writer registration and all pending UI resources. */
     destroy():void {
-        this.alive=false;this.subscription.unsubscribe();this.cache.clear();this.selectedControls.clear();this.selectedHandles=[];this.dismiss();
+        this.alive=false;this.subscription.unsubscribe();this.cache.clear();this.selectedControl=undefined;this.selectedHandles=[];this.dismiss();
         if(this.documents.fieldEditor===this)this.documents.fieldEditor=undefined;
         this.changed.complete();this.highlightChanged.complete();this.focusRequested.complete();
     }

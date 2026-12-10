@@ -116,6 +116,7 @@ private:
     };
     /** Cache only alternate metric presentation, once per accepted object revision. */
     nlohmann::json const& groundPresentation(Row const& row) const;
+    nlohmann::json const& groundShape(Row const& row) const;
     /** Unpublished native transaction; accepted filters/reads keep using the previous model. */
     struct Prepared {
         uint32_t revision;
@@ -148,6 +149,7 @@ private:
     std::optional<Prepared> prepared_;
     bool staging_ = false;
     DrawingShapeSession previewSession_;
+    DrawingShapeSession previewGroundSession_;
 };
 
 /** Pretty-print valid JSON without changing tokens; report a bounded-output fallback. */
@@ -158,7 +160,7 @@ nlohmann::json drawingMarkerDecorations(nlohmann::json const& paths, nlohmann::j
 /** Numeric dependency key, independent of display units, labels and creation placement. */
 nlohmann::json drawingShapeKey(nlohmann::json author, nlohmann::json const& ordinary, std::string const& basis = "physical");
 /** Derive display values from an immutable numeric result. */
-nlohmann::json drawingShapeDisplay(nlohmann::json const& value, nlohmann::json const& author, nlohmann::json const& paths = nullptr);
+nlohmann::json drawingShapeDisplay(nlohmann::json const& value, nlohmann::json const& author, nlohmann::json const& paths = nullptr, nlohmann::json const& alternate = nullptr);
 nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary = nullptr, std::string const& measurementBasis = "physical");
 /** Smooth freehand jitter and simplify controls within a captured physical error budget. */
 nlohmann::json filterDrawingStroke(nlohmann::json author, double toleranceMeters);

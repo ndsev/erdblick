@@ -6,7 +6,7 @@ for(const darkMode of ['off','on'] as const){
     test.describe(`drawing keyboard and layout with dark mode ${darkMode}`,()=>{
         // An 800x450 CSS viewport at DPR 2 exercises the effective layout of a 1600x900 display at 200%.
         test.use({actionTimeout:15000,darkMode,stateSnapshot:'location_navigation',stateSnapshotOnce:true,viewport:{width:800,height:450},deviceScaleFactor:2});
-        test('keeps one toolbar tab stop, fits options, and follows its split-view owner',async({page},testInfo)=>{
+        test('keeps one toolbar tab stop, fits options, and stays at the rightmost map edge across split views',async({page},testInfo)=>{
             await page.route(/\/sources(?:\?.*)?$/,async route=>route.fulfill({response:await route.fetch(),json:[]}));
             await navigateToStateSnapshotRoot(page);
             await startDrawing(page);
@@ -31,8 +31,8 @@ for(const darkMode of ['off','on'] as const){
             await expect(toolbar.getByTestId('drawing-status')).toHaveText(toolStatus);
             await addComparisonView(page);await closeLayerDialog(page);
             await toolbar.getByRole('button',{name:'Drawing options'}).click();await page.getByRole('menuitem',{name:'Dock at top-right',exact:true}).click();
-            const owner=page.getByTestId('mapViewContainer-0');
-            await expect.poll(async()=>{const view=(await owner.boundingBox())!,bar=(await toolbar.boundingBox())!;return bar.x>=view.x&&bar.x+bar.width<=view.x+view.width&&bar.y>=view.y&&bar.y+bar.height<=view.y+view.height;}).toBe(true);
+            const owner=page.locator('.viewer-layout');
+            await expect.poll(async()=>{const view=(await owner.boundingBox())!,bar=(await toolbar.boundingBox())!;return bar.x>=view.x&&bar.x+bar.width<=view.x+view.width-3*parseFloat(await toolbar.evaluate(el=>getComputedStyle(el).fontSize))+1&&bar.y>=view.y&&bar.y+bar.height<=view.y+view.height;}).toBe(true);
             const tray=page.getByTestId('drawing-objects-tray');
             await expect.poll(async()=>{const t=(await tray.boundingBox())!,b=(await toolbar.boundingBox())!;return t.width>=b.width-1;}).toBe(true);
             for(const corner of ['sw','se']){
@@ -46,7 +46,7 @@ for(const darkMode of ['off','on'] as const){
             await expect(tray.getByRole('button',{name:'Resize Objects tray',exact:true})).toBeInViewport({ratio:1});
             const first=(await toolbar.getByRole('button',{name:'Select / inspect',exact:true}).boundingBox())!,last=(await toolbar.getByRole('button',{name:'Close drawing toolbar',exact:true}).boundingBox())!;
             expect(Math.abs(first.y-last.y)).toBeLessThan(1);
-            const ownerUi=page.locator('map-view').filter({has:owner});
+            const ownerUi=page.locator('map-view').first();
             await setMapScalePreference(page,0,true);
             const scale=ownerUi.getByTestId('map-scale');
             const navigation=ownerUi.getByTestId('view-ui-container-0');

@@ -491,8 +491,8 @@ mapget::FeatureLayerFilterRequest filterRequest(Json const& value)
         channel.featureFields_ = raw.value("featureFields", std::vector<std::string>{});
         // Keep local height provenance alongside rendered geometry. Append the
         // projection so style expression slots retain their existing indices.
-        if (scope != "attribute" && !raw.contains("group") && std::ranges::find(channel.featureFields_, "attributes.drawing.heightState") == channel.featureFields_.end())
-            channel.featureFields_.push_back("attributes.drawing.heightState");
+        if(scope!="attribute"&&!raw.contains("group"))for(auto field:{"attributes.drawing.heightState","attributes.drawing.snapVertices"})
+            if(std::ranges::find(channel.featureFields_,field)==channel.featureFields_.end())channel.featureFields_.push_back(field);
         channel.entryFields_ = raw.value("entryFields", std::vector<std::string>{});
         channel.geometryTypes_ = raw.value("geometryTypes", uint32_t{0xffffffff});
         if (raw.contains("schemaId")) channel.schemaId_ = raw["schemaId"].get<std::string>();
@@ -746,13 +746,15 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
         renderedVertices+=row.derived->vertices;
         if(renderedVertices>MaxVertices)invalid(path,"maximum supported rendered geometry is 1,000,000 vertices");
         auto geometryType=authored ? row.geometry().value("type","") : feature["geometry"].is_object()?feature["geometry"].value("type",""):"";
+        row.feature=feature;
         if(recognized) {
             if(!feature["geometry"].is_null()&&row.derived->shape->at("geometry")!=feature["geometry"])
                 invalid(path,"Sampled geometry differs from its drawing controls. Update the controls, or convert to ordinary geometry before editing coordinates.");
             auto const markers=author.value("measurements",Json::object());
             Json const noMarkers=nullptr;
             auto display=drawingShapeDisplay(*row.derived->shape,author,
-                markers.value("enabled",true)&&markers.value("ticks",false)?row.markerPaths():noMarkers);
+                markers.value("enabled",true)&&markers.value("ticks",false)?row.markerPaths():noMarkers,
+                markers.value("enabled",true)&&markers.value("ground",true)&&!markers.empty()?groundShape(row):noMarkers);
             row.decorations=std::move(display["decorations"]);row.metrics=std::move(display["metrics"]);
             if(author.value("showSurfaceTriangles",false)&&!row.derived->mesh.empty()&&row.derived->edges.empty())
                 row.derived->edges=drawingSurfaceEdges(row.surface());
@@ -760,7 +762,7 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
                 row.metrics["warning"]="Surface fill unavailable at this extent or latitude. The physical area and XYZ boundary are retained.";
             if(author.contains("surface")&&author["surface"]!=row.surface())
                 invalid(path,"Surface samples or connectivity differ from the authoring controls. Use structured geometry edits to regenerate them.");
-        } else row.decorations=Json::array();
+        } else {row.decorations=Json::array();row.metrics=row.derived->shape->at("metrics");}
         compacted = compactDrawingFeature(feature) || compacted;
         row.feature = feature;
         std::string description;
@@ -809,20 +811,26 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(std::string const& t
     return result;
 }
 
+nlohmann::json const& DrawingSource::groundShape(Row const& row) const
+{
+    if(!row.derived->ground) {
+        row.derived->groundSession=std::make_shared<DrawingShapeSession>();
+        auto author=recognizedAuthoring(row.feature)?row.feature["erdblick:drawing"]:Json{{"version",2},{"kind","ordinary"}};
+        row.derived->ground=row.derived->groundSession->accepted(author,row.derived->authored?Json(nullptr):row.feature["geometry"],"ground");
+    }
+    return *row.derived->ground;
+}
+
 nlohmann::json const& DrawingSource::groundPresentation(Row const& row) const
 {
     if(row.ground.is_null()) {
+        auto const& shape=groundShape(row);
         if(recognizedAuthoring(row.feature)) {
-            if(!row.derived->ground) {
-                row.derived->groundSession=std::make_shared<DrawingShapeSession>();
-                row.derived->ground=row.derived->groundSession->accepted(row.feature["erdblick:drawing"],row.derived->authored?Json(nullptr):row.feature["geometry"],"ground");
-            }
             auto const& author=row.feature["erdblick:drawing"];
             auto markers=author.value("measurements",Json::object());
-            Json const noMarkers=nullptr;
-            row.ground=drawingShapeDisplay(*row.derived->ground,author,
-                markers.value("enabled",true)&&markers.value("ticks",false)?row.derived->groundSession->markerPaths():noMarkers);
-        } else row.ground={{"metrics",row.metrics},{"decorations",row.decorations}};
+            row.ground=drawingShapeDisplay(shape,author,
+                markers.value("enabled",true)&&markers.value("ticks",false)?row.derived->groundSession->markerPaths():Json(nullptr),*row.derived->shape);
+        } else row.ground={{"metrics",shape["metrics"]},{"decorations",Json::array()}};
     }
     return row.ground;
 }
@@ -873,10 +881,12 @@ mapget::PartitionFeatureLayer::Ptr DrawingSource::materialize(std::vector<Row> c
             }
             if(row.feature.value("erdblick:drawing",Json::object()).value("showSurfaceTriangles",false)) for(auto const& edge:row.derived->edges){
                 auto line=layer->at(i)->geom()->newGeometry(mapget::GeomType::Line,edge.size());
+                line->setName("drawing-surface-edge");
                 for(auto const& p:edge)line->append(p);
             }
         }
         auto drawing = row.value;
+        if(row.derived->authored&&row.feature.contains("erdblick:drawing"))drawing["snapVertices"]=row.feature["erdblick:drawing"].value("points",Json::array());
         drawing["recordId"] = std::to_string(row.id);
         drawing["ordinal"] = i + 1;
         // No mapget or simfil tagged JSON conventions apply to user property values.
@@ -977,7 +987,10 @@ void DrawingSource::stage(std::string const& text)
     try {
         auto type = request.at("type").get<std::string>();
         if (type == "objects") editObjects(request.at("request").dump());
-        else if (type == "replace") replace(request.at("text").get<std::string>());
+        else if (type == "replace") {
+            if (request.contains("checkpoint")) restore(request.at("text"), request.at("checkpoint"));
+            else replace(request.at("text").get<std::string>());
+        }
         else if (type == "description") editDescription(request.at("id"), request.at("description"));
         else if (type == "append") append(request.at("longitude"), request.at("latitude"), request.at("description"));
         else if (type == "join") join(request.at("ids").dump());
@@ -1034,10 +1047,20 @@ std::string DrawingSource::preview(std::string const& text)
     Json evaluated = {{"geometry",nullptr},{"decorations",Json::array()},
         {"metrics",{{"lengthMeters",0},{"perimeterMeters",0},{"areaSquareMeters",nullptr},{"anglesDegrees",Json::array()}}},
         {"stats",{{"evaluatedSegments",0},{"reusedSegments",0},{"presentationLimited",false}}}};
-    if (kind == "ordinary" || points.size() >= minimum)
-        evaluated = previewSession_.evaluate(author, ordinary, request.value("toleranceMeters", 0.02),
-            tail && author["kind"] == "polyline", visible, request.value("measurementBasis", "physical"));
-    else previewSession_.clear();
+    if (kind == "ordinary" || points.size() >= minimum) {
+        const auto tolerance=request.value("toleranceMeters",0.02);
+        const bool tailOnly=tail&&author["kind"]=="polyline";
+        evaluated=previewSession_.evaluate(author,ordinary,tolerance,tailOnly,visible,"physical");
+        auto policy=author.value("measurements",Json::object());
+        const bool needGround=request.value("measurementBasis","physical")=="ground" ||
+            (!policy.empty()&&policy.value("enabled",true)&&policy.value("ground",true));
+        Json ground=nullptr;
+        if(needGround)ground=previewGroundSession_.evaluate(author,ordinary,tolerance,tailOnly,visible,"ground");
+        const bool groundTicks=request.value("measurementBasis","physical")=="ground";
+        auto display=drawingShapeDisplay(evaluated,author,groundTicks&&!ground.is_null()?ground["markerPaths"]:evaluated["markerPaths"],ground);
+        evaluated["decorations"]=std::move(display["decorations"]);
+        if(groundTicks)evaluated["metrics"]=ground["metrics"];
+    } else {previewSession_.clear();previewGroundSession_.clear();}
     auto metrics = std::move(evaluated["metrics"]);
     metrics["measurementBasis"] = request.value("measurementBasis", "physical");
     metrics["tailMeters"] = tail ? metrics.value("lastSegmentMeters", 0.0) : 0.0;
@@ -1065,6 +1088,9 @@ std::string DrawingSource::preview(std::string const& text)
         row.properties["role"] = "cursor-segment";
         row.decorations = std::move(evaluated["decorations"]);
         row.metrics = metrics;
+        // Preview labels already contain both bases. Viewport filtering must not
+        // reinterpret the transient row as an ordinary feature without measurements.
+        row.ground = {{"metrics",metrics},{"decorations",row.decorations}};
         row.feature = {{"type","Feature"},{"geometry",row.geometry()},{"properties",row.properties}};
         row.value = {{"description",""},{"role","cursor-segment"},{"geometryType",row.geometry().is_null() ? "" : row.geometry().value("type","")},
                      {"position",nullptr},{"visible",true}};
@@ -1107,7 +1133,7 @@ std::string DrawingSource::checkpoint() const
 
 std::string DrawingSource::restore(std::string const& text, std::string const& checkpointText)
 {
-    if (revision_ != 1 || !rows_.empty()) invalid("Recovery", "requires a fresh source owner");
+    if (!staging_ && (revision_ != 1 || !rows_.empty())) invalid("Recovery", "requires a fresh source owner or a staged checkpoint rollback");
     if (text.size() > MaxBytes) invalid("Recovery", "maximum supported input is 32 MiB");
     static_cast<void>(Json(text).dump());
     auto state = parseJson(checkpointText);
@@ -1144,6 +1170,9 @@ std::string DrawingSource::restore(std::string const& text, std::string const& c
         for (auto id : archivedIds) if (!id || id >= next) invalid("Recovery", "invalid legacy identity watermark");
     }
     auto result = install(text, ids);
+    // A rollback restores row identities through the normal atomic publication.
+    // Keep the live owner's revision, ID watermark and history archives monotonic.
+    if (staging_) return result;
     legacyIdentities_ = std::move(legacy);
     objectIdentities_.insert(restored.begin(), restored.end());
     nextId_ = next;
@@ -1198,9 +1227,12 @@ std::string DrawingSource::object(std::string const& id, std::string const& meas
 {
     auto found = std::ranges::find_if(rows_, [&](Row const& row) { return std::to_string(row.id) == id; });
     if (found == rows_.end()) invalid("Object", "record no longer exists");
-    if (measurementBasis != "ground" && measurementBasis != "physical") invalid("Read", "Unknown measurement basis");
-    return Json{{"revision", revision_}, {"id", id}, {"feature", found->feature}, {"measurementBasis",measurementBasis},
-        {"metrics", measurementBasis == "ground" ? groundPresentation(*found)["metrics"] : found->metrics}, {"presentation", found->derived->presentation}}.dump();
+    if(measurementBasis!="ground"&&measurementBasis!="physical"&&measurementBasis!="both")invalid("Read","Unknown measurement basis");
+    Json result={{"revision",revision_},{"id",id},{"feature",found->feature},{"measurementBasis",measurementBasis},
+        {"metrics",measurementBasis=="both"?Json(nullptr):measurementBasis=="ground"?groundPresentation(*found)["metrics"]:found->metrics},
+        {"presentation",found->derived->presentation}};
+    if(measurementBasis=="both")result["metricsByBasis"]={{"ground",groundPresentation(*found)["metrics"]},{"physical",found->metrics}};
+    return result.dump();
 }
 
 std::string DrawingSource::branch(std::string const& text) const
@@ -1217,6 +1249,26 @@ std::string DrawingSource::branch(std::string const& text) const
     if (request.value("controls", false)) {
         auto page=drawingControlPage(found->feature, request);
         page["id"]=id;page["revision"]=revision_;
+        if(request.value("measurements",false)) {
+            // Reuse the map formatter, restricted to controls on this bounded helper page.
+            std::set<std::string> keys;
+            if(request.value("targetPath","").empty())keys.insert("summary");
+            for(auto const& row:page["entries"])for(auto const& key:row.value("measurementIds",Json::array()))keys.insert(key.get<std::string>());
+            page["measurementTags"]=Json::array();page["measurementWarnings"]=Json::array();
+            auto const& decorations=found->decorations;
+            size_t bytes=page.dump().size();
+            for(auto const& item:decorations)if(keys.contains(item.value("id","")))
+                for(auto const& tag:item.value("tags",Json::array())) {
+                    if(bytes+tag.dump().size()+1>63000)break;
+                    bytes+=tag.dump().size()+1;page["measurementTags"].push_back(tag);
+                }
+            const auto policy=found->feature.value("erdblick:drawing",Json::object()).value("measurements",Json::object());
+            if(!policy.empty()&&policy.value("enabled",true))for(auto basis:{"physical","ground"}) {
+                if(!policy.value(basis,true))continue;
+                auto const& metrics=std::string(basis)=="ground"?groundPresentation(*found)["metrics"]:found->metrics;
+                if(metrics.is_object()&&metrics.contains("warning"))page["measurementWarnings"].push_back(metrics["warning"]);
+            }
+        }
         return page.dump();
     }
     auto path = request.value("path", "");
@@ -1254,7 +1306,7 @@ std::string DrawingSource::branch(std::string const& text) const
     }
     if (path.empty()) {
         auto basis = request.value("measurementBasis", "physical");
-        if (basis != "ground" && basis != "physical") invalid("Read", "Unknown measurement basis");
+        if (basis != "ground" && basis != "physical" && basis != "both") invalid("Read", "Unknown measurement basis");
         auto const& basisMetrics = basis == "ground" ? groundPresentation(*found)["metrics"] : found->metrics;
         auto feature = Json{{"type", "Feature"}, {"properties", Json::object()},
             {"geometry", found->value.value("geometryType", "").empty() ? Json(nullptr) :
@@ -1299,21 +1351,17 @@ std::string DrawingSource::branch(std::string const& text) const
             }
             if (feature.dump().size() > 1048576) invalid("Edit", "handle data exceeds 1 MiB; use the paged coordinate helper");
         }
-        Json metrics = nullptr;
-        if (basisMetrics.is_object()) {
-            metrics = Json::object();
-            for (auto const& item : basisMetrics.items()) {
-                if (item.key() != "anglesDegrees") metrics[item.key()] = item.value();
-                else {
-                    metrics["angleCount"] = item.value().size();
-                    metrics["anglesDegrees"] = Json::array();
-                    for (size_t i = 0; i < std::min(item.value().size(), size_t{100}); ++i)
-                        metrics["anglesDegrees"].push_back(item.value()[i]);
-                }
+        auto boundedMetrics=[](Json const& input){
+            Json result=input;
+            if(result.is_object()&&result.contains("anglesDegrees")){
+                auto& angles=result["anglesDegrees"];result["angleCount"]=angles.size();
+                if(angles.size()>100)angles.erase(angles.begin()+100,angles.end());
             }
-        }
-        result["object"] = {{"id", id}, {"revision", revision_}, {"feature", feature}, {"metrics", metrics}, {"measurementBasis",basis},
-            {"presentation", found->derived->presentation}};
+            return result;
+        };
+        result["object"]={{"id",id},{"revision",revision_},{"feature",feature},{"metrics",basis=="both"?Json(nullptr):boundedMetrics(basisMetrics)},
+            {"measurementBasis",basis},{"presentation",found->derived->presentation}};
+        if(basis=="both")result["object"]["metricsByBasis"]={{"ground",boundedMetrics(groundPresentation(*found)["metrics"])},{"physical",boundedMetrics(found->metrics)}};
         if (request.value("editing", false)) {
             result["object"]["handles"] = drawingControlHandles(found->feature);
             if (result["object"].dump().size() > 1048576) invalid("Edit", "handle data exceeds 1 MiB; use the paged coordinate helper");

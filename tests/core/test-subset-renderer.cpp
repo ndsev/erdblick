@@ -1145,6 +1145,16 @@ rules:
     REQUIRE(picks[0]["featureId"] == "Road.1");
     REQUIRE(picks[0]["channelOrdinal"] == 0);
     REQUIRE(picks[0]["entryOrdinal"] == 0);
+    auto ranges=nlohmann::json::parse(renderer.renderBridgeResult()["pointCloudRanges"].get<std::string>());
+    REQUIRE(ranges.size()==1);CHECK(ranges[0]["recordCount"]==4);
+    TileSubsetLayer source(subset);
+    for(uint32_t ordinal=0;ordinal<4;++ordinal){
+        auto query=ranges[0];query["ordinal"]=ordinal;
+        auto point=nlohmann::json::parse(source.pointCloudPoint(query.dump()));
+        REQUIRE(point.size()==3);CHECK(point[2]==(ordinal==3?5:ordinal+1));
+    }
+    auto bad=ranges[0];bad["ordinal"]=4;CHECK_THROWS(source.pointCloudPoint(bad.dump()));
+    bad["ordinal"]=0;bad["sourceCount"]=6;CHECK(source.pointCloudPoint(bad.dump())=="null");
     auto const fineCount = renderer.pointCloudRenderedCount();
     renderer.resetForNextTile();
     renderer.setPointCloudPolicy(true, 4, 100, "points:1");

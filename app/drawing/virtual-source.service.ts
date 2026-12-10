@@ -192,7 +192,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     }
 
     /** Return bounded file-order rows without reparsing source in TypeScript. */
-    async object(mapId: string, id: string, measurementBasis: 'ground'|'physical' = 'physical') {
+    async object(mapId: string, id: string, measurementBasis: 'ground'|'physical'|'both' = 'physical') {
         const source = this.sources.get(mapId);
         if (!source) throw new Error('Drawing no longer exists.');
         return (await this.execute({type: 'object', mapId, id, measurementBasis}, source.preview)).object!;

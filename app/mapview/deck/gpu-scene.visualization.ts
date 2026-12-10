@@ -1,3 +1,4 @@
+import type {PointCloudSampleRange,PointCloudSampleLookup} from './tile-subset-layer-render.worker.protocol';
 /**
  * Retained render contributions and their GPU representation for one scene.
  * The current Deck view owns the scene lifetime; contribution replacement
@@ -52,6 +53,8 @@ interface ContributionEntry {
 interface InstalledSpan {
   store: GpuPrimitiveStore;
   range: GpuRecordRange;
+  sourceFirstRecord:number;
+  sourceMaterialKey:string;
 }
 
 interface InstalledContribution {
@@ -74,6 +77,8 @@ interface InstalledContribution {
   /** Targets whose marker, label and other matching rows have all been looked up in this revision. */
   indexedInteractionTargets?: Set<string>;
   snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
 }
@@ -106,6 +111,8 @@ interface ReservedContribution {
   mapTileKey: string;
   styleOrder: number;
   snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
   installed: boolean;
@@ -133,6 +140,8 @@ export interface GpuSceneContributionInput {
   styleOrder: number;
   lod: number;
   snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick?: GpuScenePickResolver;
   findPickReferences?: GpuScenePickFinder;
 }
@@ -688,7 +697,7 @@ export class GpuScene {
           mapTileKey: input.mapTileKey,
           styleOrder: input.styleOrder,
           presentationDomain: input.presentationDomain ?? "map",
-          snapGeometry: input.snapGeometry,
+          snapGeometry: input.snapGeometry,cloudRanges:input.cloudRanges,cloudPoint:input.cloudPoint,
           resolvePick: input.resolvePick ?? NO_RESOLVED_PICK,
           findPickReferences: input.findPickReferences ?? NO_PICK_REFERENCES,
           installed: false,
@@ -860,7 +869,7 @@ export class GpuScene {
               labels: [],
               pickTables: [],
               resolvedPickIndices: [],
-              snapGeometry: reserved.snapGeometry,
+              snapGeometry: reserved.snapGeometry,cloudRanges:reserved.cloudRanges,cloudPoint:reserved.cloudPoint,
               resolvePick: reserved.resolvePick,
               findPickReferences: reserved.findPickReferences,
             },
@@ -887,7 +896,8 @@ export class GpuScene {
             this._revision += 1;
             this.requestRedraw("GPU material buffer replaced");
           }
-          item.installed.spans.push({ store, range });
+          const sourceFirstRecord=item.installed.spans.filter(span=>span.store===store).reduce((sum,span)=>sum+span.range.recordCount,0);
+          item.installed.spans.push({store,range,sourceFirstRecord,sourceMaterialKey:stream.materialKey.toString()});
           const firstByte = span.firstRecord * stream.recordStride;
           store.write(
             range,
@@ -1187,6 +1197,31 @@ export class GpuScene {
   snapGeometry(globalPickIndex: number): string {
     const owned = this.ownedSnapPick(globalPickIndex);
     return owned?.installed.snapGeometry?.(owned.record) ?? '[]';
+  }
+
+  /** Small material windows for a second, sample-ordinal pick pass. */
+  cloudSampleStores(globalPickIndex:number):{key:bigint;first:number;end:number}[]{
+    const owned=this.ownedSnapPick(globalPickIndex);if(!owned)return [];
+    const ranges=owned.installed.cloudRanges?.().filter(range=>range.channelOrdinal===owned.record.channelOrdinal&&range.entryOrdinal===owned.record.entryOrdinal&&range.endpointRole===owned.record.endpointRole)??[];
+    const stores=new Map<bigint,{key:bigint;first:number;end:number}>();
+    for(const span of owned.installed.spans){
+      if(!ranges.some(range=>range.materialKey===span.sourceMaterialKey&&range.firstRecord<span.sourceFirstRecord+span.range.recordCount&&range.firstRecord+range.recordCount>span.sourceFirstRecord))continue;
+      const key=span.store.materialKey,previous=stores.get(key),first=span.range.firstRecord,end=first+span.range.recordCount;
+      stores.set(key,{key,first:Math.min(previous?.first??first,first),end:Math.max(previous?.end??end,end)});
+    }
+    return [...stores.values()];
+  }
+
+  /** Resolve one GPU ordinal against the still-installed contribution and source generation. */
+  async cloudSample(globalPickIndex:number,materialKey:bigint,record:number):Promise<[number,number,number]|undefined>{
+    const owned=this.ownedSnapPick(globalPickIndex);if(!owned)return undefined;
+    const span=owned.installed.spans.find(span=>span.store.materialKey===materialKey&&record>=span.range.firstRecord&&record<span.range.firstRecord+span.range.recordCount);
+    if(!span)return undefined;
+    const sourceRecord=span.sourceFirstRecord+record-span.range.firstRecord;
+    const range=owned.installed.cloudRanges?.().find(range=>range.materialKey===span.sourceMaterialKey&&range.channelOrdinal===owned.record.channelOrdinal&&range.entryOrdinal===owned.record.entryOrdinal&&range.endpointRole===owned.record.endpointRole&&sourceRecord>=range.firstRecord&&sourceRecord<range.firstRecord+range.recordCount);
+    if(!range)return undefined;
+    const position=await owned.installed.cloudPoint?.({...range,ordinal:sourceRecord-range.firstRecord});
+    return this.ownedSnapPick(globalPickIndex)?.installed===owned.installed?position:undefined;
   }
 
   /** Immutable publication identity; unrelated previews must not invalidate snap geometry. */
