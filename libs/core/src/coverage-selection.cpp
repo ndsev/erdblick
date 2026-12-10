@@ -47,7 +47,8 @@ std::vector<mapget::TileId> selectCoverageTiles(
             {vp.west, vp.south, vp.west + vp.width, vp.south + vp.height}, level))
         enqueue(range, coverage == nullptr);
     std::vector<std::pair<double, mapget::TileId>> selected;
-    selected.reserve(limit);
+    // A search limit can exceed a million even for a viewport containing a single tile.
+    // Grow with admitted tiles so sparse searches retain only the space they use.
     auto cutoff = std::numeric_limits<double>::infinity();
     while (!pending.empty() && pending.top().score <= cutoff) {
         auto node = pending.top(); pending.pop();

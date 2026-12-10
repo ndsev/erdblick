@@ -239,7 +239,7 @@ export class MapDataService implements AppActionContributor {
 
     /** Native metadata is the only authority for proven spatial exclusions. */
     permitsSpatialTile(mapId: string, layerId: string, tileId: number, policy: SpatialExtentPolicy): boolean {
-        return !(policy.maps[mapId] ?? policy.defaultLimit) ||
+        return tileId === 0 || !(policy.maps[mapId] ?? policy.defaultLimit) ||
             this.tileLayerParser.permitsCoverageTile(mapId, layerId, tileId);
     }
 
@@ -1302,17 +1302,14 @@ export class MapDataService implements AppActionContributor {
 
     /** Returns every map that could expose source-data for a tile id at the matching level. */
     findSourceDataMapsForTileId(tileId: number, viewId?: string): Array<{ id: string, name: string }> {
-        const level = coreLib.getTileLevel(tileId);
+        const level = tileId === 0 ? null : coreLib.getTileLevel(tileId);
         const policy = this.spatialRequestContextForViewId(viewId).policy;
         const result: Array<{ id: string, name: string }> = [];
         for (const mapInfo of this.maps.maps.values()) {
             for (const layerInfo of mapInfo.layers.values()) {
-                if (layerInfo.type != "SourceData" || layerInfo.info.serviceMetadata) {
-                    continue;
-                }
-                if (layerInfo.info.zoomLevels.length && !layerInfo.info.zoomLevels.includes(level)) {
-                    continue;
-                }
+                if (layerInfo.type !== "SourceData") continue;
+                const metadata = layerInfo.info.serviceMetadata ?? layerInfo.id.startsWith("Metadata-");
+                if (metadata !== (level === null) || (level !== null && !layerInfo.supportsLevel(level))) continue;
                 if (!this.permitsSpatialTile(mapInfo.id, layerInfo.id, tileId, policy)) continue;
                 result.push({ id: mapInfo.id, name: mapInfo.displayLabel });
                 break;
@@ -1325,17 +1322,11 @@ export class MapDataService implements AppActionContributor {
     findLayersForMapId(mapId: string, isMetadata: boolean = false) {
         const map = this.maps.maps.get(mapId);
         if (map) {
-            const prefix = isMetadata ? "Metadata" : "SourceData";
-            const dataLayers = new Set<string>();
-            for (const layer of map.layers.values()) {
-                if (layer.type === "SourceData" && layer.id.startsWith(prefix)) {
-                    dataLayers.add(layer.id);
-                }
-            }
-            return [...dataLayers].map(layerId => ({
-                id: layerId,
-                name: map.layers.get(layerId)?.labelIsSet ? map.layers.get(layerId)!.displayLabel
-                    : this.layerNameForSourceDataLayerId(layerId, isMetadata)
+            return [...map.layers.values()].filter(layer => layer.type === "SourceData" &&
+                (layer.info.serviceMetadata ?? layer.id.startsWith("Metadata-")) === isMetadata
+            ).map(layer => ({
+                id: layer.id,
+                name: layer.labelIsSet ? layer.displayLabel : this.layerNameForSourceDataLayerId(layer.id, isMetadata)
             })).sort((a, b) => a.name.localeCompare(b.name));
         }
         return [];

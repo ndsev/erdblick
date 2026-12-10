@@ -34,6 +34,45 @@ describe("spatial extent ownership and native boundary", () => {
         registry.ngOnDestroy();
     });
 
+    it("uses the same sparse auto level in the row and search, then freezes it on switching to manual", () => {
+        const registry = testPersistence(), owners = new StateOwners(registry);
+        const source = new MapTreeNode({mapId: "Zenrin", layers: {Road: {
+            layerId: "Road", type: "Features", zoomLevels: [14, 13, 10, 8, 6, 4]
+        }}} as never);
+        const layer = source.layers.get("Road")!;
+        layer.viewConfig = [{visible: true, level: 9, autoLevel: true}];
+        owners.data.maps.maps.set(source.id, source);
+        const view = owners.views.viewStateFor(0)!;
+        const effective = () => owners.views.getEffectiveMapLayerLevel(0, "Zenrin", "Road");
+        for (const [altitude, expected] of [[20_000, 13], [1_200, 14], [120_000, 10]]) {
+            view.canonicalCameraAltitudeMeters.set(altitude);
+            expect(effective()).toBe(expected);
+            expect(owners.views.autoSearchTileLevel(0, "Zenrin", "Road")).toBe(expected);
+        }
+        owners.views.setMapLayerAutoLevel(0, "Zenrin", "Road", false);
+        expect(layer.viewConfig[0]).toMatchObject({level: 10, autoLevel: false});
+        view.canonicalCameraAltitudeMeters.set(1200);
+        expect(effective()).toBe(10);
+        owners.views.setMapLayerLevel(0, "Zenrin", "Road", 11, true);
+        expect(effective()).toBe(13);
+        registry.ngOnDestroy();
+    });
+
+    it("opens service metadata at zero and keeps spatial SourceData on its reported levels", () => {
+        const registry = testPersistence(), owners = new StateOwners(registry);
+        const layers = {
+            Registry: {layerId: "Registry", type: "SourceData", serviceMetadata: true},
+            "Metadata-Road": {layerId: "Metadata-Road", type: "SourceData", serviceMetadata: false, zoomLevels: [13]}
+        };
+        owners.data.maps.maps.set("Supplier", new MapTreeNode({mapId: "Supplier", layers} as never));
+        expect(owners.data.findLayersForMapId("Supplier", true).map(layer => layer.id)).toEqual(["Registry"]);
+        expect(owners.data.findLayersForMapId("Supplier").map(layer => layer.id)).toEqual(["Metadata-Road"]);
+        expect(owners.data.findSourceDataMapsForTileId(0).map(map => map.id)).toEqual(["Supplier"]);
+        expect(owners.data.findSourceDataMapsForTileId(coreLib.getTileIdFromPosition(10, 48, 13))).toHaveLength(1);
+        expect(owners.data.findSourceDataMapsForTileId(coreLib.getTileIdFromPosition(10, 48, 12))).toEqual([]);
+        registry.ngOnDestroy();
+    });
+
     it("round-trips map preferences through the shared URL codec", () => {
         const registry = testPersistence(), owners = new StateOwners(registry);
         owners.viewSettings.addView("0");
@@ -87,6 +126,8 @@ describe("spatial extent ownership and native boundary", () => {
                     }}}
             }])));
             const vp = {west: 9, south: 9, width: 2, height: 2, camPosLon: 10.05, camPosLat: 10, orientation: 0};
+            expect(parser.permitsCoverageTile("Scoped", "Road", 0)).toBe(true);
+            expect(parser.coverageRegion("Scoped", "Road", 0)).toBe(-1);
             expect(parser.permitsCoverageTile("Scoped", "Road", inside)).toBe(true);
             expect(parser.permitsCoverageTile("Scoped", "Road", outside)).toBe(false);
             expect(parser.selectCoverageTileIds("Scoped", "Road", vp, 13, 20, true)).toEqual([inside]);
@@ -180,7 +221,7 @@ describe("spatial extent ownership and native boundary", () => {
         const view = {viewport: {...viewport}};
         const service = Object.assign(Object.create(SearchService.prototype), {
             spatialSearchScopes: new Map(), viewSettings: {viewIds: ["0"]},
-            viewState: {viewVisualizationState: [view]}, mapInfo: {tileLayerParser: {selectCoverageTileIds: select}}
+            viewState: {viewVisualizationState: [view]}, mapInfo: {maps: {getFeatureLayer: () => undefined}, tileLayerParser: {selectCoverageTileIds: select}}
         }) as SearchService;
         const definition = {...createFeatureSearchStateEntry({id: "s", query: "true", autoUpdate: false}),
             concreteScope: "feature", backendQuery: "true", resultFields: [], selectedTileLevels: [13]} as const;
@@ -237,7 +278,7 @@ describe("spatial extent presentation", () => {
         });
         const update = () => {overlay.scheduleUpdate(); frames.shift()!(0);};
         update();
-        expect(overlay.label(1.1, 0)).toBe("Map · Spatial extent · Level 13");
+        expect(overlay.label(1.1, 0)).toBe("Map · Coverage · Level 13");
         expect(overlay.label(1.9, 0)).not.toBeNull();
         expect(region).toHaveBeenCalledTimes(1);
         expect(bounds).not.toHaveBeenCalled();

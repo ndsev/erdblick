@@ -22,5 +22,5 @@ export type SpatialExtentBounds = [number, number, number, number];
 
 /** Known spatial exclusion is a terminal user-visible state, distinct from missing data. */
 export class OutsideSpatialExtentError extends Error {
-    constructor() { super("Outside spatial extent"); this.name = "OutsideSpatialExtentError"; }
+    constructor() { super("Outside map coverage"); this.name = "OutsideSpatialExtentError"; }
 }

@@ -171,7 +171,7 @@ export function layerPresetNode(layer: LayerTreeNode): LayerPresetNode | undefin
 export class LayerTreeNode {
     id: string;
     type: string;
-    info: LayerInfoItem;
+    info: LayerInfoItem & {zoomLevels: number[]; zoomLevelsKnown: boolean};
     displayLabel: string;
     labelIsSet: boolean;
     mapId: string;
@@ -182,13 +182,27 @@ export class LayerTreeNode {
 
     /** Wraps raw layer metadata into the structure consumed by the map tree. */
     constructor(layerInfo: LayerInfoItem, mapId: string) {
-        this.info = layerInfo;
+        const zoomLevels = [...new Set(layerInfo.zoomLevels ?? [])].sort((a, b) => a - b);
+        this.info = {...layerInfo, zoomLevels, zoomLevelsKnown: layerInfo.zoomLevelsKnown ?? zoomLevels.length > 0};
         this.mapId = mapId;
         this.id = layerInfo.layerId;
         this.displayLabel = layerInfo.layerLabel?.trim() || this.id;
         this.labelIsSet = !!layerInfo.layerLabel?.trim();
         this.key = `${mapId}/${layerInfo.layerId}`;
         this.type = layerInfo.type;
+    }
+
+    supportsLevel(level: number): boolean {
+        return !this.info.zoomLevelsKnown || this.info.zoomLevels.includes(level);
+    }
+
+    /** At a gap, step to the next listed level in the user's direction of travel. */
+    manualLevel(requested: number, increasing = false): number {
+        const levels = this.info.zoomLevels;
+        if (!levels.length || !this.info.zoomLevelsKnown) return requested;
+        return increasing
+            ? (levels.find(level => level >= requested) ?? levels[levels.length - 1])
+            : (levels.findLast(level => level <= requested) ?? levels[0]);
     }
 }
 
@@ -202,7 +216,7 @@ export class MapTreeNode {
     key: string;
     onlyFeatureLayers: LayerTreeNode[];
     layers: Map<string, LayerTreeNode> = new Map();
-    expanded: boolean = true;
+    expanded?: boolean;
     visible: boolean[] = [];  // This is an array, because the values are stored per MapView.
     mapPresets: MapPresetDefinition[] = [];
     mapPresetOptions: Array<{ label: string; value: string }> = [{ label: "Custom options", value: NO_PRESET_ID }];
@@ -228,28 +242,13 @@ export class MapTreeNode {
 
     /**
      * Recomputes per-view map visibility from the child layer switches.
-     * The tree uses this aggregate state for parent checkboxes and auto-collapse.
+     * The parent checkbox reflects whether any child is enabled in the view.
      */
     updateVisibilityFromChildren(numViews: number) {
-        // Set the visibility state for this map node for each view,
-        // based on the view config state of the layers. We must assume
-        // that all layers have the same number of view config entries.
-        if (!this.children.length) {
-            this.visible = Array.from({ length: numViews }, () => false);
-            return;
-        }
-        this.visible = Array.from({ length: numViews }, () => false);
-        for (const child of this.children) {
-            if (child.type === "SourceData") {
-                continue;
-            }
-            console.assert(child.viewConfig.length === numViews);
-            this.visible = this.visible.map((v, i) => v || child.viewConfig[i].visible);
-        }
-        // Collapse the node automatically if it does not contain active children
-        if (this.expanded) {
-            this.expanded = this.visible.some(v => v);
-        }
+        this.visible = Array.from({length: numViews}, (_, index) =>
+            this.onlyFeatureLayers.some(layer => layer.viewConfig[index]?.visible));
+        // Start active maps open. Subsequent visibility changes preserve the user's expansion.
+        this.expanded ??= this.visible.some(Boolean);
     }
 
     /** Iterates every feature layer below this map node. */
@@ -315,6 +314,7 @@ export interface MapTreeViewNode {
     viewConfig?: LayerViewConfig[];
     value?: Array<boolean | number | string>;
     canFocus?: boolean;
+    rowPreset?: MapTreeViewNode;
     hasIncompleteSpatialExtent?: boolean;
 }
 
@@ -722,9 +722,7 @@ export class MapLayerTree {
         let defaultVisibility = true;
         for (const mapOrGroupItem of this.nodes) {
             for (const featureLayer of mapOrGroupItem.allFeatureLayers()) {
-                const defaultLevel = featureLayer.info.zoomLevels.length
-                    ? featureLayer.info.zoomLevels[0]
-                    : undefined;
+                const defaultLevel = featureLayer.info.zoomLevels[0];
                 featureLayer.viewConfig = this.layerState.materializeLayerDefaults(
                     featureLayer.mapId,
                     featureLayer.info.layerId,

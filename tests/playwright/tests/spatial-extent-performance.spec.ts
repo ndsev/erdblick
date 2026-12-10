@@ -1,5 +1,5 @@
 import {expect, test} from '../fixtures/test';
-import {closeLayerDialog, navigateToStateSnapshotRoot, openLayerDialog, openMainMenu} from '../utils/ui-helpers';
+import {closeLayerDialog, navigateToStateSnapshotRoot, openLayerDialog, openMainMenu, resizeMapsPanel} from '../utils/ui-helpers';
 
 /** Test-only instrumentation; native APIs and ordinary controls remain the production ones. */
 interface SpatialProbe {
@@ -50,6 +50,9 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
         contentType: 'application/json'
     });
     await openLayerDialog(page);
+    await resizeMapsPanel(page, 850);
+    const mapRow = page.getByTestId('map-tree-0').locator('.map-tree-row').first();
+    await mapRow.hover();
     const settings = page.getByRole('button', {name: `Map configuration for ${mapId}`, exact: true});
     await expect(settings).toBeVisible();
     await settings.click();
@@ -89,7 +92,7 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
     // Thirty settings activations plus Maps, filtering and outside
     // menus exercise the actual Angular template with a closed or open popover.
     for (let index = 0; index < 15; ++index) {
-        await settings.hover();
+        await mapRow.hover();
         await settings.click();
         await expect(page.getByTestId('map-spatial-options')).toBeVisible();
         await settings.click();
@@ -126,7 +129,8 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
         probe.calls = {}; probe.elapsedMs = {}; probe.recording = true;
         performance.mark('spatial-explicit-focus-start');
     });
-    await page.getByTestId('map-tree-0').getByRole('button', {name: 'center_focus_strong', exact: true}).first().click();
+    await mapRow.hover();
+    await mapRow.getByRole('button', {name: `Focus on ${mapId}`, exact: true}).click();
     const focus = await page.evaluate(() => {
         performance.mark('spatial-explicit-focus-end');
         const probe = window.spatialExtentProbe!;
@@ -141,7 +145,8 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
         probe.calls = {}; probe.elapsedMs = {}; probe.recording = true;
         performance.mark('spatial-cached-focus-start');
     });
-    await page.getByTestId('map-tree-0').getByRole('button', {name: 'center_focus_strong', exact: true}).first().click();
+    await mapRow.hover();
+    await mapRow.getByRole('button', {name: `Focus on ${mapId}`, exact: true}).click();
     const cached = await page.evaluate(() => {
         performance.mark('spatial-cached-focus-end');
         const probe = window.spatialExtentProbe!;

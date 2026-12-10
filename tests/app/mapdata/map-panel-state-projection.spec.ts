@@ -92,6 +92,7 @@ function fixture() {
 describe("map panel owner projections", () => {
     it("projects coverage status for hidden layers and fetches geometry only on Focus activation", async () => {
         const test = fixture();
+        test.metadata.layers['Roads'].zoomLevels = [8, 9, 13];
         test.metadata.layers['Roads'].spatialExtent = [{bounds: [10, 40, 11, 41]}];
         test.metadata.layers['Roads'].coverageComplete = false;
         const reload = async () => {

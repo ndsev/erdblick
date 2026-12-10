@@ -455,7 +455,7 @@ export class JumpTargetService implements AppActionContributor {
             return;
         }
         const selectThisFeature = extRefsResolved.responses[0].find(candidate => this.tileStream.permitsFeatureKey(candidate.tileId, context));
-        if (!selectThisFeature) { this.messageService.showError("Outside spatial extent"); return; }
+        if (!selectThisFeature) { this.messageService.showError("Outside map coverage"); return; }
 
         // Set feature-to-select on MapService.
         const featureId = `${selectThisFeature.typeId}.${selectThisFeature.featureId.filter((_, index) => index % 2 === 1).join('.')}`;

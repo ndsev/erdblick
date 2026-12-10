@@ -291,22 +291,6 @@
     min-width: 0;
     min-height: 1.82em;
 
-    &:hover {
-      &.map-layer-row {
-        grid-template-columns: minmax(0, 1fr) max-content;
-      }
-
-      .tree-node-controls {
-        display: flex;
-        opacity: 1;
-        transition: opacity 0.25s;
-      }
-
-      .level-indicator {
-        display: none;
-      }
-    }
-
     .map-tree-title,
     .layer-tree-title {
       display: flex;
@@ -339,113 +323,74 @@
       }
     }
 
-    .level-indicator {
-      display: block;
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      margin: 0;
-      order: 2;
-      width: 2em;
-      flex: 0 0 2em;
-      text-align: center;
-      height: 1.55em;
-      padding: 0;
-    }
+  }
 
-    .tree-node-controls {
-      display: none;
-      align-items: center;
-      gap: 0.25em;
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      width: max-content;
-      flex: 0 0 auto;
-      justify-content: flex-end;
+  .map-tree-row, .map-layer-row {
+    // At narrow widths names can elide. A fully visible name stops growing.
+    grid-template-columns: fit-content(58%) minmax(0, 1fr);
+  }
+
+  .row-control-space {
+    container: map-row / inline-size;
+    min-width: 0;
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .row-controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.25em;
+    min-width: 0;
+
+    .row-preset {
+      flex: 1 1 0;
       min-width: 0;
-      opacity: 0;
-      transition: opacity 0s;
-
-      button {
-        width: 1.45rem;
-        height: 1.45rem;
-        box-shadow: none;
-      }
-
-      p-button {
-        line-height: 0;
-      }
-
-      input {
-        margin: 0;
-        border-radius: 0;
-        width: 2em;
-        text-align: center;
-        height: 1.45rem;
-        padding: 0;
-      }
-
-      .p-inputnumber-button {
-        width: 1.45rem;
-        text-align: center;
-        height: 1.45rem;
-        font-size: 0.9em;
-        padding: 0;
-      }
-
-      .p-inputnumber-decrement-button {
-        border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius);
-      }
-
-      .p-inputnumber-increment-button {
-        border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0;
-      }
+      max-width: 18rem;
     }
 
-    .map-controls {
-      display: flex;
-      gap: 0.25em;
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      width: auto;
-      flex: 0 0 auto;
-      justify-content: flex-end;
+    .p-select-label { padding: 0.2em 0.4em; font-size: 0.9em; }
 
-      .map-preset-select {
-        flex: 1 1 7em;
-        min-width: 5em;
-      }
-
-      .p-select-label {
-        font-size: 0.9em;
-        padding-block: 0.2em;
-      }
-
-      button {
-        width: 1.55em;
-        height: 1.55em;
-        box-shadow: none;
-      }
+    button, .p-inputnumber-input {
+      height: 1.55rem;
+      padding: 0 0.25rem;
+      box-shadow: none;
     }
+    .p-button-icon-only { width: 1.55rem; }
+    .p-inputnumber-input { width: 2.3em; text-align: center; }
+    .p-inputnumber-button { width: 1.5em; }
   }
 
-  .map-tree-row {
-    grid-template-columns: minmax(0, 1fr) max-content;
+  .row-quick-actions { display: none; visibility: hidden; }
+
+  .flex-container:is(:hover, :focus-within) .row-quick-actions {
+    visibility: visible;
   }
 
-  .map-tree-row.has-map-presets {
-    grid-template-columns: minmax(0, 1fr) minmax(8em, 13em);
+  // The menu itself is a keyboard entry point even on an otherwise inactive row.
+  .row-actions-trigger { opacity: 0; }
+  .flex-container:is(:hover, :focus-within) .row-actions-trigger { opacity: 1; }
 
-    .map-controls {
-      width: min(13em, 45vw);
-      flex: 0 1 13em;
-    }
+  @media (hover: none) {
+    .row-actions-trigger { opacity: 1; }
   }
 
-  .map-layer-row {
-    grid-template-columns: minmax(0, 1fr) 2em;
+  .level-indicator {
+    min-width: 2em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    color: var(--p-text-muted-color);
+  }
+
+  @container map-row (min-width: 15rem) {
+    .map-controls .row-quick-actions { display: flex; gap: 0.25em; }
+  }
+
+  @container map-row (min-width: 21rem) {
+    .layer-controls .row-quick-actions { display: flex; align-items: center; gap: 0.25em; }
+    // The editable level occupies the indicator's place once the row is active.
+    .flex-container:is(:hover, :focus-within) .level-indicator { display: none; }
   }
 
   .map-group-row {
@@ -502,4 +447,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+}
+
+
+.map-coverage-settings {
+  display: grid;
+  gap: 0.65rem;
+  max-width: 22rem;
+  label { display: flex; align-items: center; gap: 0.5rem; }
 }

@@ -114,7 +114,6 @@ const cameraValueSchema = z.strictObject({
  */
 @Injectable({ providedIn: "root" })
 export class MapViewService implements AppActionContributor {
-    private static readonly AUTO_LAYER_LEVEL_MAX_VISIBLE_TILES = 64;
     private static readonly SEARCH_COVERAGE_TILE_LIMIT = 1 << 20;
 
     readonly viewStateChanged = new Subject<ViewRecalculationReason | string>();
@@ -345,8 +344,7 @@ export class MapViewService implements AppActionContributor {
         const state = this.viewVisualizationState[viewIndex];
         state.viewport = viewport;
         if (Number.isFinite(canonicalCameraAltitudeMeters)) {
-            state.canonicalCameraAltitudeMeters =
-                Number(canonicalCameraAltitudeMeters);
+            state.canonicalCameraAltitudeMeters.set(Number(canonicalCameraAltitudeMeters));
         }
         if (Number.isFinite(metersPerPixel)) {
             state.metersPerPixel = Number(metersPerPixel);
@@ -370,7 +368,7 @@ export class MapViewService implements AppActionContributor {
             state.recalculateTileIds(
                 tileLimit,
                 this.visibleFeatureLevelsInView(viewIndex),
-                state.canonicalCameraAltitudeMeters ??
+                state.canonicalCameraAltitudeMeters() ??
                 this.state.cameraViewDataState
                     .getValue(viewIndex).destination.alt
             );
@@ -405,7 +403,7 @@ export class MapViewService implements AppActionContributor {
     /** Return the canonical density shared by planning and GPU presentation LOD. */
     private styleVisibleTileCount(viewIndex: number, level: number): number {
         const state = this.viewVisualizationState[viewIndex];
-        const altitude = state?.canonicalCameraAltitudeMeters ??
+        const altitude = state?.canonicalCameraAltitudeMeters() ??
             this.state.cameraViewDataState
                 .getValue(viewIndex).destination.alt;
         return state?.canonicalVisibleTileCountPerLevel.get(level) ??
@@ -448,8 +446,9 @@ export class MapViewService implements AppActionContributor {
         const cached = state.layerTileSelections.get(key);
         if (cached && cached.viewport === state.viewport && cached.limit === limit &&
             cached.generation === generation && cached.restrict === restrict) return cached;
-        const tiles = this.mapInfo.tileLayerParser.selectCoverageTileIds(
-            mapId, layerId, state.viewport, level, limit, restrict) as number[];
+        const layer = this.mapInfo.maps.getFeatureLayer(mapId, layerId);
+        const tiles = layer && layer.info.partitionKind !== "object" && !layer.supportsLevel(level) ? [] :
+            this.mapInfo.tileLayerParser.selectCoverageTileIds(mapId, layerId, state.viewport, level, limit, restrict) as number[];
         const selection = {viewport: state.viewport, limit, generation, restrict, tiles, membership: new Set(tiles)};
         state.layerTileSelections.set(key, selection);
         return selection;
@@ -677,15 +676,16 @@ export class MapViewService implements AppActionContributor {
     }
 
     /** Persists an explicit layer level for one view and refreshes visible tiles. */
-    setMapLayerLevel(viewIndex: number, mapId: string, layerId: string, level: number) {
-        this.mapInfo.setMapLayerLevel(viewIndex, mapId, layerId, level);
+    setMapLayerLevel(viewIndex: number, mapId: string, layerId: string, level: number, increasing = false) {
+        const layer = this.mapInfo.maps.getFeatureLayer(mapId, layerId);
+        this.mapInfo.setMapLayerLevel(viewIndex, mapId, layerId, layer?.manualLevel(level, increasing) ?? level);
         this.mapInfo.syncViewsIfEnabled(viewIndex);
         this.requestViewRecalculation(ViewRecalculationReason.LayerLevel);
     }
 
-    /** Enables or disables auto-level, normalizing the stored level when auto mode is turned on. */
+    /** Freeze the level currently in use when the user switches to manual control. */
     setMapLayerAutoLevel(viewIndex: number, mapId: string, layerId: string, autoLevel: boolean) {
-        if (autoLevel) {
+        if (!autoLevel && this.isMapLayerAutoLevelEnabled(viewIndex, mapId, layerId)) {
             const configuredLevel = this.mapInfo.maps.getMapLayerLevel(viewIndex, mapId, layerId);
             const normalizedLevel = this.autoSelectedMapLayerLevel(viewIndex, mapId, layerId, configuredLevel);
             this.mapInfo.setMapLayerLevel(viewIndex, mapId, layerId, normalizedLevel);
@@ -704,7 +704,7 @@ export class MapViewService implements AppActionContributor {
     getEffectiveMapLayerLevel(viewIndex: number, mapId: string, layerId: string): number {
         const configuredLevel = this.mapInfo.maps.getMapLayerLevel(viewIndex, mapId, layerId);
         if (!this.mapInfo.maps.getMapLayerAutoLevel(viewIndex, mapId, layerId)) {
-            return configuredLevel;
+            return this.mapInfo.maps.getFeatureLayer(mapId, layerId)?.manualLevel(configuredLevel) ?? configuredLevel;
         }
         return this.autoSelectedMapLayerLevel(viewIndex, mapId, layerId, configuredLevel);
     }
@@ -739,7 +739,7 @@ export class MapViewService implements AppActionContributor {
         fallbackLevel: number
     ): number {
         const canonicalAltitude =
-            this.viewVisualizationState[viewIndex]?.canonicalCameraAltitudeMeters;
+            this.viewVisualizationState[viewIndex]?.canonicalCameraAltitudeMeters();
         if (!Number.isFinite(canonicalAltitude)) {
             return fallbackLevel;
         }
@@ -758,54 +758,13 @@ export class MapViewService implements AppActionContributor {
         layerId: string,
         fallbackLevel: number | null
     ): number | null {
-        const advertisedLevels = this.advertisedLayerLevels(mapId, layerId);
-        if (!advertisedLevels.length) {
-            return fallbackLevel;
-        }
-        const canonicalAltitude =
-            this.viewVisualizationState[viewIndex]?.canonicalCameraAltitudeMeters;
-        if (!Number.isFinite(canonicalAltitude)) {
-            return fallbackLevel === null
-                ? advertisedLevels[advertisedLevels.length - 1]
-                : this.clampLayerLevelToAdvertised(fallbackLevel, advertisedLevels);
-        }
-        for (let index = advertisedLevels.length - 1; index >= 0; index--) {
-            const candidateLevel = advertisedLevels[index];
-            const visibleTileCount = coreLib.getNumTileIdsForCanonicalCamera(
-                Number(canonicalAltitude),
-                candidateLevel
-            );
-            if (visibleTileCount <= MapViewService.AUTO_LAYER_LEVEL_MAX_VISIBLE_TILES) {
-                return candidateLevel;
-            }
-        }
-        return advertisedLevels[0];
-    }
-
-    /** Returns the sorted unique zoom levels declared for a layer, clamped to sane bounds. */
-    private advertisedLayerLevels(mapId: string, layerId: string): number[] {
-        const mapItem = this.mapInfo.maps.maps.get(mapId);
-        const layer = mapItem?.layers.get(layerId);
-        if (!layer) {
-            return [];
-        }
-        return [...new Set(
-            layer.info.zoomLevels
-                .filter(level => Number.isFinite(level))
-                .map(level => Math.max(0, Math.min(22, Math.floor(level))))
-        )].sort((lhs, rhs) => lhs - rhs);
-    }
-
-    /** Clamps an arbitrary level down to the nearest advertised level that does not exceed it. */
-    private clampLayerLevelToAdvertised(level: number, advertisedLevels: number[]): number {
-        let clampedLevel = advertisedLevels[0];
-        for (const advertisedLevel of advertisedLevels) {
-            if (advertisedLevel > level) {
-                break;
-            }
-            clampedLevel = advertisedLevel;
-        }
-        return clampedLevel;
+        const layer = this.mapInfo.maps.getFeatureLayer(mapId, layerId);
+        if (!layer) return fallbackLevel;
+        const {zoomLevels, zoomLevelsKnown} = layer.info;
+        const target = this.viewStateFor(viewIndex)?.automaticDataLevel() ?? fallbackLevel;
+        if (!zoomLevels.length) return zoomLevelsKnown ? fallbackLevel : target;
+        if (target === null) return zoomLevels[zoomLevels.length - 1];
+        return zoomLevels.findLast(level => level <= target) ?? zoomLevels[0];
     }
     /** Registers semantic operations and their live omnibar candidates. */
     registerActions(actions: AppActionRegistration): void {
@@ -1267,8 +1226,8 @@ export class MapViewService implements AppActionContributor {
         const index = this.requireViewIndex(target.viewId);
         this.mapInfo.layerConfiguration(target);
         this.stateService.transaction(() => {
-            this.setMapLayerLevel(index, target.mapId, target.layerId, value.level);
             this.setMapLayerAutoLevel(index, target.mapId, target.layerId, value.autoLevel);
+            this.setMapLayerLevel(index, target.mapId, target.layerId, value.level);
             this.setMapLayerVisibility(index, target.mapId, target.layerId, value.visible);
         });
     }

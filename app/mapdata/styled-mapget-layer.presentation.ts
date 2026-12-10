@@ -471,7 +471,7 @@ export class StyledMapgetLayer {
         for (const value of status.excludedPartitions ?? []) {
             const partition = parsePartition(value);
             const state = this.tileStates.get(partitionKey(partition));
-            if (state) state.fail(this.generation, "Outside spatial extent", true);
+            if (state) state.fail(this.generation, "Outside map coverage", true);
         }
         this.events.next({type: "status", status});
         if (status.error) this.events.next({type: "error", message: status.error});

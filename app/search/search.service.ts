@@ -1618,7 +1618,9 @@ export class SearchService implements AppActionContributor {
                 scope = {viewport: {...view.viewport}, levels: [...levels]};
                 this.spatialSearchScopes.set(key, scope);
             }
+            const source = this.mapInfo.maps.getFeatureLayer(layer.mapId, layer.layerId);
             for (const level of scope.levels) {
+                if (layer.partitionKind !== "object" && source && !source.supportsLevel(level)) continue;
                 const policy = presentation.requestContext.policy;
                 const selected = this.mapInfo.tileLayerParser.selectCoverageTileIds(layer.mapId, layer.layerId,
                     scope.viewport, level, 1 << 20, policy.maps[layer.mapId] ?? policy.defaultLimit) as number[];

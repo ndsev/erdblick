@@ -16,6 +16,8 @@ mapget::CoverageQuery const* TileLayerParser::coverageQuery(
 
 bool TileLayerParser::permitsCoverageTile(std::string const& mapId, std::string const& layerId, int32_t tile) const
 {
+    // Service-wide metadata uses partition zero and has no geographic footprint.
+    if (tile == 0) return true;
     auto query = coverageQuery(mapId, layerId);
     return !query || query->permits(mapget::TileId::fromValue(tile));
 }
@@ -62,6 +64,7 @@ NativeJsValue TileLayerParser::coverageRectangles(std::string const& mapId, std:
 
 int TileLayerParser::coverageRegion(std::string const& mapId, std::string const& layerId, int32_t tile) const
 {
+    if (tile == 0) return -1;
     auto query = coverageQuery(mapId, layerId);
     auto region = query ? query->regionForTile(mapget::TileId::fromValue(tile)) : std::nullopt;
     return region ? static_cast<int>(*region) : -1;

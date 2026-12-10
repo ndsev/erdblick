@@ -56,15 +56,19 @@ TEST_CASE("A distant eligible island receives capacity at the finest level", "[c
     layer.spatialExtent_ = std::vector<mapget::SpatialExtent>{{{100, 40, 101, 41}}};
     mapget::CoverageQuery query(layer);
     Viewport vp{-85, -180, 360, 170, 0, 0, 0};
-    auto selected = selectCoverageTiles(vp, 15, 200, &query);
-    REQUIRE(selected.size() == 200);
+    constexpr int budget = 512;
+    const auto nearest = selectCoverageTiles(vp, 15, budget);
+    REQUIRE(nearest.size() == budget);
+    CHECK(std::ranges::none_of(nearest, [&](auto tile) { return query.permits(tile); }));
+    const auto selected = selectCoverageTiles(vp, 15, budget, &query);
+    REQUIRE(selected.size() == budget);
     for (auto tile : selected) CHECK(query.permits(tile));
     layer.spatialExtent_->clear();
     mapget::CoverageQuery empty(layer);
-    CHECK(selectCoverageTiles(vp, 15, 200, &empty).empty());
+    CHECK(selectCoverageTiles(vp, 15, budget, &empty).empty());
     layer.coverageComplete_ = false;
     mapget::CoverageQuery unknown(layer);
-    CHECK(selectCoverageTiles(vp, 15, 200, &unknown) == selectCoverageTiles(vp, 15, 200));
+    CHECK(selectCoverageTiles(vp, 15, budget, &unknown) == nearest);
 }
 
 TEST_CASE("Coverage capacity uses only the requested data level even if another level is unknown", "[coverage-selection]")

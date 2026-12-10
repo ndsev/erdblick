@@ -91,7 +91,7 @@ export class DeckSpatialExtentOverlay {
     /** A lightweight label follows the same stable hit order as click navigation. */
     label(longitude: number, latitude: number): string | null {
         const hit = this.pick(longitude, latitude);
-        return hit ? `${hit.layer.mapId} · Spatial extent · Level ${hit.layer.level}` : null;
+        return hit ? `${hit.layer.mapId} · Coverage · Level ${hit.layer.level}` : null;
     }
 
     /** Resolve a tile to its originating extent without involving feature picking. */
