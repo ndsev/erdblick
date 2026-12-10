@@ -95,3 +95,16 @@ it('remembers the single snap preference locally and excludes it from shared sta
     expect(drawing.snapGeometry.configDefault).toBe(false);
     persistence.ngOnDestroy();restored.ngOnDestroy();
 });
+
+it('remembers editing popovers locally without sharing or configuring the preference',()=>{
+    const persistence=testPersistence(),{drawing,url}=stateOwners(persistence);
+    expect(drawing.editingPopovers.value).toBe(true);
+    drawing.editingPopovers.next(false);
+    const restored=testPersistence(),other=stateOwners(restored);
+    other.drawing.editingPopovers.deserialize(drawing.editingPopovers.serialize(false)!['drawingEditingPopovers']!);
+    expect(other.drawing.editingPopovers.value).toBe(false);
+    expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingEditingPopovers');
+    expect(JSON.stringify(url.serialize({}))).not.toContain('drawingEditingPopovers');
+    expect(drawing.editingPopovers.configDefault).toBe(false);
+    persistence.ngOnDestroy();restored.ngOnDestroy();
+});

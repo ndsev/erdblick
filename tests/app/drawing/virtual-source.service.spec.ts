@@ -1485,6 +1485,43 @@ function helperSource():string {const source:any={type:'FeatureCollection',forei
 }
 
 describe('Shared drawing helpers and native control rows',()=>{
+    it('suppresses helpers across selections and Enter while retaining editing and annotation creation',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
+        await f.tools.editTarget(doc.mapId,'1');await f.tools.openSelectedHelpers();
+        expect(f.tools.helpers.hasOpen).toBe(true);
+        f.tools.setEditingPopovers(false);
+        const focus=vi.fn(),subscription=f.tools.helpers.focusRequested.subscribe(focus),before=doc.draft;
+        for(const target of [
+            {mapId:doc.mapId,objectId:'1',kind:'object' as const,path:''},
+            {mapId:doc.mapId,objectId:'1',kind:'vertex' as const,path:'/erdblick:drawing/points/0'},
+            {mapId:doc.mapId,objectId:'1',kind:'segment' as const,path:'segment/0'},
+            {mapId:doc.mapId,objectId:'2',kind:'annotation' as const,path:'/erdblick:drawing/text'}
+        ]){
+            await f.docs.selectTarget(target);await f.tools.openSelectedHelpers();
+            expect(f.tools.helpers.hasOpen).toBe(false);expect(f.tools.active).toBe(true);
+            expect(f.tools.handles.length).toBeGreaterThan(0);
+        }
+        expect(focus).not.toHaveBeenCalled();expect(doc.draft).toBe(before);
+        f.tools.setEditingPopovers(true);expect(f.tools.helpers.hasOpen).toBe(true);
+        f.tools.setEditingPopovers(false);await f.tools.select('annotation');
+        f.input.click(f.view,[11,48,0]);expect(f.tools.annotationPrompt).toBe(true);
+        subscription.unsubscribe();
+    });
+
+    it('requires pending helper fields to be resolved before hiding popovers',async()=>{
+        const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
+        await f.tools.editTarget(doc.mapId,'2');await f.tools.openSelectedHelpers();
+        await vi.waitFor(()=>expect(f.tools.helpers.helper?.loading).toBe(false));
+        const helper=f.tools.helpers.helper!,row=helper.rows[0],before=doc.draft;
+        f.tools.helpers.inputText(doc.mapId,'2',helper.revision,row,'Unapplied label');
+        expect(()=>f.tools.setEditingPopovers(false)).toThrow('Apply or reset');
+        expect(f.owners.drawing.editingPopovers.value).toBe(true);expect(f.tools.helpers.helper).toBe(helper);
+        expect(doc.draft).toBe(before);expect(f.tools.helpers.draftText).toContain('Unapplied label');
+        f.tools.helpers.cancel();f.tools.setEditingPopovers(false);
+        expect(f.tools.helpers.hasOpen).toBe(false);
+        await f.tools.newDocument();expect(f.owners.drawing.editingPopovers.value).toBe(false);
+    });
+
     it('selects imported vertices into editing without inserting authoring metadata',async()=>{
         const f=toolFixture(),doc=await f.docs.create('geojson','Helpers',helperSource());
         const before=doc.draft;await f.tools.editTarget(doc.mapId,'3',{active:false});
@@ -1519,7 +1556,7 @@ describe('Shared drawing helpers and native control rows',()=>{
     });
 
     it('applies valid fields before Save/switch and retains invalid fields when switching fails',async()=>{
-        const f=documentFixture(),first=await f.docs.create('geojson','First',helperSource()),fields=new DrawingHelpersController(f.docs);
+        const f=documentFixture(),first=await f.docs.create('geojson','First',helperSource()),fields=new DrawingHelpersController(f.docs,()=>true);
         disposers.push(()=>fields.destroy());
         const second=await f.docs.create('geojson','Second',geo('2 3 second'),true,{openEditor:false});
         const page=await f.service.controls(first.mapId,{id:'2'}),row=page.entries[0];

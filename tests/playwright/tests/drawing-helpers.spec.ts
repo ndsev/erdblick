@@ -1,5 +1,5 @@
 import {expect,test} from '../fixtures/test';
-import {captureDocsScreenshotWithLabels,navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
+import {captureDocsScreenshotWithLabels,navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
 import {drawingAction as action,readDrawingFeature as feature,startDrawing} from '../utils/drawing-helpers';
 import type {Page} from '@playwright/test';
 
@@ -23,6 +23,37 @@ async function line(page:Page,space='2D'){
     const viewId=await page.evaluate(()=>window.ebDebug!.viewSettings.viewIdAt(0));
     return {toolbar,canvas,a,b,c,mapId,objectId,viewId,revision};
 }
+
+test('remembers the editing popover preference across reload and new drawings while retaining dragging',async({page})=>{
+    const f=await line(page);
+    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Edit object in map',exact:true}).click();
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    await page.getByTestId('drawing-options-toggle').click();
+    await page.getByRole('menuitem',{name:'Hide editing popovers',exact:true}).click();
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await page.mouse.click(f.a.x,f.a.y);await f.canvas.focus();await page.keyboard.press('Enter');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    expect(await action(page,'state')).toMatchObject({active:true,interaction:'edit',editingPopovers:false});
+    const before=(await feature(page,f.mapId,f.objectId))['erdblick:drawing'].points[0];
+    await page.mouse.move(f.a.x,f.a.y);await page.mouse.down();
+    await page.mouse.move(f.a.x-45,f.a.y-25,{steps:10});await page.mouse.up();
+    await expect.poll(async()=>(await feature(page,f.mapId,f.objectId))['erdblick:drawing'].points[0]).not.toEqual(before);
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await page.reload();await waitForAppReady(page);
+    expect((await action(page,'state')).editingPopovers).toBe(false);
+    await startDrawing(page);
+    expect((await action(page,'state')).editingPopovers).toBe(false);
+    const bounds=(await f.canvas.boundingBox())!;
+    await page.mouse.click(bounds.x+bounds.width*.25,bounds.y+bounds.height*.6);
+    await page.mouse.click(bounds.x+bounds.width*.45,bounds.y+bounds.height*.6);
+    await f.toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
+    await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Edit object in map',exact:true}).click();
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
+    await page.getByTestId('drawing-options-toggle').click();
+    await page.getByRole('menuitem',{name:'Show editing popovers',exact:true}).click();
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    expect((await action(page,'state')).editingPopovers).toBe(true);
+});
 
 test('selects without mutation, shares the GeoJSON editor, and reopens helpers with Enter after Escape',async({page,browserName},testInfo)=>{
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));

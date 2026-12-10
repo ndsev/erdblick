@@ -64,10 +64,16 @@ export class DrawingToolbarComponent implements OnDestroy {
             {label:'New drawing / measurement',disabled:this.busy,command:()=>{this.options?.hide();void this.tools.newDocument();}},
             {label:'Open in Editor',disabled:!this.documents.activeId,command:()=>{this.options?.hide();void this.openEditor();}},
             {label:(this.documents.trayVisible?'Hide':'Show')+' Objects tray',command:()=>{this.toggleTray();this.options?.hide();}},
+            {label:(this.tools.state.editingPopovers.value?'Hide':'Show')+' editing popovers',command:()=>this.toggleEditingPopovers()},
             {label:'Dock at top-right',command:()=>{this.snapTopRight();this.options?.hide();}}
         ];
         if(same)this.options?.toggle(event,this.popupTrigger);else this.options?.show(event,this.popupTrigger);
         requestAnimationFrame(()=>this.fitOptions());
+    }
+    /** Remember helper visibility without discarding unapplied coordinate or label fields. */
+    toggleEditingPopovers():void {
+        try{this.tools.setEditingPopovers(!this.tools.state.editingPopovers.value);this.options?.hide();}
+        catch(error){this.documents.notify('fields',String(error));}
     }
     /** Explicit raw editing uses the same quiescence and field validation as the tray. */
     async openEditor():Promise<void>{try{await this.documents.open(this.documents.activeId);}catch(error){this.documents.notify('editor',String(error));}}

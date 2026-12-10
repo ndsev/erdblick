@@ -146,6 +146,8 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
 
     test('drives all placement modes, preview, curves, continuation, recovery and measurement defaults',async({page,request})=>{
         const m=await setup(page,request,transport);await m.workspace('new');
+        expect((await m.call('state')).editingPopovers).toBe(true);
+        expect((await m.tool('configure',{editingPopovers:false})).editingPopovers).toBe(false);
         const viewId=(await m.call('viewer_get_controls',{targets:[{control:'app.views'}]})).values[0].value.focusedViewId;
         await m.call('viewer_set_control',{target:{control:'view.projection',viewId},value:'3d'});
         await m.tool('configure',{viewId,snap:true,color:'#123456',unit:'miles',measurements:{enabled:true,distances:true,angles:true,ticks:true,intervalMeters:50,marker:'tick'}});
@@ -157,7 +159,9 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.tool('preview',{position:[11.001,48.001,50],shift:true});
         await m.tool('finish');expect((await m.call('state')).active).toBe(false);
         await m.failure('tool',{action:'point',target:await m.target(),position:[11,48]});
-        await m.reload();expect((await m.call('state')).pendingObject).toBe(true);
+        await m.reload();
+        // The document adapter can register before asynchronous drawing recovery finishes.
+        await expect.poll(async()=>(await m.call('state')).pendingObject).toBe(true);
         await m.tool('start',{mode:'polyline',viewId});expect((await m.call('state')).pointCount).toBe(1);
         await m.tool('point',{position:[11.001,48,100]});
         expect((await m.tool('bend',{segment:0})).canContinue).toBe(true);
@@ -183,6 +187,9 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         expect((await m.call('state')).measurementBasis).toBe('ground');
         expect(JSON.parse(await m.read(mapId,{objectId:object.id,viewId,measurementBasis:'both'})).metricsByBasis.physical).toBeDefined();
         await m.workspace('save');await m.reload();expect((await m.call('state')).measurementDefaults.enabled).toBe(false);expect((await m.call('state')).snap).toBe(true);
+        expect((await m.call('state')).editingPopovers).toBe(false);
+        await m.call('tool',{action:'configure',editingPopovers:true});
+        expect((await m.call('state')).editingPopovers).toBe(true);
         expect([...m.calls].filter(k=>k.startsWith('mode:')).map(k=>k.slice(5)).sort()).toEqual(['select','polyline','point','polygon','ellipse','annotation','distance','area','angle','pen'].sort());
     });
 

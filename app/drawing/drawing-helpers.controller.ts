@@ -50,7 +50,7 @@ export class DrawingHelpersController {
     orphanDraft(mapId:string,objectId:string,rows:DrawingControlRow[]):boolean{return this.draft?.mapId===mapId&&this.draft.objectId===objectId&&!rows.some(row=>row.path===this.draft!.path);}
 
     /** Register the one field writer with existing Save/switch ownership. */
-    constructor(private readonly documents:DrawingDocumentsService) {
+    constructor(private readonly documents:DrawingDocumentsService,private readonly popoversEnabled:()=>boolean) {
         documents.fieldEditor=this;
         this.subscription=documents.changed.subscribe(()=>this.synchronize());
     }
@@ -76,11 +76,12 @@ export class DrawingHelpersController {
         this.synchronize();
         const target=this.documents.selection.primary;if(!target)return;
         this.open(target);
-        if(focus)this.focusRequested.next({key:helperKey(target),field});
+        if(focus&&this.isOpen(target))this.focusRequested.next({key:helperKey(target),field});
     }
 
     /** Opening is a bounded read; a new target retires the previous helper. */
     open(target:DrawingTarget):void {
+        if(!this.popoversEnabled())return;
         target=helperTarget(target);const key=drawingTargetKey(target);
         if(this.helper?.key===key)return;
         this.dismiss();

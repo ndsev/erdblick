@@ -20,6 +20,7 @@ import {MapTileStreamService} from '../mapdata/map-tile-stream.service';
         <div class="diagnostics-indicator">
             <button class="diagnostics-indicator-button" type="button" (click)="togglePopover($event)"
                     data-testid="diagnostics-status" [attr.data-severity]="statusSeverity"
+                    [attr.data-retrying]="snapshot.recovery?.retrying ?? false"
                     [pTooltip]="statusTooltip" [attr.aria-label]="statusTooltip" tooltipPosition="left">
                 @if (showSpinner) {
                     <p-progress-spinner strokeWidth="8" fill="transparent" animationDuration=".5s"
@@ -27,6 +28,7 @@ import {MapTileStreamService} from '../mapdata/map-tile-stream.service';
                                         [class.diagnostics-spinner-paused]="paused" />
                 } @else {
                     <i class="pi pi-circle-fill" [class.disconnected]="statusSeverity === 'danger'"
+                       [class.diagnostics-retrying]="snapshot.recovery?.retrying"
                        [class.degraded]="statusSeverity === 'warn'"></i>
                 }
             </button>

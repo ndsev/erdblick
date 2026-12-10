@@ -21,7 +21,7 @@ import {configureDrawingMeasurements, drawingMeasurementFamily, drawingMeasureme
 
 const drawingToolModeSchema=z.enum(['select','polyline','distance','area','angle','pen','point','polygon','ellipse','annotation']);
 const drawingToolStatusSchema=z.object({viewId:z.string(),measurementBasis:z.enum(['ground','physical']),active:z.boolean(),snap:z.boolean(),
-    mode:drawingToolModeSchema,interaction:z.enum(['select','draw','edit']),visible:z.boolean(),color:z.string(),unit:z.enum(['meters','miles']),
+    mode:drawingToolModeSchema,interaction:z.enum(['select','draw','edit']),visible:z.boolean(),editingPopovers:z.boolean(),color:z.string(),unit:z.enum(['meters','miles']),
     placementHint:z.string(),
     measurements:drawingMeasurementSchema,measurementDefaults:drawingMeasurementPreferencesSchema,
     activeTarget:drawingDocumentTargetSchema.nullable(),pointCount:z.number(),pendingObject:z.boolean(),pendingFields:z.boolean(),annotationPrompt:z.boolean(),
@@ -116,7 +116,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     constructor(public readonly state: DrawingState, private readonly sources: VirtualSourceService,
                 private readonly docs: DrawingDocumentsService, private readonly views: MapViewService,
                 private readonly viewState: MapViewState, @Optional() private readonly inspection?: InspectionSelectionService) {
-        this.helpers=new DrawingHelpersController(docs);
+        this.helpers=new DrawingHelpersController(docs,()=>state.editingPopovers.value);
         this.subscriptions.add(this.helpers.highlightChanged.subscribe(()=>views.drawingChanged.next()));
         this.previousBasis = this.measurementBasis;
         this.subscriptions.add(this.changed.subscribe(() => views.drawingChanged.next()));
@@ -175,6 +175,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         }));
         this.subscriptions.add(state.unit.subscribe(() => this.changed.next()));
         this.subscriptions.add(state.measurementPreferences.subscribe(()=>this.changed.next()));
+        this.subscriptions.add(state.editingPopovers.subscribe(enabled=>{
+            if(!enabled)this.helpers.dismiss();
+            else if(this.editing&&this.active)this.helpers.openSelection(false);
+            this.changed.next();
+        }));
     }
 
     /** Select local geometry through the shared document and editing transition. */
@@ -319,6 +324,15 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private handleTarget(handle:DrawingHandle):DrawingTarget|undefined {
         return handle.mapId&&handle.objectId?{mapId:handle.mapId,objectId:handle.objectId,path:handle.path,
             kind:handle.kind==='height'?'vertex':handle.kind??'vertex',position:handle.position}:undefined;
+    }
+    /** A display preference cannot hide unresolved fields or change the current editing target. */
+    setEditingPopovers(enabled:boolean):void {
+        if(enabled===this.state.editingPopovers.value)return;
+        if(!enabled){
+            if(this.helpers.busy)throw new Error('Wait for the current field edit to finish.');
+            this.helpers.guardEdit(this.docs.activeId);
+        }
+        this.state.editingPopovers.next(enabled);
     }
     /** Enter activates the selected target without rewriting its source or losing its semantic address. */
     async openSelectedHelpers(altitude=false):Promise<void> {
@@ -465,7 +479,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 viewId:z.string().optional(), unit:z.enum(['meters','miles']).optional(),
                 measurements:drawingMeasurementSchema.optional(),measurementScope:z.enum(['defaults','current']).optional(),
                 measurementTarget:z.strictObject({mapId:z.string(),objectId:z.string(),revision:z.number().int().nonnegative()}).optional(),
-                snap: z.boolean().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), annotation: z.string().max(4096).optional()}),
+                snap: z.boolean().optional(), editingPopovers:z.boolean().optional(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), annotation: z.string().max(4096).optional()}),
             outputSchema: drawingToolStatusSchema}, async (input,signal) => {
                 const abort=()=>this.finish(true,true);signal?.addEventListener('abort',abort,{once:true});
                 try {
@@ -494,6 +508,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     if(input.measurements||input.unit)await this.configureMeasurements(input.measurements??{},input.unit,{defaultsOnly:input.measurementScope!=='current',target:input.measurementTarget});
                     signal?.throwIfAborted();
                     if (input.snap !== undefined) this.snapGeometry = input.snap;
+                    if (input.editingPopovers !== undefined) this.setEditingPopovers(input.editingPopovers);
                     if (input.color) this.setColor(input.color);
                     if (input.annotation !== undefined) {this.annotation = input.annotation;if(this.annotationPrompt&&input.annotation.trim())this.completeAnnotation(input.annotation);}
                     if (input.action === 'start' && input.mode!=='select') this.start();
@@ -541,7 +556,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     /** Bounded state shared by read-only discovery and mutation acknowledgements. */
     private toolStatus():z.infer<typeof drawingToolStatusSchema> {
         return {viewId:this.viewId,measurementBasis:this.measurementBasis,active:this.active,snap:this.snapGeometry,
-            mode:this.mode,interaction:this.interaction,visible:this.visible,color:this.color,unit:this.measurementUnit,
+            mode:this.mode,interaction:this.interaction,visible:this.visible,editingPopovers:this.state.editingPopovers.value,color:this.color,unit:this.measurementUnit,
             placementHint:this.placementHint,
             measurements:this.measurements,measurementDefaults:this.state.measurementPreferences.value,
             activeTarget:this.docs.captureTarget()??null,pointCount:this.points.length,pendingObject:!!this.docs.activeDocument?.pendingObject,

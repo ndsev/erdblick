@@ -8,6 +8,7 @@ import {DEFAULT_DRAWING_MEASUREMENTS, drawingMeasurementPreferencesSchema} from 
 @Injectable({providedIn: 'root'})
 export class DrawingState {
     readonly snapGeometry;
+    readonly editingPopovers;
     readonly unit;
     readonly toolbarPosition;
     readonly traySize;
@@ -16,6 +17,7 @@ export class DrawingState {
     /** Register before application hydration, including the headless catalog build. */
     constructor(state: AppStateService) {
         this.snapGeometry = state.registerState<boolean>({name:'drawingSnapGeometry',defaultValue:false,schema:Boolish,snapshotPersist:false,configDefault:false});
+        this.editingPopovers = state.registerState<boolean>({name:'drawingEditingPopovers',defaultValue:true,schema:Boolish,snapshotPersist:false,configDefault:false});
         this.measurementPreferences = state.registerState({name:'drawingMeasurementPreferences',
             defaultValue:structuredClone(DEFAULT_DRAWING_MEASUREMENTS),schema:drawingMeasurementPreferencesSchema,
             // The shared API schema validates JSON booleans, so retain them in this local record.

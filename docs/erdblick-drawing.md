@@ -32,7 +32,7 @@ The **Measurements** ruler toggles the current object and remembered new-object 
 
 Explicit toolbar changes affect the current object and remembered new-object defaults. They survive reload, new objects and new documents in this browser profile/origin. Opening an existing or recovered object displays its own settings without changing those defaults; Helper/source edits and object Undo/Redo affect only that object. The initial measurement preference is on. Reloading does not activate drawing input. Preferences are excluded from shared links, snapshots and map presets. A failed browser preference write is reported without discarding live work.
 
-The three-dot menu contains **New drawing / measurement**, **Open in Editor**, **Show/Hide Objects tray** and **Dock at top-right**. Settings open immediately below their button with a small gap, flipping above near the bottom edge. Measurement numbers appear on the map rather than repeating in the toolbar status line. The color swatch opens the PrimeNG picker and precise hex entry. Undo point, Finish, New object and Discard current object appear in context. Tray Save updates the existing named document directly, including when the tray is collapsed.
+The three-dot menu contains **New drawing / measurement**, **Open in Editor**, **Show/Hide Objects tray**, **Show/Hide editing popovers** and **Dock at top-right**. Settings open immediately below their button with a small gap, flipping above near the bottom edge. Measurement numbers appear on the map rather than repeating in the toolbar status line. The color swatch opens the PrimeNG picker and precise hex entry. Undo point, Finish, New object and Discard current object appear in context. Tray Save updates the existing named document directly, including when the tray is collapsed.
 
 ![Drawing tools, Save and the Objects tray](screenshots/drawing-workspace.png)
 
@@ -52,6 +52,8 @@ The three-dot menu contains **New drawing / measurement**, **Open in Editor**, *
 **Select / inspect** releases placement input. Clicking a local object or handle selects it, enables editing immediately and opens its helper. Remote features retain ordinary inspection. **Enter** reopens the selected helper; Escape cancels a provisional gesture first, dismisses the helper next, then pauses editing while retaining selection.
 
 ## Exact map helpers and selection
+
+**Hide editing popovers** disables object, vertex, edge and existing-label helpers until you enable them again in the toolbar menu. The choice is remembered in this browser across reloads and new drawings. Selection, Enter to enter editing, dragging/snapping and Undo/Redo remain available; Enter does not override the preference. Apply or reset unfinished helper fields before hiding them. The prompt used to create a new text label remains available. The following helper-opening behavior applies while editing popovers are enabled, which is the default.
 
 Click a local object, vertex, curve control or annotation to edit it and open its helper immediately. There is one selected target and one helper. Selecting another target replaces it after valid pending fields are applied; invalid fields retain their helper with a diagnostic. Opening a helper alone does not mutate source.
 
@@ -149,7 +151,7 @@ Object/branch reads accept `viewId` or `measurementBasis: ground | physical | bo
 
 Large imports/replacements use begin/append/commit/cancel/status transfers with ordered UTF-16 offsets and complete Unicode scalar boundaries. Staging permits four slots, at most 32 MiB of UTF-8 per document and 64 MiB in aggregate, expiring after five minutes. Chunk frames are bounded below the relay’s 64 KiB request limit; results retain the 256 KiB limit. No browser file picker is required for these operations. Errors have structured codes/reasons. Native prepare/commit separates validation from publication. Cancellation or a stale raw revision before commit cancels the prepared candidate; after commit, the response reports the applied result when known. The viewer admits one mutation at a time. While commit is running, cancel its MCP request first; once the viewer is idle, transfer cancel waits for the remaining commit work and reports its outcome. An interrupted mutation may already have published and is reported as unknown unless the owner has confirmed its outcome. An unknown transport outcome requires rereading state before retrying.
 
-The tool action accepts the single `snap` boolean. `mode: "select"` releases placement; a local selection immediately enters editing. Presentation takes one `target` and returns one `selection` plus `helperOpen`; selection arrays, add/remove modes and selection pagination have been removed.
+The tool action accepts the single `snap` boolean. Configure `editingPopovers: false | true` to change the same persistent helper preference as the toolbar; tool/state responses report its current value. Presentation requests respect this preference while still selecting the target and enabling editing. `mode: "select"` releases placement; a local selection immediately enters editing. Presentation takes one `target` and returns one `selection` plus `helperOpen`; selection arrays, add/remove modes and selection pagination have been removed.
 
 ### MCP workflow coverage
 
