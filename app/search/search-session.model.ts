@@ -1,3 +1,4 @@
+import type {SearchGradientProjection} from "./search-gradient.model";
 import type {SearchPreparation} from "./search-preparation.model";
 import type { BehaviorSubject } from "rxjs";
 import type { FeatureSearchResolvedDefinition } from "./feature-search-runtime-state.model";
@@ -149,6 +150,7 @@ export function uniqueFeatureSearchMapLayers(refs: FeatureSearchMapLayerRef[]): 
 }
 
 export interface FeatureSearchSession {
+    gradientProjections?: Array<SearchGradientProjection | undefined>;
     readonly results: SearchResultsSnapshot;
     id: string;
     layoutId: string;

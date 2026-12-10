@@ -18,7 +18,7 @@ import { UiAutomationService } from '../action/ui-automation.service';
 import { ViewerResizeSize } from '../action/ui-automation.service';
 import {
     AppDialogBounds,
-    AppDialogResizeCorner,
+    AppDialogResizeHandle,
     AppDialogResizeLimits,
     resizeAppDialogBounds,
     resolveAppDialogCssLength
@@ -99,6 +99,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
     /** Optional minimum floating dimensions, reduced when the viewport is smaller. */
     @Input() minWidthPx = 1;
     @Input() minHeightPx = 1;
+    @Input() resizeFrom: readonly AppDialogResizeHandle[] = ["nw", "ne", "sw", "se"];
     @Input() style: { [key: string]: any } = {};
     @Input() position: any = null;
     @Input() showHeader = true;
@@ -155,7 +156,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
             const becameVisible = changes['visible']?.currentValue === true;
             this.refreshEffectiveStyle(becameVisible);
         }
-        if (changes['resizable'] && this.visible) {
+        if ((changes['resizable'] || changes['resizeFrom']) && this.visible) {
             this.syncResizeHandles();
         }
     }
@@ -280,7 +281,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
         this.handleOnResizeEnd(new Event("resize"));
     }
 
-    /** Installs or removes the custom four-corner resize handles for the current dialog state. */
+    /** Install pointer handles on the edges this dialog allows the user to move. */
     private syncResizeHandles(): void {
         this.removeResizeHandles();
         const container = this.container();
@@ -288,7 +289,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
             return;
         }
 
-        for (const corner of ["nw", "ne", "sw", "se"] as const) {
+        for (const corner of this.resizeFrom) {
             const handle = this.renderer.createElement("div") as HTMLElement;
             this.renderer.addClass(handle, "app-dialog-resize-handle");
             this.renderer.addClass(handle, `app-dialog-resize-${corner}`);
@@ -317,7 +318,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
     }
 
     /** Starts one pointer-captured corner-resize gesture from the current rendered bounds. */
-    private beginResize(event: PointerEvent, corner: AppDialogResizeCorner, handle: HTMLElement): void {
+    private beginResize(event: PointerEvent, corner: AppDialogResizeHandle, handle: HTMLElement): void {
         const container=this.container();if(!container)return;
         const rect=container.getBoundingClientRect();
         if(!this.resizeController.begin(event,handle,corner,rect))return;
@@ -510,7 +511,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
             nextStyle['width'] = `${normalized.size.width}px`;
             nextStyle['height'] = `${normalized.size.height}px`;
         }
-        if (hideUntilApplied) {
+        if (hideUntilApplied && this.persistLayout && this.layoutId) {
             nextStyle['visibility'] = 'hidden';
         }
         this.effectiveStyle = nextStyle;

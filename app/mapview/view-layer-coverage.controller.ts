@@ -4,12 +4,14 @@
  * datasource’s association level, with expiry and retry scoped to this view.
  */
 import type {FilterSubscriptionCoverage} from "../mapdata/filter-subscription.model";
+import type {SpatialRequestContext} from "../mapdata/spatial-extent.model";
 import type {MapgetLayer} from "../mapdata/mapget-layer.model";
 import type {MapTileStreamService} from "../mapdata/map-tile-stream.service";
 import {tilePartition, type PartitionId} from "../mapdata/partition.model";
 import type {StyledMapgetLayer} from "../mapdata/styled-mapget-layer.presentation";
 
 interface ObjectLayerCoverageState {
+    policyRevision: string;
     discoverySignature: string;
     requestVersion: number;
     partitions: readonly PartitionId[];
@@ -20,7 +22,7 @@ export class ViewLayerCoverage {
     private disposed = false;
 
     constructor(
-        private readonly visibleTiles: (level: number) => readonly number[],
+        private readonly visibleTiles: (layer: MapgetLayer, level: number) => readonly number[],
         private readonly discover: MapTileStreamService["discoverObjectPartitions"],
         private readonly scheduleReconcile: () => void,
         private readonly drawingViewport: () => FilterSubscriptionCoverage["drawingViewport"] = () => undefined
@@ -53,24 +55,27 @@ export class ViewLayerCoverage {
     /**
      * Return the last completed object union and asynchronously refresh it when
      * the fixed-level discovery footprint changes or its semantic TTL expires.
-     * Superseded replies are ignored, not aborted. A failed refresh retains old
-     * coverage and retries after one second.
+     * A pan can keep the previous union while discovery runs. Changing policy
+     * retires that union immediately. A failed discovery retries after one second.
      */
     objectPartitionsForViewport(
-        layer: MapgetLayer
+        layer: MapgetLayer, context: SpatialRequestContext
     ): readonly PartitionId[] {
         if (layer.origin === "virtual") return [{kind: "object", id: "0"}];
         const level = layer.tileAssociationLevel;
         if (level === null) {
             return [];
         }
-        const discoveryTileIds = this.visibleTiles(level);
+        const discoveryTileIds = this.visibleTiles(layer, level);
         const signature = discoveryTileIds.join(",");
         const state = this.objectCoverageByLayer.get(layer) ?? {
-            discoverySignature: "", requestVersion: 0, partitions: [], timer: null
+            policyRevision: context.revision, discoverySignature: "", requestVersion: 0, partitions: [], timer: null
         };
         this.objectCoverageByLayer.set(layer, state);
-        if (state.discoverySignature === signature) {
+        if (state.policyRevision !== context.revision) {
+            state.policyRevision = context.revision;
+            state.partitions = [];
+        } else if (state.discoverySignature === signature) {
             return state.partitions;
         }
         state.discoverySignature = signature;
@@ -79,7 +84,11 @@ export class ViewLayerCoverage {
             clearTimeout(state.timer);
             state.timer = null;
         }
-        void this.discover(layer, discoveryTileIds)
+        if (!discoveryTileIds.length) {
+            state.partitions = [];
+            return state.partitions;
+        }
+        void this.discover(layer, discoveryTileIds, context)
             .then(coverage => {
                 if (this.disposed || state.requestVersion !== requestVersion ||
                     state.discoverySignature !== signature) {

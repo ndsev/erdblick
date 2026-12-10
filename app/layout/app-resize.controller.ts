@@ -1,11 +1,11 @@
-import {AppDialogBounds, AppDialogResizeCorner, AppDialogResizeLimits, resizeAppDialogBounds} from './app-dialog-resize.util';
+import {AppDialogBounds, AppDialogResizeHandle, AppDialogResizeLimits, resizeAppDialogBounds} from './app-dialog-resize.util';
 
 /** Pointer capture and body styles shared by dialogs and the drawing tray. Owners supply bounds. */
 export class AppResizeController {
-    private session?: {pointerId:number;handle:HTMLElement;corner:AppDialogResizeCorner;x:number;y:number;
+    private session?: {pointerId:number;handle:HTMLElement;corner:AppDialogResizeHandle;x:number;y:number;
         bounds:AppDialogBounds;cursor:string;userSelect:string};
     get active():boolean { return !!this.session; }
-    begin(event:PointerEvent, handle:HTMLElement, corner:AppDialogResizeCorner, bounds:AppDialogBounds):boolean {
+    begin(event:PointerEvent, handle:HTMLElement, corner:AppDialogResizeHandle, bounds:AppDialogBounds):boolean {
         if(event.button!==0 || this.session)return false;
         event.preventDefault();event.stopPropagation();
         this.session={pointerId:event.pointerId,handle,corner,x:event.clientX,y:event.clientY,bounds,

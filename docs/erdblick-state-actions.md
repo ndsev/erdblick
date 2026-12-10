@@ -465,3 +465,10 @@ Unicode-safe UTF-16 offsets; branch leaves retain exact numeric text. See
 size are local-only. `EditorService` retains CodeMirror state/history for drawing
 sessions even before an Editor view mounts; attaching/detaching the view preserves
 that same history.
+
+### Spatial request ownership
+
+`viewer_inspect` and `viewer_open_source_data` accept an optional `viewId`. Without
+one they capture the focused view; an existing target panel keeps its owner.
+A conflicting explicit owner is rejected. Spatial requests use that view's map
+extent preferences, including related feature resolution and later renewal.

@@ -5,8 +5,10 @@
  */
 import "@angular/compiler";
 import {describe, expect, it, vi} from "vitest";
+import {Subject} from "rxjs";
 import {AppModule} from "../../../app/app.module";
 import {FilterTileState} from "../../../app/mapdata/filter-tile-state.model";
+import {StyledMapgetLayer} from "../../../app/mapdata/styled-mapget-layer.presentation";
 import {SearchService} from "../../../app/search/search.service";
 import {SearchResults} from "../../../app/search/search-results.model";
 import {SearchResultDensityIndex} from "../../../app/search/search-result-density.visualization";
@@ -46,13 +48,14 @@ function progressFixture(count = 2) {
         searchResultTilesBySourceKey: new Map(partitions.map(({state, contribution}) =>
             [state.mapTileKey, contribution]))
     });
-    const session = {id: "search", paused: false, results} as Parameters<SearchService["updateSessionCompletion"]>[0];
+    const session = {id: "search", definition: {searchStyleRules: []}, paused: false, results} as unknown as Parameters<SearchService["updateSessionCompletion"]>[0];
     const presentation = {
         sessionId: session.id,
-        styledLayer: {
-            generation: 1,
+        styledLayer: Object.assign(Object.create(StyledMapgetLayer.prototype), {
+            filterRef: {generation: 1, filterId: "current"},
+            events: new Subject(),
             tileStates: new Map(partitions.map(({state}) => [state.partitionKey, state]))
-        }
+        })
     } as Presentation;
     const pendingRebuilds = new Set<string>();
     Object.defineProperties(service, {
@@ -68,12 +71,60 @@ function progressFixture(count = 2) {
 }
 
 describe("Search result ingress completion", () => {
+    it("finishes backend and ingress progress when spatial exclusion is the only result", () => {
+        const {service, session, presentation, partitions} = progressFixture(1);
+        Object.defineProperties(service, {
+            getInternalSession: {value: () => session},
+            progress: {value: {next: vi.fn()}},
+            updateDiagnosticsForCompletedSearch: {value: vi.fn()}
+        });
+        const {state} = partitions[0];
+        state.markPending(1);
+        state.subsetBlob = null;
+        session.results.searchResultTilesBySourceKey.clear();
+        service["applySearchCoverageSnapshot"](session.id);
+        expect(session.results).toMatchObject({progressDone: 0, resultTileIngressDone: 0, complete: false});
+
+        presentation.styledLayer.events.subscribe(event => service["handleSearchStyledLayerEvent"](presentation, event));
+        presentation.styledLayer["acceptStatus"]({type: "mapget.filter.status", filterId: "current", generation: 1,
+            state: "Success", outputTilesEmitted: 0, excludedPartitions: [state.partition]});
+        expect(state.outputRejected).toBe(true);
+        expect(session.results).toMatchObject({progressDone: 1, resultTileIngressDone: 1, complete: true});
+        expect(session.results.searchResultTilesBySourceKey.size).toBe(0);
+    });
+
+    it("keeps a completed window from overwriting whole-viewport progress or the installed match count", () => {
+        const {service, session, presentation, partitions} = progressFixture(3);
+        Object.defineProperties(service, {
+            getInternalSession: {value: () => session},
+            progress: {value: {next: vi.fn()}},
+            updateDiagnosticsForCompletedSearch: {value: vi.fn()}
+        });
+        partitions[1].state.markPending(1);
+        partitions[2].state.markPending(1);
+        session.results.totalFeatureCount = 8;
+        service["applySearchCoverageSnapshot"](session.id);
+        service["applyFilterSearchStatus"](presentation, {
+            type: "mapget.filter.status", filterId: "current", generation: 1, state: "Success",
+            outputTilesRequested: 1, outputTilesEmitted: 1, entriesEmitted: 2
+        });
+        expect(session.results.progressByRequestKey.get("current\n1")?.terminal).toBe(true);
+        expect(session.results).toMatchObject({progressDone: 1, progressTotal: 3, totalFeatureCount: 8, complete: false});
+        for (const {state} of partitions.slice(1)) {
+            state.fail(1, "Unavailable", true);
+            session.results.searchResultTilesBySourceKey.delete(state.mapTileKey);
+        }
+        service["handleSearchStyledLayerEvent"](presentation, {type: "error", message: "Unavailable"});
+        expect(session.results).toMatchObject({progressDone: 3, resultTileIngressDone: 3, complete: true});
+    });
+
     it("records a headless search's source warnings and errors once per run", () => {
         const {service, session, presentation, partitions} = progressFixture(1);
         Object.defineProperties(service, {
             getInternalSession: {value: () => session},
             progress: {value: {next: vi.fn()}},
-            searchRunCounter: {value: 0, writable: true}
+            searchRunCounter: {value: 0, writable: true},
+            updateDiagnosticsForCompletedSearch: {value: vi.fn()}
         });
         session.definition = {paused: false} as typeof session.definition;
         const state = partitions[0].state;
@@ -95,6 +146,7 @@ describe("Search result ingress completion", () => {
             expect(error).toHaveBeenCalledTimes(2);
         } finally {warn.mockRestore(); error.mockRestore();}
     });
+
     it("finishes sixteen current outputs despite twenty historical emissions", () => {
         const {service, session, update} = progressFixture(16);
         session.results.progressByRequestKey.set("current\n1", {

@@ -172,7 +172,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     /** Snapshot complete demand without invalidating the currently displayed revision. */
     private captureFilters(mapId: string): LocalFilterSnapshot[] {
         return [...this.refs].filter(([ref, state]) => state.mapId === mapId && !ref.released && !ref.suspended)
-            .map(([ref, state]) => ({ref, state, token: state.token, generation: ref.generation, request: ref.requestJson(true)}));
+            .map(([ref, state]) => ({ref, state, token: state.token, generation: ref.generation, request: ref.fullCoverageRequestJson()}));
     }
 
     /** Install batched output before refresh's microtask can request it again. Changed/new

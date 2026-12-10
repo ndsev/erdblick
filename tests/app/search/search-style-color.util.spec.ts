@@ -8,7 +8,6 @@ import {
     EMPTY_GRADIENT_PREVIEW_COLOR,
     gradientCss,
     gradientPreviewCss,
-    gradientStopsForObservedNumericRange,
     gradientStopsForNumericRange,
     gradientStopsNeedSorting,
     gradientStopsToDraft,
@@ -43,7 +42,7 @@ describe("search style color helpers", () => {
             numericRange: {min: classic ? 0 : 1, max: 253}
         }, () => ++id);
         expect(result.success).toBe(true);
-        expect(result.draft.gradientStops.map(stop => stop.value)).toEqual([classic ? 0 : 1, 50, 100, 150, 200, 250, 253]);
+        expect(result.draft.gradientStops.map(stop => stop.value)).toEqual([classic ? 0 : 1, 127, 253]);
         expect(result.draft.specialStops?.map(stop => stop.value)).toEqual(classic ? [254, 255] : [0, 254, 255]);
         expect(result.draft).not.toHaveProperty("schemaTypes");
         const properties = searchStyleColorProperties({mode: "gradient", field: "speed",
@@ -65,7 +64,9 @@ describe("search style color helpers", () => {
         let id = 0;
         const numeric = {...speedType().numeric!, unit: "m", scale: 0.1, offset: 0.5};
         const stops = gradientStopsForNumericRange({min: 1, max: 100}, () => ++id, numeric);
-        expect(stops.map(stop => stop.value)).toEqual([1, 15, 35, 55, 75, 95, 100]);
+        expect(stops.map(stop => stop.value)).toEqual([1, 51, 100]);
+        expect(gradientStopsForNumericRange({min: 53, max: 54}, () => ++id, numeric, "viridis", false, true)
+            .map(stop => stop.value)).toEqual([53, 54]);
     });
 
     it("refuses mixed meanings without modifying a manually edited scale", () => {
@@ -253,20 +254,55 @@ describe("search style color helpers", () => {
         let nextId = 1;
         const stops = gradientStopsForNumericRange({min: 0, max: 255}, () => nextId++);
 
-        expect(stops.map(stop => stop.value)).toEqual([0, 50, 100, 150, 200, 250, 255]);
-        expect(stops.length).toBe(7);
+        expect(stops.map(stop => stop.value)).toEqual([0, 128, 255]);
         expect(stops.at(-1)?.value).toBe(255);
         expect(stops.every(stop => /^#[0-9a-f]{6}$/.test(stop.color))).toBe(true);
     });
 
     it("generates observed-data gradients across the whole measured range", () => {
         let nextId = 1;
-        const stops = gradientStopsForObservedNumericRange({min: 20, max: 90}, () => nextId++);
+        const stops = gradientStopsForNumericRange({min: 20, max: 90}, () => nextId++);
 
-        expect(stops.map(stop => stop.value)).toEqual([20, 40, 60, 80, 90]);
+        expect(stops.map(stop => stop.value)).toEqual([20, 55, 90]);
         expect(stops[0].color).toBe("#2149ff");
         expect(stops.at(-1)?.color).toBe("#ff1726");
         expect(new Set(stops.map(stop => stop.color)).size).toBe(stops.length);
+    });
+
+    it("keeps the palette endpoints and the transitions of a small signed range", () => {
+        let id = 0;
+        const range = {min: -0.02, max: 0.015};
+        const forward = gradientStopsForNumericRange(range, () => ++id, undefined, "viridis");
+        const reverse = gradientStopsForNumericRange(range, () => ++id, undefined, "viridis", true);
+        expect(forward).toHaveLength(7);
+        for (const stops of [forward, reverse]) {
+            expect(stops[0].value).toBe(range.min);
+            expect(stops.at(-1)?.value).toBe(range.max);
+            expect(stops.slice(1).every((stop, i) => stop.value! > stops[i].value!)).toBe(true);
+        }
+        expect(reverse.map(stop => stop.color)).toEqual(forward.map(stop => stop.color).reverse());
+    });
+
+    it("places editable stops on distinct source codes for a narrow integer field", () => {
+        let id = 0;
+        const range = {min: -2, max: 6};
+        for (const reverse of [false, true]) {
+            const stops = gradientStopsForNumericRange(range, () => ++id, undefined, "viridis", reverse, true);
+            expect(stops).toHaveLength(7);
+            const values = stops.map(stop => stop.value!);
+            expect(values[0]).toBe(range.min);
+            expect(values.at(-1)).toBe(range.max);
+            expect(values.every(Number.isSafeInteger)).toBe(true);
+            expect(values.slice(1).every((value, i) => value > values[i])).toBe(true);
+        }
+    });
+
+    it("keeps the same numeric style expression while Present bounds are being collected", () => {
+        const color = {mode: "gradient" as const, field: "speed", rangeMode: "present" as const, fallbackColor: "#123456"};
+        const waiting = searchStyleColorProperties({...color, stops: []})["color-scale"];
+        const ready = searchStyleColorProperties({...color, stops: [{value: 42, color: "#abcdef"}]})["color-scale"];
+        expect(waiting).toEqual({mode: "linear", expression: "speed", stops: [[0, "#123456"]], fallback: "#123456"});
+        expect(ready).toEqual({...waiting as object, stops: [[42, "#abcdef"]]});
     });
 
     it("auto-generates deterministic category colors for enum values", () => {

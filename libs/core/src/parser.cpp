@@ -1468,6 +1468,7 @@ void TileLayerParser::setDataSourceInfo(const erdblick::SharedUint8Array& dataSo
     for (auto const& [_, source] : replacement.info_)
         replacement.schemas_.emplace(source.schemaId_, source.mapSchema_);
     info_.swap(replacement.info_);
+    coverageQueries_.clear();
     incomingRelationTargets_.swap(replacement.incomingRelationTargets_);
     incomingRelationCoverageUnknown_.swap(replacement.incomingRelationCoverageUnknown_);
     featureJumpTargets_.swap(replacement.featureJumpTargets_);
@@ -1545,6 +1546,9 @@ void TileLayerParser::changeDataSources(
     }
 
     info_.swap(nextInfo);
+    // Queries own normalized immutable geometry. A delta for another map must
+    // not force its coverage to be normalized again on the next interaction.
+    std::erase_if(coverageQueries_, [&](auto const& entry) { return removed.contains(entry.first.first); });
     featureJumpTargets_.swap(nextTargets);
     for (auto const& mapId : removed) {
         stringPoolsByMap_.erase(mapId);

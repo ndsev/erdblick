@@ -1,5 +1,5 @@
 import {AppResizeController} from '../layout/app-resize.controller';
-import type {AppDialogResizeCorner} from '../layout/app-dialog-resize.util';
+import type {AppDialogResizeHandle} from '../layout/app-dialog-resize.util';
 import {ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, ViewChild} from '@angular/core';
 import {Subscription} from 'rxjs';
 import {DrawingDocumentsService} from './drawing-documents.service';
@@ -236,7 +236,7 @@ export class DrawingTrayComponent implements OnDestroy {
     /** Persist only user-chosen dimensions, never source or viewport state. */
     readonly resizeCorners=['sw','se'] as const;
     private readonly resizeController=new AppResizeController();
-    beginResize(event:PointerEvent,corner:AppDialogResizeCorner,element:HTMLElement):void{
+    beginResize(event:PointerEvent,corner:AppDialogResizeHandle,element:HTMLElement):void{
         this.resizeController.begin(event,event.currentTarget as HTMLElement,corner,element.getBoundingClientRect());
     }
     moveResize(event:PointerEvent,element:HTMLElement):void{

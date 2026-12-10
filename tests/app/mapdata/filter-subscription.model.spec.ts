@@ -311,6 +311,31 @@ describe("FilterSubscriptionRef", () => {
         expect(updateFilterSubscription).toHaveBeenCalledWith(ref, true);
     });
 
+    it("keeps new-generation demand when an install observer synchronously refreshes the filter", () => {
+        const owner = {updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn(), updateFilterPartitionExpiry: vi.fn()};
+        const ref = new FilterSubscriptionRef(owner, "styled", definition(), {partitions: [tile(1)]}, {
+            onTile: () => {
+                ref.refresh();
+                return {status: "accepted", valueVersion: 1};
+            }
+        });
+        expect(ref.accept(delivery(1, 1))).toBe("benign-rejection");
+        expect(ref.generation).toBe(2);
+        expect(ref.pendingPartitionCount).toBe(1);
+        expect(owner.updateFilterPartitionExpiry).not.toHaveBeenCalled();
+    });
+
+    it("gives other pending work a turn ahead of a priority partition that arrived already expired", () => {
+        const owner = {updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn()};
+        const ref = new FilterSubscriptionRef(owner, "styled", definition(),
+            {partitions: [tile(1), tile(2)], priorityPartitions: [tile(1)]}, {onTile: acceptedInstall()});
+        expect([...ref.pendingOutputs()]).toEqual([tile(1), tile(2)]);
+        const original = ref.pendingToken("tile:1");
+        ref.accept(delivery(1, 1, {conversionTimestampMs: 1, ttlMs: 1}));
+        expect(ref.pendingToken("tile:1")).not.toBe(original);
+        expect([...ref.pendingOutputs()]).toEqual([tile(2), tile(1)]);
+    });
+
     it("keeps an already-expired accepted value pending and forces reconciliation", () => {
         vi.spyOn(Date, "now").mockReturnValue(2_000);
         const updateFilterSubscription = vi.fn();
@@ -486,5 +511,20 @@ describe("FilterSubscriptionRef", () => {
                 "Features:Map:Layer:object/18446744073709551615"
         })).toBe("accepted");
         expect(ref.pendingPartitionCount).toBe(0);
+    });
+});
+
+describe("spatial exclusion status", () => {
+    it("settles exclusions without a payload or TTL and ignores predecessor generations", () => {
+        const cancelFilterPartitionExpiries = vi.fn();
+        const ref = new FilterSubscriptionRef({updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn(),
+            cancelFilterPartitionExpiries}, "extent", definition(),
+            {partitions: [tile(1), tile(2)]}, {onTile: acceptedInstall()});
+        ref.acceptStatus({type:"mapget.filter.status",mapId:"Map",layerId:"Layer",filterId:"extent",generation:0,state:"Success",excludedPartitions:[{kind:"tile",id:1}]});
+        expect(ref.isPending(tile(1))).toBe(true);
+        ref.acceptStatus({type:"mapget.filter.status",mapId:"Map",layerId:"Layer",filterId:"extent",generation:1,state:"Success",excludedPartitions:[{kind:"tile",id:1}]});
+        expect(ref.isPending(tile(1))).toBe(false); expect(ref.isPending(tile(2))).toBe(true);
+        expect(cancelFilterPartitionExpiries).toHaveBeenCalled();
+        ref.release();
     });
 });

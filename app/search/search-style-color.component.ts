@@ -1,3 +1,6 @@
+import {type SearchGradientProjection} from "./search-gradient.model";
+import {DEFAULT_SEARCH_PALETTE, SEARCH_PALETTES, paletteCategoryColor, paletteColorAt, paletteSupportsMode, searchPalette} from "./search-palette.model";
+import type {SearchGradientRangeMode} from "./search-definition.model";
 import {
     ChangeDetectionStrategy,
     Component,
@@ -17,7 +20,6 @@ import {
     defaultSearchStyleColorDraft,
     DEFAULT_SEARCH_STYLE_SOLID_COLOR,
     gradientPreviewCss,
-    gradientStopsForObservedNumericRange,
     gradientStopsNeedSorting,
     gradientValueTags,
     isNumericStyleValueKind,
@@ -30,7 +32,11 @@ import {
     SearchStyleFieldValueKind,
     SearchStyleGradientStopDraft,
     sortedGradientStopDrafts,
-    specialStopsForType
+    specialStopsForType,
+    categoryStopsForEnumValues,
+    gradientStopsForNumericRange,
+    fullSearchGradientRange,
+    categoryColorForEnumValue
 } from "./search-style-color.util";
 
 @Component({
@@ -138,7 +144,35 @@ import {
                 </div>
             }
 
+            @if (viewDraft.mode !== 'solid') {
+                <div class="search-style-color-actions">
+                    <label>Palette</label>
+                    <p-select [options]="paletteOptions" [ngModel]="viewDraft.paletteId || (isAutomatic ? defaultPalette : '')"
+                              optionLabel="label" optionValue="value" [group]="true" [filter]="true" ariaLabel="Color palette"
+                              (ngModelChange)="setPalette($event)" appendTo="body" />
+                    <label>Reverse</label>
+                    <p-toggleswitch [ngModel]="!!viewDraft.reverse" [disabled]="!viewDraft.paletteId && !isAutomatic" (ngModelChange)="setPaletteReverse($event)" ariaLabel="Reverse palette" />
+                </div>
+            }
             @if (viewDraft.mode === 'gradient') {
+                @if (canUpdateFromData) {
+                    <div class="search-style-color-actions">
+                        <label>Value range</label>
+                        <p-select [options]="rangeOptions" [ngModel]="viewDraft.rangeMode || 'custom'"
+                                  optionLabel="label" optionValue="value" optionDisabled="disabled" ariaLabel="Gradient value range"
+                                  (ngModelChange)="setRangeMode($event)" appendTo="body" />
+                        @if (isAutomatic) {
+                            <p-button label="Edit stops" severity="secondary" [disabled]="!effectiveDraft.gradientStops.length"
+                                      (onClick)="editAutomaticStops()" />
+                        }
+                    </div>
+                    @if (isAutomatic && gradientProjection?.reason) {
+                        <p role="status">{{ gradientProjection?.reason }}</p>
+                    }
+                    @if (!fullRangeAvailable) {
+                        <p class="search-style-color-warning">Full range needs one compatible schema type with safe, bounded ordinary values.</p>
+                    }
+                }
                 <div class="search-style-color-preview-wrap">
                     <div class="search-style-color-preview"
                          aria-hidden="true"
@@ -156,6 +190,7 @@ import {
                         </div>
                     }
                 </div>
+                @if (!isAutomatic) {
                 <div class="search-style-color-actions">
                     <p-button icon="pi pi-plus"
                               label="Add value"
@@ -170,14 +205,7 @@ import {
                               [disabled]="!canSortGradientStops"
                               (click)="sortGradientStops()">
                     </p-button>
-                    @if (canUpdateFromData) {
-                        <p-button icon="pi pi-database"
-                                  label="Update from data"
-                                  severity="secondary"
-                                  [outlined]="true"
-                                  (click)="updateStopsFromData()">
-                        </p-button>
-                    }
+
                 </div>
                 <div class="search-style-color-stop-list">
                     @for (stop of viewDraft.gradientStops; track stop.id; let stopIndex = $index) {
@@ -205,8 +233,11 @@ import {
                         </div>
                     }
                 </div>
+                }
             } @else if (viewDraft.mode === 'categories') {
                 <div class="search-style-color-actions">
+                    <p-button label="Use schema categories" severity="secondary" [outlined]="true"
+                              [disabled]="!categoryValueOptions.length" (onClick)="useSchemaCategories()" />
                     <p-button icon="pi pi-plus"
                               label="Add value"
                               severity="secondary"
@@ -215,7 +246,7 @@ import {
                     </p-button>
                     @if (canUpdateFromData) {
                         <p-button icon="pi pi-database"
-                                  label="Update from data"
+                                  label="Use present categories"
                                   severity="secondary"
                                   [outlined]="true"
                                   (click)="updateStopsFromData()">
@@ -274,6 +305,7 @@ export class SearchStyleColorComponent implements OnChanges {
     @Input() completionMapLayers: FeatureSearchMapLayerRef[] = [];
     @Input() completionZIndex = 30050;
     @Input() colorPickerOverlayOptions?: OverlayOptions;
+    @Input() gradientProjection?: SearchGradientProjection;
     @Input() dataSummary?: SearchValueSummary;
     @Input() dataSummaryStatus: SearchValueSummariesState["status"] = "idle";
     @Input() canUpdateFromData = true;
@@ -333,6 +365,110 @@ export class SearchStyleColorComponent implements OnChanges {
         this.updateColorWarning();
     }
 
+    protected readonly defaultPalette = DEFAULT_SEARCH_PALETTE;
+
+    /** Automatic projections never overwrite the authored Custom stop list. */
+    protected get isAutomatic(): boolean {
+        return this.canUpdateFromData && this.viewDraft.mode === "gradient" && !!this.viewDraft.rangeMode && this.viewDraft.rangeMode !== "custom";
+    }
+
+    /** A schema-only preview also works before the search's first delivered result. */
+    protected get effectiveDraft(): SearchStyleColorDraft {
+        if (!this.isAutomatic) return this.viewDraft;
+        let id = 0;
+        const stops = this.gradientProjection?.stops.map(stop => ({id: ++id, value: Number(stop.value), color: stop.color}))
+            ?? (this.viewDraft.rangeMode === "full" ? gradientStopsForNumericRange(
+                fullSearchGradientRange(this.selectedFieldOption() ? [this.selectedFieldOption()!] : []), () => ++id,
+                this.selectedFieldOption()?.schemaType?.numeric, this.viewDraft.paletteId, this.viewDraft.reverse,
+                this.selectedFieldOption()?.valueKind === "integer") : []);
+        return {...this.viewDraft, gradientStops: stops};
+    }
+
+    protected get fullRangeAvailable(): boolean {
+        return !this.viewDraft.customField && !!(this.gradientProjection?.fullRange
+            ?? fullSearchGradientRange(this.selectedFieldOption() ? [this.selectedFieldOption()!] : []));
+    }
+
+    protected get rangeOptions() {
+        return [{label: "Full value range", value: "full", disabled: !this.fullRangeAvailable},
+            {label: "Present value range", value: "present"}, {label: "Custom", value: "custom"}];
+    }
+
+    protected get paletteOptions() {
+        const palettes = SEARCH_PALETTES.filter(palette => paletteSupportsMode(palette,
+            this.viewDraft.mode === "categories" ? "categories" : "gradient"));
+        const groups = [...new Set(palettes.map(palette => palette.group))].map(group => ({label: group,
+            items: palettes.filter(palette => palette.group === group).map(palette => ({label: palette.id, value: palette.id}))}));
+        if (this.viewDraft.paletteId && !palettes.some(palette => palette.id === this.viewDraft.paletteId))
+            groups.unshift({label: "Unavailable", items: [{label: this.viewDraft.paletteId, value: this.viewDraft.paletteId}]});
+        return this.isAutomatic ? groups : [{label: "Default", items: [{
+            label: this.viewDraft.mode === "categories" ? "Schema colors" : "Custom colors", value: ""}]}, ...groups];
+    }
+
+    /** Changes automatic intent without discarding manual stops or exceptional colors. */
+    protected setRangeMode(mode: SearchGradientRangeMode): void {
+        if (mode === "custom" && this.isAutomatic && !this.viewDraft.gradientStops.length) {
+            this.editAutomaticStops();
+            return;
+        }
+        this.viewDraft = {...this.viewDraft, rangeMode: mode};
+        this.emitChange();
+    }
+
+    /** Copies exactly the displayed resolved scale into the editable Custom scale. */
+    protected editAutomaticStops(): void {
+        this.viewDraft = {...this.viewDraft, gradientStops: this.effectiveDraft.gradientStops.map(stop => ({...stop, id: this.nextStopId++})), rangeMode: "custom"};
+        this.emitChange();
+    }
+
+    /** Applies a chosen categorical preset once; numeric presets remain automatic intent. */
+    protected setPalette(paletteId: string): void {
+        this.viewDraft = {...this.viewDraft, paletteId: paletteId || undefined};
+        this.recolorPalette();
+        this.emitChange();
+    }
+
+    /** Reverses a preset independently of its stable catalog ID. */
+    protected setPaletteReverse(reverse: boolean): void {
+        this.viewDraft = {...this.viewDraft, reverse};
+        this.recolorPalette();
+        this.emitChange();
+    }
+
+    /** Converts a display key to the field's logical scalar type before hashing. */
+    private categoryPresetColor(value: string): string | undefined {
+        const kind = this.selectedFieldOption()?.valueKind ?? this.viewDraft.categoryValueKind;
+        const typed = isNumericStyleValueKind(kind) ? Number(value) : kind === "boolean" ? value === "true" : value;
+        return paletteCategoryColor(typed, this.viewDraft.paletteId!, this.viewDraft.reverse);
+    }
+
+    /** Existing manual category colors change only on an explicit palette action. */
+    private recolorPalette(): void {
+        if (this.viewDraft.mode === "categories") {
+            this.viewDraft = {...this.viewDraft, categoryStops: this.viewDraft.categoryStops.map(stop =>
+                ({...stop, color: this.viewDraft.paletteId ? this.categoryPresetColor(stop.valueText) ?? stop.color : categoryColorForEnumValue(stop.valueText)}))};
+        } else if (!this.isAutomatic && this.viewDraft.paletteId && searchPalette(this.viewDraft.paletteId)) {
+            const values = this.viewDraft.gradientStops.flatMap(stop => stop.value === null ? [] : [stop.value]);
+            const min = Math.min(...values), max = Math.max(...values);
+            this.viewDraft = {...this.viewDraft, gradientStops: this.viewDraft.gradientStops.map(stop => ({...stop,
+                color: paletteColorAt(searchPalette(this.viewDraft.paletteId)!,
+                    stop.value === null || min === max ? 0.5 : (stop.value - min) / (max - min), this.viewDraft.reverse)}))};
+        }
+    }
+
+    /** Restores all declared categories while retaining the colors of existing logical keys. */
+    protected useSchemaCategories(): void {
+        this.replaceCategories(categoryStopsForEnumValues(this.categoryValueOptions.map(option => option.value), () => this.nextStopId++));
+        this.emitChange();
+    }
+
+    /** Keeps user edits for known values and assigns stable preset colors to new categories. */
+    private replaceCategories(stops: SearchStyleCategoryStopDraft[]): void {
+        const previous = new Map(this.viewDraft.categoryStops.map(stop => [stop.valueText, stop.color]));
+        this.viewDraft = {...this.viewDraft, categoryStops: stops.map(stop => ({...stop,
+            color: previous.get(stop.valueText) ?? (this.viewDraft.paletteId ? this.categoryPresetColor(stop.valueText) ?? stop.color : stop.color)}))};
+    }
+
     protected get availableModeOptions(): Array<{label: string; value: SearchStyleColorMode}> {
         return this.modeOptions;
     }
@@ -346,12 +482,16 @@ export class SearchStyleColorComponent implements OnChanges {
     }
 
     protected get gradientPreview(): string {
-        return gradientPreviewCss(this.viewDraft);
+        return gradientPreviewCss(this.effectiveDraft);
     }
 
     protected get gradientTags() {
         const numeric = this.selectedFieldOption()?.schemaType?.numeric;
-        return gradientValueTags(this.viewDraft).map(tag => ({...tag,
+        // Color anchors can be dense; labels stay legible without changing interpolation.
+        const tags = gradientValueTags(this.effectiveDraft);
+        const visible = tags.length <= 8 ? tags : tags.filter((_, index) =>
+            index === 0 || index === tags.length - 1 || index % Math.ceil(tags.length / 6) === 0);
+        return visible.map(tag => ({...tag,
             label: numeric?.unit
                 ? `${Number((Number(tag.label) * numeric.scale + numeric.offset).toPrecision(8))} ${numeric.unit}`
                 : tag.label
@@ -398,7 +538,10 @@ export class SearchStyleColorComponent implements OnChanges {
                 return;
             }
         }
-        this.viewDraft = this.autoInitializedDraft({...this.viewDraft, mode, field: nextField});
+        const palette = searchPalette(this.viewDraft.paletteId);
+        const paletteId = mode !== "solid" && palette && !paletteSupportsMode(palette, mode)
+            ? undefined : this.viewDraft.paletteId;
+        this.viewDraft = this.autoInitializedDraft({...this.viewDraft, mode, field: nextField, paletteId});
         this.refreshCurrentModeFieldOptions();
         this.updateColorWarning();
         this.emitChange();
@@ -629,10 +772,6 @@ export class SearchStyleColorComponent implements OnChanges {
             return;
         }
 
-        if (this.viewDraft.mode === "gradient") {
-            this.updateGradientStopsFromData(summary);
-            return;
-        }
         if (this.viewDraft.mode === "categories") {
             this.updateCategoryStopsFromData(summary);
         }
@@ -686,7 +825,8 @@ export class SearchStyleColorComponent implements OnChanges {
             ? this.fieldOptions.filter(option =>
                 isNumericStyleValueKind(option.valueKind))
             : this.fieldOptions;
-        const enumValues = this.selectedFieldOption()?.enumValues ?? [];
+        const option = this.selectedFieldOption();
+        const enumValues = option?.valueKind === "boolean" ? ["false", "true"] : option?.enumValues ?? [];
         if (this.categoryValueOptions.length !== enumValues.length ||
             enumValues.some((value, index) =>
                 this.categoryValueOptions[index]?.value !== value)) {
@@ -742,36 +882,6 @@ export class SearchStyleColorComponent implements OnChanges {
         };
     }
 
-    /** Uses observed numeric min/max to rebuild gradient stops. */
-    private updateGradientStopsFromData(summary: SearchValueSummary): void {
-        if (!summary.numeric || summary.numeric.count <= 0) {
-            this.dataColorWarning = "Observed data for this expression is not numeric.";
-            this.updateColorWarning();
-            return;
-        }
-
-        const binding = this.observedColorBinding(summary);
-        const gradientStops = gradientStopsForObservedNumericRange({
-            min: summary.numeric.min,
-            max: summary.numeric.max
-        }, () => this.nextStopId++, binding.type?.numeric);
-        if (gradientStops.length === 0) {
-            this.dataColorWarning = "Observed numeric values do not provide a usable range.";
-            this.updateColorWarning();
-            return;
-        }
-
-        this.viewDraft = {
-            ...this.viewDraft,
-            gradientStops,
-            categoryStops: [],
-            specialStops: binding.specialStops
-        };
-        this.dataColorWarning = "";
-        this.emitChange();
-        this.updateColorWarning();
-    }
-
     /** Rebuilds category stops from observed numeric, boolean, or string values. */
     private updateCategoryStopsFromData(summary: SearchValueSummary): void {
         if (summary.kinds.bitmask > 0) {
@@ -805,13 +915,9 @@ export class SearchStyleColorComponent implements OnChanges {
             ...this.viewDraft,
             categoryValueKind: valueKind,
             specialStops: binding.specialStops,
-            gradientStops: [],
-            categoryStops: categoryStopsForObservedValues(
-                values,
-                valueKind,
-                () => this.nextStopId++
-            )
+            gradientStops: []
         };
+        this.replaceCategories(categoryStopsForObservedValues(values, valueKind, () => this.nextStopId++));
         this.dataColorWarning = summary.distinctLimitReached || summary.otherCount > 0
             ? "Using the most frequent observed values; more distinct values exist."
             : "";

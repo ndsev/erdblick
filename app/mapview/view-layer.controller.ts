@@ -127,8 +127,8 @@ export class ViewLayerController {
     ) {
         this.stylePlans = new ViewStylePlans((...args) => this.mapInfo.planStyleFilter(...args));
         this.coverage = new ViewLayerCoverage(
-            level => viewState.visibleTileIdsForLevel(viewIndex, level),
-            (layer, tiles) => tileStream.discoverObjectPartitions(layer, tiles),
+            (layer, level) => viewState.visibleLayerTileIds(viewIndex, layer.mapId, layer.layerId, level),
+            (layer, tiles, context) => tileStream.discoverObjectPartitions(layer, tiles, context),
             () => this.scheduleReconcile(),
             () => {
                 const state = viewState.viewStateFor(this.viewIndex), view = state?.viewport;
@@ -524,6 +524,12 @@ export class ViewLayerController {
 
     /** Reconcile desired regular/search/interaction owners without rebuilding the view. */
     private reconcile(): void {
+        const context = this.mapInfo.spatialRequestContext(this.viewIndex);
+        for (const [slot, fallback] of this.retiringRegularLayers) {
+            if (fallback.owned.layer.usesSameMapCoverage(context)) continue;
+            this.retiringRegularLayers.delete(slot);
+            this.destroyOwnedLayer(fallback.owned);
+        }
         const desired = new Map<string, {
             mapgetLayer: MapgetLayer;
             style: ErdblickStyle;
@@ -557,9 +563,9 @@ export class ViewLayerController {
                 mapgetLayer.mapId,
                 mapgetLayer.layerId
             );
-            const visibleTileIds = this.viewState.visibleTileIdsForLevel(this.viewIndex, level);
+            const visibleTileIds = this.viewState.visibleLayerTileIds(this.viewIndex, mapgetLayer.mapId, mapgetLayer.layerId, level);
             const partitions = mapgetLayer.partitionKind === "object"
-                ? this.coverage.objectPartitionsForViewport(mapgetLayer)
+                ? this.coverage.objectPartitionsForViewport(mapgetLayer, context)
                 : this.coverage.tilePartitionsForCoverage(visibleTileIds);
             const selectorGroups: GeometryDisplaySelector[][] = [];
             for (let styleOrder = 0; styleOrder < orderedStyles.length; ++styleOrder) {
@@ -679,7 +685,8 @@ export class ViewLayerController {
                     replacement[1].plan.channels[index]?.pointCloudMaxPoints
             );
             if (owned.layer.style !== this.geometryDisplayStyle && replacementSlot && replacement &&
-                replacement[0] !== key && !samplingChanged) {
+                replacement[0] !== key && !samplingChanged &&
+                owned.layer.usesSameMapCoverage(context)) {
                 this.retainAsRegularFallback(
                     replacementSlot,
                     key,
@@ -787,6 +794,13 @@ export class ViewLayerController {
     ): void {
         const owned = [...this.styledLayers.values()].find(candidate => candidate.layer === layer);
         if (!owned) {
+            return;
+        }
+        if (event.type === "style-changed") {
+            // Disposal cancels outstanding packets before the new style can publish.
+            this.clearOwnedVisualizations(owned);
+            this.reconcileOwnedVisualizations(owned);
+            this.occupancyChanged.next();
             return;
         }
         if (event.type === "tile-ready") {
@@ -1179,6 +1193,8 @@ export class ViewLayerController {
             return null;
         }
         const { mapId, layerId, partition } = parsed;
+        if (partition.kind === "tile" && !this.mapInfo.permitsSpatialTile(mapId, layerId, partition.id,
+                this.mapInfo.spatialRequestContext(this.viewIndex).policy)) return null;
         const mapgetLayer = this.mapInfo.mapgetLayer(mapId, layerId);
         if (!mapgetLayer) {
             return null;

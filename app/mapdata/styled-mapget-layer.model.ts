@@ -36,6 +36,7 @@ export interface StyleFilterPlan {
 }
 
 export type StyledMapgetLayerEvent =
+    | {type: "style-changed"}
     | {type: "tile-ready"; state: FilterTileState}
     | {type: "tiles-pending"; states: readonly FilterTileState[]}
     | {type: "tiles-removed"; states: readonly FilterTileState[]}

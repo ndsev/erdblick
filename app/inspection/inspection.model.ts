@@ -76,6 +76,10 @@ export interface SelectedSourceData {
 /** Runtime model for one inspection panel, docked or floating. */
 export interface InspectionPanelModel<FeatureRepresentation> {
     id: number;
+    /** Logical request owner, separate from canonical feature identity. */
+    requestViewId?: string;
+    /** Spatial policy generation used to resolve this panel’s targets. */
+    requestRevision?: string;
     features: FeatureRepresentation[];
     locked: boolean;
     focused?: boolean;
@@ -90,7 +94,7 @@ export interface InspectionPanelModel<FeatureRepresentation> {
     unavailablePoints?: string[];
 
     /** Runtime-only failed resolution; saved identities remain in InspectionState. */
-    resolutionFailure?: {message: string; targets: TileFeatureId[]; catalogSignature: string};
+    resolutionFailure?: {message: string; targets: TileFeatureId[]; catalogSignature: string; outsideSpatialExtent?: boolean};
 }
 
 /** Transient expansion state for one mounted inspection tree. */

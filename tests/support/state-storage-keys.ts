@@ -6,6 +6,7 @@
 export const APPLICATION_STORAGE_KEYS = [
     // Previously persisted directly by the omnibar component.
     "searchHistory",
+    "spatialExtentSettings",
     "autoZoomLevel",
     "background",
     "cameraView",
@@ -28,6 +29,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "dockAutoCollapse",
     "dockOpenState",
     "dockWidth",
+    "drawingEditingPopovers",
     "drawingMeasurementPreferences",
     "drawingSnapGeometry",
     "drawingToolbarPosition",

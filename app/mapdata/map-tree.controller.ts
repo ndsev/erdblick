@@ -8,7 +8,6 @@ import {
     CoverageRectItem,
     LayerInfoItem,
     MapInfoItem,
-    dataSourceCatalogStatus,
     isDataSourceCatalogEntryReady,
     dataSourceProgressPercent,
     sortDataSourceCatalogEntries
@@ -170,7 +169,9 @@ export function layerPresetNode(layer: LayerTreeNode): LayerPresetNode | undefin
 export class LayerTreeNode {
     id: string;
     type: string;
-    info: LayerInfoItem;
+    info: LayerInfoItem & {zoomLevels: number[]; zoomLevelsKnown: boolean};
+    displayLabel: string;
+    labelIsSet: boolean;
     mapId: string;
     key: string;
     viewConfig: LayerViewConfig[] = [];  // This is an array, because the values are stored per MapView.
@@ -179,11 +180,27 @@ export class LayerTreeNode {
 
     /** Wraps raw layer metadata into the structure consumed by the map tree. */
     constructor(layerInfo: LayerInfoItem, mapId: string) {
-        this.info = layerInfo;
+        const zoomLevels = [...new Set(layerInfo.zoomLevels ?? [])].sort((a, b) => a - b);
+        this.info = {...layerInfo, zoomLevels, zoomLevelsKnown: layerInfo.zoomLevelsKnown ?? zoomLevels.length > 0};
         this.mapId = mapId;
         this.id = layerInfo.layerId;
+        this.displayLabel = layerInfo.layerLabel?.trim() || this.id;
+        this.labelIsSet = !!layerInfo.layerLabel?.trim();
         this.key = `${mapId}/${layerInfo.layerId}`;
         this.type = layerInfo.type;
+    }
+
+    supportsLevel(level: number): boolean {
+        return !this.info.zoomLevelsKnown || this.info.zoomLevels.includes(level);
+    }
+
+    /** At a gap, step to the next listed level in the user's direction of travel. */
+    manualLevel(requested: number, increasing = false): number {
+        const levels = this.info.zoomLevels;
+        if (!levels.length || !this.info.zoomLevelsKnown) return requested;
+        return increasing
+            ? (levels.find(level => level >= requested) ?? levels[levels.length - 1])
+            : (levels.findLast(level => level <= requested) ?? levels[0]);
     }
 }
 
@@ -192,10 +209,12 @@ export class MapTreeNode {
     id: string;
     type: string = "Map";
     info: MapInfoItem;
+    displayLabel: string;
+    labelIsSet: boolean;
     key: string;
     onlyFeatureLayers: LayerTreeNode[];
     layers: Map<string, LayerTreeNode> = new Map();
-    expanded: boolean = true;
+    expanded?: boolean;
     visible: boolean[] = [];  // This is an array, because the values are stored per MapView.
     mapPresets: MapPresetDefinition[] = [];
     mapPresetOptions: Array<{ label: string; value: string }> = [{ label: "Custom options", value: NO_PRESET_ID }];
@@ -206,6 +225,8 @@ export class MapTreeNode {
         this.info = mapInfo;
         this.key = mapInfo.mapId;
         this.id = mapInfo.mapId;
+        this.displayLabel = mapInfo.mapLabel?.trim() || mapInfo.displayName || removeGroupPrefix(this.id);
+        this.labelIsSet = !!mapInfo.mapLabel?.trim();
         this.layers = new Map(Object.entries(mapInfo.layers).map(([_, layerInfo]) =>
             [layerInfo.layerId, new LayerTreeNode(layerInfo, mapInfo.mapId)])
         );
@@ -219,28 +240,13 @@ export class MapTreeNode {
 
     /**
      * Recomputes per-view map visibility from the child layer switches.
-     * The tree uses this aggregate state for parent checkboxes and auto-collapse.
+     * The parent checkbox reflects whether any child is enabled in the view.
      */
     updateVisibilityFromChildren(numViews: number) {
-        // Set the visibility state for this map node for each view,
-        // based on the view config state of the layers. We must assume
-        // that all layers have the same number of view config entries.
-        if (!this.children.length) {
-            this.visible = Array.from({ length: numViews }, () => false);
-            return;
-        }
-        this.visible = Array.from({ length: numViews }, () => false);
-        for (const child of this.children) {
-            if (child.type === "SourceData") {
-                continue;
-            }
-            console.assert(child.viewConfig.length === numViews);
-            this.visible = this.visible.map((v, i) => v || child.viewConfig[i].visible);
-        }
-        // Collapse the node automatically if it does not contain active children
-        if (this.expanded) {
-            this.expanded = this.visible.some(v => v);
-        }
+        this.visible = Array.from({length: numViews}, (_, index) =>
+            this.onlyFeatureLayers.some(layer => layer.viewConfig[index]?.visible));
+        // Start active maps open. Subsequent visibility changes preserve the user's expansion.
+        this.expanded ??= this.visible.some(Boolean);
     }
 
     /** Iterates every feature layer below this map node. */
@@ -308,6 +314,9 @@ export interface MapTreeViewNode {
     visible?: boolean[];
     viewConfig?: LayerViewConfig[];
     value?: Array<boolean | number | string>;
+    canFocus?: boolean;
+    rowPreset?: MapTreeViewNode;
+    hasIncompleteSpatialExtent?: boolean;
 }
 
 /** Returns the source children of a branch node without manufacturing children for leaves. */
@@ -365,7 +374,9 @@ function mapTreeNodeMatches(node: MapTreeSourceNode, query: string): boolean {
         || preset.name.toLocaleLowerCase().includes(query))) {
         return true;
     }
-    return node.id.toLocaleLowerCase().includes(query);
+    return node.id.toLocaleLowerCase().includes(query)
+        || ((node instanceof MapTreeNode || node instanceof LayerTreeNode)
+            && node.displayLabel.toLocaleLowerCase().includes(query));
 }
 
 /** Clones a complete display subtree while retaining references to its underlying control state. */
@@ -499,8 +510,8 @@ export interface ResolvedMapPresetComponent {
 export class MapLayerTree {
     nodes: (GroupTreeNode | MapTreeNode)[] = [];
 
-    /** Announces rebuilt option rows only after their per-view values are configured. */
-    readonly styleOptionsChanged = new Subject<void>();
+    /** Announces changes to this tree’s configured style options. */
+    readonly presentationChanged = new Subject<void>();
     private mapsForMapIds: Map<string, MapTreeNode> = new Map();
     private sizeOfTree: number = 0;
     private readonly subscriptions = new Subscription();
@@ -531,14 +542,14 @@ export class MapLayerTree {
     /** Releases state and style subscriptions when the datasource catalog replaces this tree. */
     destroy(): void {
         this.subscriptions.unsubscribe();
-        this.styleOptionsChanged.complete();
+        this.presentationChanged.complete();
     }
 
     /** Publishes a complete option update to panels observing this particular tree. */
     private refreshStyleOptions(): void {
         this.initializeStyleOptions([...this.styleService.styles.values()]);
         this.configureTreeParameters();
-        this.styleOptionsChanged.next();
+        this.presentationChanged.next();
     }
 
     /** Exposes the flat map lookup used by callers that already know the map id. */
@@ -732,9 +743,7 @@ export class MapLayerTree {
         let defaultVisibility = true;
         for (const mapOrGroupItem of this.nodes) {
             for (const featureLayer of mapOrGroupItem.allFeatureLayers()) {
-                const defaultLevel = featureLayer.info.zoomLevels.length
-                    ? featureLayer.info.zoomLevels[0]
-                    : undefined;
+                const defaultLevel = featureLayer.info.zoomLevels[0];
                 featureLayer.viewConfig = this.layerState.materializeLayerDefaults(
                     featureLayer.mapId,
                     featureLayer.info.layerId,
@@ -1306,6 +1315,18 @@ export class MapLayerTree {
 
         const styleOptionChanges: Array<[StyleOptionNode, number]> = [];
         let viewConfigChanged = false;
+        for (const mapId of this.maps.keys()) {
+            const source = this.layerState.spatialExtentSettings(viewIndex, mapId);
+            for (let target = 0; target < numViews; ++target) {
+                if (target === viewIndex) continue;
+                const previous = this.layerState.spatialExtentSettings(target, mapId);
+                if (previous.limitToSpatialExtent !== source.limitToSpatialExtent || previous.showSpatialExtent !== source.showSpatialExtent) {
+                    this.layerState.setSpatialExtentSettings(target, mapId, source);
+                    viewConfigChanged = true;
+                }
+            }
+        }
+
 
         for (const layer of this.allFeatureLayers()) {
             if (layer.viewConfig.length <= viewIndex) {

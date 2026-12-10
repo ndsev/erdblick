@@ -4,7 +4,10 @@
  * and constants are shared separately with consumers that never open a client.
  */
 import {
-    MapTileRequestStatus,
+    DEFAULT_REQUEST_WINDOW,
+    jsonBytes,
+    outputIdentityBytes,
+    type MapTileRequestWindow,
     MAP_TILE_STREAM_HEADER_SIZE,
     MAP_TILE_STREAM_TYPE_FIELDS,
     MAP_TILE_STREAM_TYPE_FEATURES,
@@ -18,10 +21,8 @@ import {
     MAP_TILE_STREAM_TYPE_END_OF_STREAM,
     MAP_TILE_STREAM_REQUEST_CONTEXT_TYPE,
     MAP_TILE_STREAM_FILTER_STATUS_TYPE,
-    MapTileStreamStatusRequest,
     MapTileStreamStatusPayload,
     MapTileStreamFilterStatusPayload,
-    TileLoadState,
     MapTileStreamRequestContextPayload,
     MapTileStreamTransportCompressionStats,
     MapTileStreamSourceCatalogChangeSource,
@@ -37,26 +38,12 @@ import {
 import { VIEWER_ACTION_INVOCATION_BYTES,VIEWER_ACTION_RESULT_BYTES } from "../action/action.model";
 import { coreLib,uint8ArrayToWasm,uint8ArrayToWasmOrThrow } from "../integrations/wasm.adapter";
 import { FrameBudgetLoop } from "../utils/frame-budget-loop.util";
-const TARGET_TILE_REQUEST_CHUNK_BYTES = 1024 * 1024;
-const MAX_TILE_REQUEST_MESSAGE_BYTES = 9 * 1024 * 1024;
 
 // Browser WebSocket.close() accepts only 1000 or application codes 3000–4999.
 // Wire-protocol codes such as 1002 and 1011 throw before closing the socket,
 // preventing the close callback from restarting a failed payload session.
 const INTERACTIVE_TRANSPORT_FAILURE_CLOSE_CODE = 4000;
 const INTERACTIVE_PROTOCOL_MISMATCH_CLOSE_CODE = 4002;
-
-interface TileRequestChunk {
-    index: number;
-    isLast: boolean;
-}
-
-interface TileRequestPayload {
-    requests: any[];
-    stringPoolOffsets?: unknown;
-    requestId?: number;
-    chunk?: TileRequestChunk;
-}
 
 interface QueuedTransportFrame {
     bytes: Uint8Array;
@@ -92,7 +79,7 @@ export abstract class MapTileStreamClientBase {
     onFields: ((frame: Uint8Array) => void) | null = null;
     onProtocolMismatch: ((mismatch: MapTileStreamProtocolMismatch) => void) | null = null;
 
-    protected constructor(parser?: TileLayerParser, private readonly includeStringPool: (id: string) => boolean = () => true) {
+    protected constructor(parser?: TileLayerParser, protected readonly includeStringPool: (id: string) => boolean = () => true) {
         this.ownsParser = !parser;
         this.parser = parser ?? new coreLib.TileLayerParser();
         this.protocolVersion = {
@@ -241,15 +228,17 @@ export abstract class MapTileStreamClientBase {
 }
 
 /**
- * WebSocket client for `/interactive` plus the optional `/interactive/payload` pull loop.
- * It hides frame parsing, request chunking, status tracking, and adaptive pull budgeting
- * behind callback-style hooks that `MapTileStreamService` can consume from outside Angular.
+ * Send the viewport planner's pending outputs to `/interactive` as one replacement
+ * message. MapTileStreamService receives parsed frames and request status through
+ * callbacks outside Angular. When HTTP payload delivery is active, this client
+ * also adjusts each pull from `/interactive/payload` to the available budget.
  */
 export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
     private socket: WebSocket | null = null;
     private connecting: Promise<void> | null = null;
     private connectionGeneration = 0;
     private readonly encoder = new TextEncoder();
+    private requestWindow: Readonly<MapTileRequestWindow> = DEFAULT_REQUEST_WINDOW;
     private lastRequestPromise: Promise<void> | null = null;
     private awaitingCompletion: boolean = false;
     private completionPromise: Promise<MapTileStreamStatusPayload> | null = null;
@@ -303,6 +292,9 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
     /** True until the current socket identifies its datasource-catalog revision. */
     private awaitingSocketSourcesRevision: boolean = false;
 
+    /** Admission and retained-window statuses are correlated by the viewport owner, even during a new offer. */
+    onWindowStatus?: (status: MapTileStreamStatusPayload) => void;
+    onRequestContext?: (context: MapTileStreamRequestContextPayload) => void;
     onStatus: ((status: MapTileStreamStatusPayload) => void) | null = null;
     onFilterStatus: ((status: MapTileStreamFilterStatusPayload) => void) | null = null;
     onSourceCatalogChanged: ((change: MapTileStreamSourceCatalogChangePayload) => void) | null = null;
@@ -409,6 +401,7 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
     /** Cancels local work synchronously; the websocket close event may arrive after page teardown. */
     close(code?: number, reason?: string) {
         this.connectionGeneration++;
+        this.requestWindow = DEFAULT_REQUEST_WINDOW;
         this.connecting = null;
         this.stopPullLoop();
         this.clearPendingFrames();
@@ -530,6 +523,8 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
     /** Starts a new connection-scoped revision sequence and records whether this is a reconnect. */
     private prepareForOpenedSocket(): void {
         this.openedSocketCount++;
+        this.supportsRequestContextFrames = false;
+        this.incomingRequestId = null;
         this.awaitingSocketSourcesRevision = true;
         // Revisions are process-local; retaining the previous socket's maximum
         // would hide equal or lower revisions after a backend restart.
@@ -590,14 +585,9 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
         };
     }
 
-    /** Sends an arbitrary JSON-compatible request body, mostly for tests and auxiliary calls. */
+    /** Send one complete logical request in a single WebSocket message. */
     sendRequest(body: object | string) {
         const payload = typeof body === "string" ? body : JSON.stringify(body);
-        return this.sendSerializedRequests([payload]);
-    }
-
-    /** Sends one or more pre-serialized request payloads and resets completion tracking. */
-    private sendSerializedRequests(payloads: string[]) {
         const generation = this.connectionGeneration;
         this.awaitingCompletion = true;
         this.lastStatusPayload = null;
@@ -610,9 +600,7 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
                 if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
                     throw new Error("WebSocket is not open.");
                 }
-                for (const payload of payloads) {
-                    this.socket.send(payload);
-                }
+                this.socket.send(payload);
             })
             .catch(err => {
                 if (generation === this.connectionGeneration) {
@@ -623,246 +611,70 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
         return this;
     }
 
+    /** Count the actual envelope, including the next ID, before admitting any output groups. */
+    get nextWindow(): {id: number; maxPartitions: number; groupBytes: number} {
+        const id = this.nextRequestId;
+        return {id, maxPartitions: this.requestWindow.maxPartitions,
+            groupBytes: this.requestWindow.maxBytes - jsonBytes({requests: [], requestId: id})};
+    }
+
     /**
-     * Sends the current logical interactive tile request if it differs from the last one.
-     * Large requests are chunked across multiple websocket messages but still share one request id.
+     * Send all groups selected for this window in one WebSocket message. Check the
+     * partition count and byte budget across the groups before sending any of them.
+     * Spare bytes can acknowledge dictionary offsets. An empty replacement
+     * withdraws the session's outstanding demand.
      */
-    async updateRequest(
-        tileLayerRequests: any[],
-        force = false
-    ): Promise<"sent" | "unchanged" | "failed"> {
+    async updateRequest(requests: Record<string, unknown>[], force = false, omitOffsets = false): Promise<"sent" | "unchanged" | "failed"> {
         const generation = this.connectionGeneration;
-        const stringPoolOffsets = this.fieldDictOffsetsForRequest();
-        const requestBodyBase = {
-            requests: tileLayerRequests,
-            stringPoolOffsets,
-        };
-
-        const newRequestBody = JSON.stringify(requestBodyBase);
-
-        // Ensure that the new request is different from the previous one.
-        if (!force && this.lastTilesRequestBody === newRequestBody) {
-            return "unchanged";
+        const {id, maxPartitions, groupBytes} = this.nextWindow;
+        let entries = 0;
+        let identityBytes = 0;
+        for (const request of requests) {
+            const partitions = request["partitions"] ?? request["tileIds"];
+            const count = Array.isArray(partitions) ? Math.max(1, partitions.length) : 1;
+            entries += count;
+            if (count > 1) identityBytes += (count - 1) * outputIdentityBytes(request);
+            if (entries > maxPartitions) throw new RangeError("Interactive replacement exceeds its partition window.");
         }
-        this.lastTilesRequestBody = newRequestBody;
-        const previousRequestId = this.latestRequestedRequestId;
-        const requestId = this.nextRequestId++;
-        this.latestRequestedRequestId = requestId;
+        const body = JSON.stringify(requests);
+        if (!force && this.lastTilesRequestBody === body) return "unchanged";
+        const remaining = groupBytes - identityBytes - (this.encoder.encode(body).byteLength - 2);
+        if (requests.length && remaining < 0) throw new RangeError("Interactive replacement exceeds its byte window.");
+        const offsets = requests.length && !omitOffsets ? this.offsetPatch(remaining) : undefined;
+        const payload = JSON.stringify({requests, requestId: id, stringPoolOffsets: offsets});
+        const previousId = this.latestRequestedRequestId;
+        this.nextRequestId++;
+        this.latestRequestedRequestId = id;
+        this.lastTilesRequestBody = body;
         try {
-            const requestPayloads = this.buildRequestPayloads(
-                tileLayerRequests,
-                stringPoolOffsets,
-                requestId);
-            this.sendSerializedRequests(requestPayloads);
+            this.sendRequest(payload);
             await this.waitForSend();
             return generation === this.connectionGeneration ? "sent" : "failed";
-        } catch (err) {
-            // An explicit close cancels this send, not a newer connection's request state.
-            if (generation !== this.connectionGeneration) {
-                return "failed";
+        } catch (error) {
+            if (generation === this.connectionGeneration && this.latestRequestedRequestId === id) {
+                this.lastTilesRequestBody = null;
+                this.latestRequestedRequestId = previousId;
+                console.error("Failed to send interactive tile request.", error);
             }
-            this.lastTilesRequestBody = null;
-            this.latestRequestedRequestId = previousRequestId;
-            console.error("Failed to send interactive tile request.", err);
             return "failed";
         }
     }
 
-    /**
-     * Splits oversized interactive requests while preserving one atomic logical
-     * snapshot identified by the shared request id and ordered chunk metadata.
-     */
-    private buildRequestPayloads(
-        tileLayerRequests: any[],
-        stringPoolOffsets: unknown,
-        requestId: number): string[]
-    {
-        // Chunk only between complete request groups where possible. Mapget
-        // stages every piece and reconciles only after the final chunk.
-        const singlePayload = JSON.stringify({
-            requests: tileLayerRequests,
-            stringPoolOffsets,
-            requestId,
-        } satisfies TileRequestPayload);
-        if (this.byteLength(singlePayload) <= TARGET_TILE_REQUEST_CHUNK_BYTES) {
-            return [singlePayload];
+    private offsetPatch(remaining: number): Record<string, number> | undefined {
+        remaining -= ',"stringPoolOffsets":{}'.length;
+        if (remaining <= 0) return undefined;
+        const offsets = this.parser.getFieldDictOffsets() as Record<string, number>;
+        const result: Record<string, number> = Object.create(null);
+        let count = 0;
+        for (const key in offsets) {
+            if (!Object.hasOwn(offsets, key) || key.length > remaining || !this.includeStringPool(key)) continue;
+            const cost = jsonBytes({[key]: offsets[key]}) - 2 + (count ? 1 : 0);
+            if (cost > remaining) continue;
+            result[key] = offsets[key];
+            remaining -= cost;
+            ++count;
         }
-
-        // A user-configured view can put hundreds of thousands of IDs into one
-        // map/layer/filter group. Split tile-indexed fields together so that a
-        // single logical group never becomes an unsendable all-or-nothing JSON
-        // object when one presentation covers a very large tile set.
-        const boundedRequests = tileLayerRequests.flatMap(request =>
-            this.splitRequestGroupForTransport(
-                request,
-                stringPoolOffsets,
-                requestId
-            )
-        );
-
-        const chunks: TileRequestPayload[] = [];
-        let currentRequests: any[] = [];
-        let nextChunkIndex = 0;
-
-        const makeChunk = (requests: any[], index: number, isLast: boolean): TileRequestPayload => ({
-            requests,
-            requestId,
-            chunk: {index, isLast},
-            ...(index === 0 ? {stringPoolOffsets} : {}),
-        });
-
-        const finalizeCurrentChunk = () => {
-            if (!currentRequests.length) {
-                return;
-            }
-            chunks.push(makeChunk(currentRequests, nextChunkIndex++, false));
-            currentRequests = [];
-        };
-
-        for (const request of boundedRequests) {
-            const candidateRequests = [...currentRequests, request];
-            const currentChunkIndex = nextChunkIndex;
-            const candidatePayload = JSON.stringify(makeChunk(candidateRequests, currentChunkIndex, false));
-            if (currentRequests.length
-                && this.byteLength(candidatePayload) > TARGET_TILE_REQUEST_CHUNK_BYTES) {
-                finalizeCurrentChunk();
-            }
-
-            currentRequests.push(request);
-            const currentPayload = JSON.stringify(makeChunk(currentRequests, nextChunkIndex, false));
-            if (currentRequests.length === 1
-                && this.byteLength(currentPayload) > MAX_TILE_REQUEST_MESSAGE_BYTES) {
-                throw new Error(
-                    `Single interactive request group exceeds ${MAX_TILE_REQUEST_MESSAGE_BYTES} bytes; refusing to send it.`);
-            }
-        }
-        finalizeCurrentChunk();
-
-        if (chunks.length === 0) {
-            return [singlePayload];
-        }
-
-        chunks[chunks.length - 1].chunk!.isLast = true;
-        return chunks.map(chunk => JSON.stringify(chunk));
-    }
-
-    /** Splits one request group while keeping every tile-indexed side array aligned. */
-    private splitRequestGroupForTransport(
-        request: any,
-        stringPoolOffsets: unknown,
-        requestId: number
-    ): any[] {
-        const encoded = JSON.stringify({
-            requests: [request],
-            requestId,
-            chunk: {index: 0, isLast: false},
-            stringPoolOffsets
-        } satisfies TileRequestPayload);
-        if (this.byteLength(encoded) <= TARGET_TILE_REQUEST_CHUNK_BYTES) {
-            return [request];
-        }
-        const partitionField = Array.isArray(request?.partitions)
-            ? "partitions"
-            : "tileIds";
-        const partitions = Array.isArray(request?.[partitionField])
-            ? request[partitionField]
-            : [];
-        if (partitions.length <= 1) {
-            if (this.byteLength(encoded) > MAX_TILE_REQUEST_MESSAGE_BYTES) {
-                throw new Error(
-                    `Single interactive request group exceeds ` +
-                    `${MAX_TILE_REQUEST_MESSAGE_BYTES} bytes; refusing to send it.`
-                );
-            }
-            return [request];
-        }
-
-        // Estimate a slightly conservative number of leaf pieces from the
-        // already measured payload. Partition every tile-indexed side array in
-        // one pass instead of filtering the complete arrays at every level of
-        // a recursive bisection (which was O(n log n) for large viewports).
-        const encodedBytes = this.byteLength(encoded);
-        const targetBytes = TARGET_TILE_REQUEST_CHUNK_BYTES * 0.85;
-        const pieceCount = Math.min(
-            partitions.length,
-            Math.max(2, Math.ceil(encodedBytes / targetBytes))
-        );
-        return this.partitionRequestGroup(request, pieceCount).flatMap(piece =>
-            this.splitRequestGroupForTransport(
-                piece,
-                stringPoolOffsets,
-                requestId
-            )
-        );
-    }
-
-    /** Partitions one request and all tile-indexed side arrays in linear time. */
-    private partitionRequestGroup(request: any, pieceCount: number): any[] {
-        const partitionField = Array.isArray(request?.partitions)
-            ? "partitions"
-            : "tileIds";
-        const partitions = Array.isArray(request?.[partitionField])
-            ? request[partitionField]
-            : [];
-        const partitionCountPerPiece = Math.ceil(
-            partitions.length / pieceCount
-        );
-        const pieces: Array<Record<string, any>> = Array.from(
-            {length: pieceCount},
-            (_, index) => ({
-                ...request,
-                [partitionField]: partitions.slice(
-                    index * partitionCountPerPiece,
-                    Math.min(
-                        partitions.length,
-                        (index + 1) * partitionCountPerPiece
-                    )
-                )
-            })
-        ).filter(piece => piece[partitionField].length > 0);
-
-        const indexedFields = [
-            "priorityPartitions",
-            "priorityTileIds",
-            "roots",
-            "featureIds"
-        ] as const;
-        if (!indexedFields.some(field => Array.isArray(request?.[field]))) {
-            return pieces;
-        }
-        const pieceByPartition = new Map<string, number>();
-        const keyFor = (value: unknown) =>
-            typeof value === "object" ? JSON.stringify(value) : String(value);
-        pieces.forEach((piece, pieceIndex) => {
-            for (const partition of piece[partitionField]) {
-                pieceByPartition.set(keyFor(partition), pieceIndex);
-            }
-        });
-        for (const field of indexedFields) {
-            const values = request?.[field];
-            if (!Array.isArray(values)) {
-                continue;
-            }
-            for (const piece of pieces) {
-                piece[field] = [];
-            }
-            for (const value of values) {
-                const partition = field === "priorityTileIds" ||
-                    field === "priorityPartitions"
-                    ? value
-                    : value?.partition ?? value?.tileId;
-                const pieceIndex = pieceByPartition.get(keyFor(partition));
-                if (pieceIndex !== undefined) {
-                    pieces[pieceIndex][field].push(value);
-                }
-            }
-        }
-        return pieces;
-    }
-
-    /** Measures the UTF-8 payload size that matters for websocket message limits. */
-    private byteLength(payload: string): number {
-        return this.encoder.encode(payload).byteLength;
+        return count ? result : undefined;
     }
 
     /** Waits until the most recent send attempt either completed or failed. */
@@ -1007,8 +819,9 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
                 const isCurrent = this.socket === socket;
                 if (isCurrent) {
                     this.socket = null;
+                    this.requestWindow = DEFAULT_REQUEST_WINDOW;
                     // A new server-side session has no subscription registry;
-                    // force the next update to send the complete snapshot.
+                    // send a fresh bounded replacement after reconnecting.
                     this.lastTilesRequestBody = null;
                     this.pullClientId = null;
                     this.onClientId?.(null);
@@ -1260,6 +1073,13 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
                     }
                     return;
                 }
+                if (payload.type === "mapget.tiles.status" &&
+                    (payload.requestId !== undefined || !this.supportsRequestContextFrames)) {
+                    if (payload.admission && payload.requestId === this.latestRequestedRequestId) {
+                        this.lastTilesRequestBody = null;
+                    }
+                    this.onWindowStatus?.(payload);
+                }
                 if (!this.matchesCurrentRequest(payload.requestId)) {
                     return;
                 }
@@ -1287,7 +1107,16 @@ export class MapTileStreamClientInteractive extends MapTileStreamClientBase {
                         this.awaitingSocketSourcesRevision = false;
                         this.updateSourcesRevision(Number(payload.sourcesRevision), true, reconnected);
                     }
+                    const limit = payload.requestWindow;
+                    if (limit && Number.isSafeInteger(limit.maxPartitions) && limit.maxPartitions > 0 &&
+                        Number.isSafeInteger(limit.maxBytes) && limit.maxBytes > 0) {
+                        this.requestWindow = {
+                            maxPartitions: Math.min(DEFAULT_REQUEST_WINDOW.maxPartitions, limit.maxPartitions),
+                            maxBytes: Math.min(DEFAULT_REQUEST_WINDOW.maxBytes, limit.maxBytes)
+                        };
+                    }
                     this.acceptClientId(payload);
+                    this.onRequestContext?.(payload);
                     if (this.pullClientId && !this.pullController) this.startPullLoop();
                 }
                 return;

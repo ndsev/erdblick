@@ -1,3 +1,4 @@
+import {OutsideSpatialExtentError, type SpatialRequestContext} from "./spatial-extent.model";
 import type {InfoMessageRef} from "../diagnostics/info-message.model";
 import type {ConnectionDiagnostics} from "../diagnostics/diagnostics.model";
 import { Injectable, NgZone, OnDestroy } from "@angular/core";
@@ -48,6 +49,7 @@ import {
     type ObjectPartitionId,
     type PartitionId
 } from "./partition.model";
+import { ViewportRequestWindow, type ViewportWindowSnapshot } from "./viewport-request-window.model";
 import { TileExpiryScheduler } from "./tile-expiry-scheduler.util";
 import { MapTileStreamClientInteractive, MapTileStreamClientTiles } from "./map-tile-stream.client";
 import {
@@ -128,10 +130,15 @@ export class MapTileStreamService implements OnDestroy {
     private readonly filterSubscriptionsById =
         new Map<string, FilterSubscriptionRef>();
     private nextFilterSubscriptionId = 0;
+    private generationSerial = 0;
+    private readonly viewportWindow = new ViewportRequestWindow();
+    private admissionRetry?: ReturnType<typeof setTimeout>;
+    private busyAttempts = 0;
+    private partitionLimit = Infinity;
+    private omitOffsets = false;
     private updateTimer: ReturnType<typeof setTimeout> | null = null;
-    private acknowledgementTimer: ReturnType<typeof setTimeout> | null = null;
-    private acknowledgementPending = false;
-    private acknowledgementBurstStartedAt = 0;
+    private refillTimer: ReturnType<typeof setTimeout> | null = null;
+    private refillStartedAt?: number;
     private updatePending = false;
     private updateInProgress = false;
     private updateRequestedWhilePaused = false;
@@ -180,14 +187,10 @@ export class MapTileStreamService implements OnDestroy {
         }
     );
     private readonly updateDebounceMs = 25;
-    private readonly acknowledgementQuietMs = 100;
-    private readonly acknowledgementMaxLatencyMs = 500;
+    private readonly refillQuietMs = 100;
+    private readonly refillMaxLatencyMs = 500;
     private lastUpdateAt = 0;
-    private backendRequestProgress: BackendRequestProgress = {
-        done: 0,
-        total: 0,
-        allDone: true
-    };
+
     private viewportLoadStartedAtMs: number | null = null;
     private viewportCompletedAtMs: number | null = null;
     private sourceCatalogReloadPromise: Promise<void> | null = null;
@@ -219,6 +222,7 @@ export class MapTileStreamService implements OnDestroy {
         this.stateSubscriptions.add(this.mapInfo.dataSourceInfoChanged.subscribe(mapIds => {
             if (mapIds.length && mapIds.every(mapId => this.virtualSources?.owns(mapId))) return;
             this.ngZone.runOutsideAngular(() => {
+                this.resetViewportWindow();
                 this.tileStream?.resetAfterDataSourceInfoChange();
                 this.scheduleUpdate();
             });
@@ -249,7 +253,9 @@ export class MapTileStreamService implements OnDestroy {
             this.ngZone.runOutsideAngular(() => this.acceptSubset(payload));
         this.tileStream.onFields = () =>
             this.mapInfo.invalidateFieldDictBlobCache();
-        this.tileStream.onStatus = status =>
+        this.tileStream.onRequestContext = context =>
+            this.ngZone.runOutsideAngular(() => this.acknowledgeWindow(context.requestId));
+        this.tileStream.onWindowStatus = status =>
             this.ngZone.runOutsideAngular(() => this.acceptRequestStatus(status));
         this.tileStream.onFilterStatus = status =>
             this.ngZone.runOutsideAngular(() => this.acceptFilterStatus(status));
@@ -269,7 +275,7 @@ export class MapTileStreamService implements OnDestroy {
             this.connectionNotice = undefined;
             this.protocolNotice = undefined;
             // A websocket reconnect creates a blank server-side session, so
-            // resend the authoritative complete pending-work snapshot.
+            // offer current demand from the browser backlog.
             this.scheduleUpdate();
         });
         this.tileStream.onProtocolMismatch = mismatch => {
@@ -277,6 +283,7 @@ export class MapTileStreamService implements OnDestroy {
                 `${mismatch.actual.major}.${mismatch.actual.minor}.${mismatch.actual.patch}`;
             const expected =
                 `${mismatch.expected.major}.${mismatch.expected.minor}.x`;
+            this.resetViewportWindow();
             this.backendProtocolMismatchActive = true;
             ++this.catalogEpoch;
             this.catalogRefreshController?.abort();
@@ -303,6 +310,7 @@ export class MapTileStreamService implements OnDestroy {
             }
         };
         this.tileStream.onClose = event => {
+            this.resetViewportWindow();
             if (this.pageHidden) {
                 return;
             }
@@ -350,11 +358,12 @@ export class MapTileStreamService implements OnDestroy {
         this.catalogRefreshController?.abort();
         this.connectionRetryScheduler.cancelOwner(this.catalogRetryOwner);
         this.clearUpdateTimers();
+        this.resetViewportWindow();
         this.tileStream?.setFrameProcessingPaused(true);
         this.tileStream?.close(1000, "page hidden");
     };
 
-    /** A back/forward-cache restore needs a new session and the complete current pending snapshot. */
+    /** A back/forward-cache restore opens a new session from the current browser backlog. */
     private readonly onPageShow = (): void => {
         this.cancelPageResume();
         if (!this.pageHidden || this.destroyed) {
@@ -401,6 +410,11 @@ export class MapTileStreamService implements OnDestroy {
         return this.tileStream?.sendActionControl(clientId, payload) ?? false;
     }
 
+    /** A reused filter ID cannot accept a delayed delivery from its previous owner. */
+    nextFilterGeneration(): number {
+        return ++this.generationSerial;
+    }
+
     createFilterSubscription(
         definition: FilterSubscriptionDefinition,
         coverage: FilterSubscriptionCoverage,
@@ -439,7 +453,8 @@ export class MapTileStreamService implements OnDestroy {
      */
     async discoverObjectPartitions(
         layer: MapgetLayer,
-        discoveryTileIds: readonly number[]
+        discoveryTileIds: readonly number[],
+        context?: SpatialRequestContext
     ): Promise<ObjectDiscoveryCoverage> {
         if (layer.origin === "virtual") {
             return {
@@ -453,7 +468,8 @@ export class MapTileStreamService implements OnDestroy {
                 `Layer '${layer.key}' does not advertise object discovery.`
             );
         }
-        const uniqueTiles = [...new Set(discoveryTileIds.map(Number))];
+        const uniqueTiles = [...new Set(discoveryTileIds.map(Number))].filter(tile => !context ||
+            this.mapInfo.permitsSpatialTile(layer.mapId, layer.layerId, tile, context.policy));
         if (!uniqueTiles.length) {
             return { associations: [], expiresAtMs: null };
         }
@@ -466,8 +482,7 @@ export class MapTileStreamService implements OnDestroy {
         const missing = uniqueTiles.filter(tileId => {
             const entry = cache!.get(tileId);
             return !entry?.pending && (!entry?.value ||
-                (entry.value.expiresAtMs !== null &&
-                    now >= entry.value.expiresAtMs));
+                (entry.value.expiresAtMs !== null && now >= entry.value.expiresAtMs));
         });
         for (let offset = 0; offset < missing.length; offset += 256) {
             const tileIds = missing.slice(offset, offset + 256);
@@ -679,10 +694,14 @@ export class MapTileStreamService implements OnDestroy {
         if (!ref.released &&
             this.filterSubscriptionsById.get(ref.filterId) === ref) {
             if (force) {
+                if (ref.pendingPartitionCount) {
+                    this.viewportLoadStartedAtMs = performance.now();
+                    this.viewportCompletedAtMs = null;
+                }
                 this.forceNextUpdate = true;
                 this.scheduleUpdate();
             } else {
-                this.scheduleAcknowledgementUpdate();
+                this.scheduleRefill();
             }
         }
     }
@@ -765,9 +784,12 @@ export class MapTileStreamService implements OnDestroy {
         name: string;
         sourceId?: string;
         incarnation?: number;
+        context?: SpatialRequestContext;
     }): TileAttachmentRef {
+        request.context ??= this.mapInfo.spatialRequestContextForViewId();
         const key = [
             request.sourceId ?? "",
+            request.context.revision,
             request.mapId,
             request.layerId,
             partitionKey(request.partition),
@@ -833,7 +855,8 @@ export class MapTileStreamService implements OnDestroy {
     /** Fetch the current models from their declared partitions, in selection order. */
     async loadFeatures(
         tileFeatureIds: (TileFeatureId | null)[],
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()
     ): Promise<FeatureWrapper[]> {
         const finishLoading = this.beginInspectionLoad();
         try {
@@ -842,7 +865,7 @@ export class MapTileStreamService implements OnDestroy {
             const remote = requested.filter(value => !this.virtualSources?.ownsKey(value.mapTileKey));
             const [localResults, remoteResults] = await Promise.all([
                 local.length ? this.virtualSources!.loadFeatures(local, signal) : [],
-                remote.length ? this.loadFeaturesOnce(remote, signal) : []
+                remote.length ? this.loadFeaturesOnce(remote, signal, context) : []
             ]);
             const resolved = new Map([...localResults, ...remoteResults].map(feature =>
                 [this.featureIdentityKey(feature), feature]));
@@ -856,7 +879,7 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     private async loadFeaturesOnce(
-        tileFeatureIds: (TileFeatureId | null)[], signal?: AbortSignal
+        tileFeatureIds: (TileFeatureId | null)[], signal: AbortSignal | undefined, context: SpatialRequestContext
     ): Promise<FeatureWrapper[]> {
         signal?.throwIfAborted();
         const requested = tileFeatureIds.filter(
@@ -865,7 +888,7 @@ export class MapTileStreamService implements OnDestroy {
         if (!requested.length) {
             return [];
         }
-        const direct = await this.loadFeaturesFromDeclaredTiles(requested, signal);
+        const direct = await this.loadFeaturesFromDeclaredTiles(requested, signal, context);
         const directByKey = new Map(direct.map(feature => [this.featureIdentityKey(feature), feature]));
         const missing = requested.filter(feature =>
             !directByKey.has(this.featureIdentityKey(feature)) &&
@@ -878,11 +901,11 @@ export class MapTileStreamService implements OnDestroy {
             });
         }
 
-        const relocated = await this.locateCanonicalFeatures(missing, signal);
+        const relocated = await this.locateCanonicalFeatures(missing, signal, context);
         const relocatedRequests = relocated
             .filter((value): value is TileFeatureId => !!value);
         const relocatedFeatures = relocatedRequests.length
-            ? await this.loadFeaturesFromDeclaredTiles(relocatedRequests, signal)
+            ? await this.loadFeaturesFromDeclaredTiles(relocatedRequests, signal, context)
             : [];
         const relocatedByKey = new Map(relocatedFeatures.map(feature => [
             this.featureIdentityKey(feature),
@@ -908,9 +931,11 @@ export class MapTileStreamService implements OnDestroy {
 
     private async loadFeaturesFromDeclaredTiles(
         requested: TileFeatureId[],
-        signal?: AbortSignal
+        signal: AbortSignal | undefined, context: SpatialRequestContext
     ): Promise<FeatureWrapper[]> {
         signal?.throwIfAborted();
+        if (requested.some(feature => !this.permitsFeatureKey(feature.mapTileKey, context)))
+            throw new OutsideSpatialExtentError();
         if (this.tilePipelinePaused) {
             this.showInfo(
                 "Tile pipeline is paused; cannot load inspection features."
@@ -975,7 +1000,7 @@ export class MapTileStreamService implements OnDestroy {
         transport.onFeatures = blob => {
             const tile = new InspectionFeatureTile(
                 this.mapInfo.tileLayerParser,
-                blob, "remote", stringPoolId => !this.virtualSources?.owns(stringPoolId)
+                blob, "remote", stringPoolId => !this.virtualSources?.owns(stringPoolId), context
             );
             const snapshots = tiles.get(tile.mapTileKey) ?? [];
             snapshots.push(tile);
@@ -1067,7 +1092,7 @@ export class MapTileStreamService implements OnDestroy {
      */
     private async locateCanonicalFeatures(
         requested: TileFeatureId[],
-        signal?: AbortSignal
+        signal: AbortSignal | undefined, context: SpatialRequestContext
     ): Promise<Array<TileFeatureId | null>> {
         const requests = requested.map(feature => {
             const parsed = this.parseMapPartitionKeySafe(feature.mapTileKey);
@@ -1080,14 +1105,7 @@ export class MapTileStreamService implements OnDestroy {
                 }
                 : null;
         });
-        const validRequests = requests.filter(
-            (request): request is {
-                mapId: string;
-                layerId: string;
-                partition: PartitionId;
-                featureId: string;
-            } => !!request
-        );
+        const validRequests = requests.filter((value): value is NonNullable<typeof value> => value !== null);
         if (!validRequests.length) {
             return requested.map(() => null);
         }
@@ -1110,19 +1128,14 @@ export class MapTileStreamService implements OnDestroy {
                     canonicalFeatureId?: string;
                 }>>;
             };
-            let validIndex = 0;
-            return requests.map((request, index): TileFeatureId | null => {
+            let nextResponseIndex = 0;
+            return requests.map((request, requestIndex): TileFeatureId | null => {
                 if (!request) {
                     return null;
                 }
-                const candidates = [...(payload.responses?.[validIndex++] ?? [])]
-                    .filter(candidate =>
-                        typeof (candidate.partitionKey ?? candidate.tileId) ===
-                        "string" &&
-                        this.parseMapPartitionKeySafe(
-                            candidate.partitionKey ?? candidate.tileId!
-                        ) !== null
-                    )
+                const responseIndex = nextResponseIndex++;
+                const matches = payload.responses?.[responseIndex] ?? [];
+                const candidates = this.locatedFeaturesInCoverage(matches, context)
                     .sort((left, right) =>
                         String(left.partitionKey ?? left.tileId).localeCompare(
                             String(right.partitionKey ?? right.tileId)
@@ -1138,37 +1151,40 @@ export class MapTileStreamService implements OnDestroy {
                 return {
                     mapTileKey,
                     featureId: formatFeatureInspectionTarget({
-                        ...parseFeatureInspectionTarget(requested[index].featureId),
+                        ...parseFeatureInspectionTarget(requested[requestIndex].featureId),
                         baseFeatureId: candidate.canonicalFeatureId ?? request.featureId
                     })
                 };
             });
         } catch (error) {
             signal?.throwIfAborted();
+            if (error instanceof OutsideSpatialExtentError) throw error;
             console.warn("Canonical feature locate failed.", error);
             return requested.map(() => null);
         }
     }
 
     /** Resolves a canonical feature string using the backend schema, preserving ambiguous matches for callers. */
-    async locateFeature(mapId: string, featureId: string, layerId?: string, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async locateFeature(mapId: string, featureId: string, layerId?: string, signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         if (this.virtualSources?.owns(mapId)) return [];
         const canonicalId = stripFeatureInspectionTarget(featureId);
         return this.locateFeatureRequest(JSON.stringify({ requests: [{
             mapId, ...(layerId ? {layerId} : {}), featureId: canonicalId
-        }] }), canonicalId, signal);
+        }] }), canonicalId, signal, context);
     }
 
     /** Resolve named foreign parts only against the target map, without importing its schema into the source. */
-    async locateFeatureReference(reference: NamedFeatureReference, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async locateFeatureReference(reference: NamedFeatureReference, signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         signal?.throwIfAborted();
         if (this.virtualSources?.owns(reference.mapId)) return [];
         const referenceJson = namedFeatureReferenceJson(reference);
-        const key = this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson;
+        const key = context.revision + "\n" + this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson;
         const cached = this.locatedFeatureReferences.get(key);
-        if (cached) return cached;
-        const located = await this.locateFeatureRequest(`{"requests":[${referenceJson}]}`, undefined, signal);
-        if (key !== this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson)
+        if (cached) return cached.filter(target => this.permitsFeatureKey(target.mapTileKey, context));
+        const located = await this.locateFeatureRequest(`{"requests":[${referenceJson}]}`, undefined, signal, context);
+        if (key !== context.revision + "\n" + this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson)
             throw new Error("Target datasource changed while locating the reference. Please retry.");
         if (located.length) {
             this.locatedFeatureReferences.set(key, located);
@@ -1179,15 +1195,16 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     /** Convert render picks to persistent canonical identities before inspection or hover publication. */
-    async resolveFeaturePicks(picks: FeaturePickTarget[], signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async resolveFeaturePicks(picks: FeaturePickTarget[], signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         const sourceMaps = [...new Set(picks.flatMap(pick => {
             const source = this.parseMapPartitionKeySafe(pick.mapTileKey);
             return source ? [source[0]] : [];
         }))];
         const sourceGeneration = this.mapInfo.schemaScopeSignature(sourceMaps);
         const groups = await Promise.all(picks.map(async pick => {
-            if (!pick.featureReference) return [pick];
-            const located = await this.locateFeatureReference(pick.featureReference, signal);
+            if (!pick.featureReference) return this.permitsFeatureKey(pick.mapTileKey, context) ? [pick] : [];
+            const located = await this.locateFeatureReference(pick.featureReference, signal, context);
             if (!located.length)
                 throw new Error(`Referenced ${pick.featureReference.typeId} is unavailable in ${pick.featureReference.mapId}.`);
             return located.map(target => this.applyPickedFeatureSelectors(target, pick));
@@ -1201,12 +1218,13 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     /** Synchronous navigation/mask checks may use resolved references, never guess unresolved IDs. */
-    cachedFeaturePicks(picks: FeaturePickTarget[]): TileFeatureId[] {
+    cachedFeaturePicks(picks: FeaturePickTarget[], context = this.mapInfo.spatialRequestContextForViewId()): TileFeatureId[] {
         return picks.flatMap(pick => {
-            if (!pick.featureReference) return [pick];
-            const key = this.mapInfo.schemaScopeSignature([pick.featureReference.mapId]) + "\n"
+            if (!pick.featureReference) return this.permitsFeatureKey(pick.mapTileKey, context) ? [pick] : [];
+            const key = context.revision + "\n" + this.mapInfo.schemaScopeSignature([pick.featureReference.mapId]) + "\n"
                 + namedFeatureReferenceJson(pick.featureReference);
             return (this.locatedFeatureReferences.get(key) ?? [])
+                .filter(target => this.permitsFeatureKey(target.mapTileKey, context))
                 .map(target => this.applyPickedFeatureSelectors(target, pick));
         });
     }
@@ -1226,7 +1244,7 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     /** Shared bounded locate response path; a foreign request has no canonical fallback string. */
-    private async locateFeatureRequest(body: string, fallbackId?: string, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    private async locateFeatureRequest(body: string, fallbackId: string | undefined, signal: AbortSignal | undefined, context: SpatialRequestContext): Promise<TileFeatureId[]> {
         signal?.throwIfAborted();
         const response = await fetch("/locate", {
             method: "POST", headers: { "Content-Type": "application/json" }, signal,
@@ -1237,14 +1255,39 @@ export class MapTileStreamService implements OnDestroy {
         signal?.throwIfAborted();
         if (content.length > 256 * 1024) throw new Error("Feature locate response exceeds the bound");
         const payload: { responses?: Array<Array<{ partitionKey?: string; tileId?: string; canonicalFeatureId?: string }>> } = JSON.parse(content);
-        const candidates = payload.responses?.[0] ?? [];
+        const candidates = this.locatedFeaturesInCoverage(payload.responses?.[0] ?? [], context);
         if (candidates.length > 100) throw new Error("Feature locate is ambiguous; provide a layer or partition");
         return candidates.flatMap(candidate => {
             const mapTileKey = candidate.partitionKey ?? candidate.tileId;
             const featureId = candidate.canonicalFeatureId ?? fallbackId;
-            return mapTileKey && typeof featureId === "string" && featureId && this.parseMapPartitionKeySafe(mapTileKey)
+            return mapTileKey && typeof featureId === "string" && featureId
                 ? [{ mapTileKey, featureId }] : [];
         });
+    }
+
+    /** A located feature can belong to a different layer or map from the requested identity. */
+    private locatedFeaturesInCoverage<T extends {partitionKey?: string; tileId?: string}>(
+        candidates: T[], context: SpatialRequestContext
+    ): T[] {
+        let excluded = false;
+        const admitted = candidates.filter(candidate => {
+            const key = candidate.partitionKey ?? candidate.tileId;
+            const parsed = typeof key === "string" ? this.parseMapPartitionKeySafe(key) : null;
+            if (!parsed) return false;
+            const [mapId, layerId, partition] = parsed;
+            if (partition.kind !== "tile" || this.mapInfo.permitsSpatialTile(mapId, layerId, partition.id, context.policy)) return true;
+            excluded = true;
+            return false;
+        });
+        if (excluded && !admitted.length) throw new OutsideSpatialExtentError();
+        return admitted;
+    }
+
+    /** Apply the captured policy on both cached identities and outgoing payload requests. */
+    permitsFeatureKey(key: string, context: SpatialRequestContext): boolean {
+        const parsed = this.parseMapPartitionKeySafe(key);
+        return !parsed || parsed[2].kind !== "tile" ||
+            this.mapInfo.permitsSpatialTile(parsed[0], parsed[1], parsed[2].id, context.policy);
     }
 
     private featureIdentityKey(feature: TileFeatureId): string {
@@ -1274,24 +1317,20 @@ export class MapTileStreamService implements OnDestroy {
             return;
         }
         this.tilePipelinePaused$.next(true);
+        this.updateRequestedWhilePaused ||= this.updatePending || this.refillTimer !== null;
         this.clearUpdateTimers();
-        this.updateRequestedWhilePaused ||=
-            this.updatePending || this.acknowledgementPending;
         this.tileStream?.setFrameProcessingPaused(true);
         this.showInfo("Tile pipeline paused");
         console.info(`Tile pipeline paused (${source})`);
     }
 
-    /** Cancels both scheduled control updates without discarding their pending-work state. */
+    /** Cancel scheduled control updates when pausing, leaving the page or destroying the service. */
     private clearUpdateTimers(): void {
         if (this.updateTimer) {
             clearTimeout(this.updateTimer);
             this.updateTimer = null;
         }
-        if (this.acknowledgementTimer) {
-            clearTimeout(this.acknowledgementTimer);
-            this.acknowledgementTimer = null;
-        }
+        this.clearRefillTimer();
     }
 
     resumeTilePipeline(source: string = "diagnostics"): void {
@@ -1343,7 +1382,6 @@ export class MapTileStreamService implements OnDestroy {
     /** Coalesces error/close callbacks for one failed connection attempt. */
     private scheduleConnectionRetry(message: string): void {
         if (this.pageHidden || this.backendProtocolMismatchActive || this.connectionTerminalError) return;
-        this.backendRequestProgress = { done: 0, total: 0, allDone: true };
         this.connectionRetry = recordConnectionFailure(this.connectionRetry, message);
         this.connectionRetry.at = connectionRetryDeadline(this.retryPolicy, this.connectionRetry);
         this.connectionRetryScheduler.schedule(this.connectionRetryOwner, "connection", 0, this.connectionRetry.at);
@@ -1363,7 +1401,7 @@ export class MapTileStreamService implements OnDestroy {
         const activeFilters = [...this.filterSubscriptionsById.values()].some(ref =>
             !ref.released && !ref.suspended && ref.pendingPartitionCount > 0);
         const loading = this.isTileStreamConnected() && !this.connectionRetry &&
-            (this.activeInspectionLoads > 0 || (!this.backendRequestProgress.allDone && activeFilters));
+            (this.activeInspectionLoads > 0 || activeFilters);
         const describe = (retry: ConnectionRetryAttempt, source: string) => {
             const action = !this.retryPolicy.enabled ? "Automatic retry disabled." :
                 retry.at > 0 ? `Retry in ${Math.max(0, Math.ceil((retry.at - Date.now()) / 1000))} s.` : "Retrying.";
@@ -1410,7 +1448,13 @@ export class MapTileStreamService implements OnDestroy {
     }
 
     getBackendRequestProgress(): BackendRequestProgress {
-        return { ...this.backendRequestProgress };
+        let total = 0;
+        let pending = 0;
+        for (const ref of this.filterSubscriptionsById.values()) {
+            total += ref.coveredPartitionCount;
+            pending += ref.pendingPartitionCount;
+        }
+        return {done: total - pending, total, allDone: pending === 0, requestId: this.viewportWindow.applied?.id};
     }
 
     currentViewportRenderSeconds(): number {
@@ -1435,6 +1479,8 @@ export class MapTileStreamService implements OnDestroy {
             updateInProgress: this.updateInProgress,
             transport: this.tileStream?.getDebugState() ?? null,
             backendRequestProgress: this.getBackendRequestProgress(),
+            appliedWindowOutputs: this.viewportWindow.applied?.snapshot.count ?? 0,
+            offeredWindowOutputs: this.viewportWindow.offered?.snapshot.count ?? 0,
             tileExpiry: {
                 scheduledTiles: this.tileExpiryScheduler.size,
                 pendingFilterTiles: [...this.filterSubscriptionsById.values()]
@@ -1453,12 +1499,7 @@ export class MapTileStreamService implements OnDestroy {
         if (this.pageHidden) {
             return;
         }
-        if (this.acknowledgementTimer) {
-            clearTimeout(this.acknowledgementTimer);
-            this.acknowledgementTimer = null;
-        }
-        this.acknowledgementPending = false;
-        this.acknowledgementBurstStartedAt = 0;
+        this.clearRefillTimer();
         this.updatePending = true;
         if (this.tilePipelinePaused) {
             this.updateRequestedWhilePaused = true;
@@ -1479,35 +1520,38 @@ export class MapTileStreamService implements OnDestroy {
         );
     }
 
-    /** Coalesce acceptance-only omission snapshots without delaying forced work. */
-    private scheduleAcknowledgementUpdate(): void {
-        if (this.pageHidden) {
+    private clearRefillTimer(): void {
+        if (this.refillTimer !== null) clearTimeout(this.refillTimer);
+        this.refillTimer = null;
+        this.refillStartedAt = undefined;
+    }
+
+    /**
+     * Batch installations on a stationary viewport. A small qualifying batch waits
+     * for a pause in delivery, up to 500 ms from when it first qualified. A half-empty
+     * window, a drained window, and explicit viewport changes use the ordinary scheduler.
+     */
+    private scheduleRefill(): void {
+        if (this.pageHidden || this.updatePending) return;
+        const timing = this.viewportWindow.refillTiming();
+        if (timing === "wait") {
+            this.clearRefillTimer();
             return;
         }
-        this.acknowledgementPending = true;
+        if (timing === "now") {
+            this.scheduleUpdate();
+            return;
+        }
         if (this.tilePipelinePaused) {
             this.updateRequestedWhilePaused = true;
             return;
         }
         const now = Date.now();
-        if (!this.acknowledgementBurstStartedAt) {
-            this.acknowledgementBurstStartedAt = now;
-        }
-        const dueAt = Math.min(
-            now + this.acknowledgementQuietMs,
-            this.acknowledgementBurstStartedAt +
-            this.acknowledgementMaxLatencyMs
-        );
-        if (this.acknowledgementTimer) {
-            clearTimeout(this.acknowledgementTimer);
-        }
-        this.acknowledgementTimer = this.ngZone.runOutsideAngular(() =>
-            setTimeout(() => {
-                this.acknowledgementTimer = null;
-                this.acknowledgementPending = false;
-                this.acknowledgementBurstStartedAt = 0;
-                this.scheduleUpdate();
-            }, Math.max(0, dueAt - now))
+        this.refillStartedAt ??= now;
+        const dueAt = Math.min(now + this.refillQuietMs, this.refillStartedAt + this.refillMaxLatencyMs);
+        if (this.refillTimer !== null) clearTimeout(this.refillTimer);
+        this.refillTimer = this.ngZone.runOutsideAngular(() =>
+            setTimeout(() => this.scheduleUpdate(), Math.max(0, dueAt - now))
         );
     }
 
@@ -1525,51 +1569,133 @@ export class MapTileStreamService implements OnDestroy {
             this.updatePending = true;
             return;
         }
-        this.updateInProgress = true;
+        const stream = this.tileStream;
+        if (!stream) return;
+        // A rejection leaves the previous request in force. Wait for the tagged
+        // reply before computing another replacement against that same window.
+        const cancelOffer = this.viewportWindow.canWithdrawOffer();
+        if (this.viewportWindow.offered && !cancelOffer) {
+            this.updatePending = true;
+            return;
+        }
         this.updatePending = false;
+        const withdrawing = cancelOffer || this.admissionRetry !== undefined;
+        if (!cancelOffer && withdrawing && (!this.viewportWindow.applied?.snapshot.count || this.viewportWindow.pendingInWindow() > 0)) return;
+
+        this.updateInProgress = true;
         const force = this.forceNextUpdate;
         this.forceNextUpdate = false;
         try {
-            const activeRefs = [...this.filterSubscriptionsById.values()]
-                .filter(ref => !ref.released && !ref.suspended);
-            const requests = activeRefs.map(ref => ref.requestJson())
-                // The envelope is a complete replacement. Omitting an empty
-                // subscription both avoids useless startup work and cancels
-                // previously sent coverage when its last tile disappears.
-                .filter(request =>
-                    Array.isArray(request["partitions"]) &&
-                    request["partitions"].length > 0
-                );
-            const updateResult =
-                await this.tileStream?.updateRequest(requests, force);
-            if (updateResult && updateResult !== "failed") {
-                for (const ref of activeRefs) {
-                    if (this.filterSubscriptionsById.get(ref.filterId) === ref) {
-                        ref.notifyRequestSynchronized();
-                    }
+            const refs = [...this.filterSubscriptionsById.values()].filter(ref => !ref.released && !ref.suspended);
+            if (cancelOffer && refs.some(ref => ref.pendingPartitionCount)) this.updatePending = true;
+            const limit = stream.nextWindow;
+            const snapshot = this.viewportWindow.select(refs,
+                withdrawing ? 0 : Math.min(this.partitionLimit, limit.maxPartitions), limit.groupBytes);
+            const offer = {id: limit.id, snapshot};
+            this.viewportWindow.offered = offer;
+            const requests = snapshot.groups.map(group =>
+                group.ref.requestJson([...group.outputs.values()].map(output => output.partition)));
+            let result;
+            try {
+                result = await stream.updateRequest(requests, force, this.omitOffsets);
+            } catch (error) {
+                if (this.viewportWindow.offered !== offer) return;
+                if (error instanceof RangeError) {
+                    this.rejectWindow({type: "mapget.tiles.status", requestId: offer.id, requests: [], allDone: true,
+                        admission: {code: "window_exceeded"}, message: error.message});
+                } else {
+                    this.viewportWindow.offered = undefined;
+                    stream.failInteractiveConnection("Could not send viewport replacement.", error);
                 }
+                return;
             }
-            if (updateResult === "sent") {
-                this.backendRequestProgress = {
-                    done: 0,
-                    total: requests.length,
-                    allDone: requests.length === 0
-                };
-                this.viewportLoadStartedAtMs = performance.now();
-                this.viewportCompletedAtMs = requests.length === 0
-                    ? this.viewportLoadStartedAtMs
-                    : null;
-            }
-            if (updateResult === "failed" && !this.isTileStreamConnected()) {
-                this.scheduleConnectionRetry("Could not connect to the map backend.");
+            // The context, a close, or a protocol rejection can arrive before send resolves.
+            if (this.viewportWindow.offered !== offer) return;
+            if (result === "unchanged") {
+                this.viewportWindow.offered = undefined;
+                if (this.viewportWindow.applied) this.notifySynchronized(snapshot);
+            } else if (result === "failed") {
+                this.viewportWindow.offered = undefined;
+                if (this.isTileStreamConnected()) stream.failInteractiveConnection("Could not send viewport replacement.");
+                else this.scheduleConnectionRetry("Could not connect to the map backend.");
             }
         } finally {
             this.updateInProgress = false;
             this.lastUpdateAt = Date.now();
-            if (this.updatePending) {
+            if (this.updatePending && (!this.viewportWindow.offered || this.viewportWindow.canWithdrawOffer())) {
                 this.scheduleUpdate();
             }
         }
+    }
+
+    private notifySynchronized(snapshot: ViewportWindowSnapshot): void {
+        for (const [ref, revision] of snapshot.owners) {
+            if (this.filterSubscriptionsById.get(ref.filterId) === ref && ref.demandRevision === revision) {
+                ref.notifyRequestSynchronized();
+            }
+        }
+    }
+
+    private acknowledgeWindow(id: number | undefined): void {
+        const accepted = this.viewportWindow.acknowledge(id);
+        if (!accepted) return;
+        if (accepted.snapshot.count) this.busyAttempts = 0;
+        this.notifySynchronized(accepted.snapshot);
+        if (this.updatePending) this.scheduleUpdate();
+        else this.scheduleRefill(); // The payload pull can install subsets before this acknowledgement.
+    }
+
+    /** Socket-local acknowledgements and retry deadlines expire with their server session. */
+    private resetViewportWindow(): void {
+        this.clearRefillTimer();
+        this.viewportWindow.reset();
+        clearTimeout(this.admissionRetry);
+        this.admissionRetry = undefined;
+        this.busyAttempts = 0;
+        this.partitionLimit = Infinity;
+        this.omitOffsets = false;
+    }
+
+    /** Retry only the most recent viewport. The payload pull continues during backoff. */
+    private rejectWindow(status: MapTileStreamStatusPayload): void {
+        const rejected = this.viewportWindow.reject(status.requestId);
+        if (!rejected) return;
+        this.forceNextUpdate = true;
+        const code = status.admission?.code;
+        const canReduceSize = code === "window_exceeded" || code === undefined;
+        if (code === "busy") {
+            const backoff = Math.min(5000, 250 * 2 ** Math.min(this.busyAttempts++, 5));
+            const hint = status.admission?.retryAfterMs ?? 0;
+            const delay = Math.min(30_000, Math.max(backoff, Number.isFinite(hint) ? hint : 0));
+            clearTimeout(this.admissionRetry);
+            this.admissionRetry = setTimeout(() => {
+                this.admissionRetry = undefined;
+                this.scheduleUpdate();
+            }, delay);
+        } else if (canReduceSize && rejected.count > 1) {
+            this.partitionLimit = Math.min(this.partitionLimit, Math.floor(rejected.count / 2));
+            this.omitOffsets = true;
+        } else if (canReduceSize && rejected.count && !this.omitOffsets) {
+            this.omitOffsets = true;
+        } else {
+            // Report only newly refused outputs. Overlaps in the last applied
+            // window can still arrive on the parallel pull after this rejection.
+            let disposed = false;
+            for (const group of rejected.groups) {
+                if (group.ref.generation !== group.generation) continue;
+                const fresh = [...group.outputs.values()].filter(output => {
+                    const key = partitionKey(output.partition);
+                    return group.ref.pendingToken(key) === output.token &&
+                        !this.viewportWindow.contains(group.ref, key, output.token);
+                });
+                if (!fresh.length) continue;
+                this.viewportWindow.noteTerminalRejection(group.ref);
+                group.ref.failPending(fresh, status.message || "The server rejected this partition.");
+                disposed = true;
+            }
+            if (!disposed && !this.updatePending) return;
+        }
+        if (rejected.count) this.scheduleUpdate();
     }
 
     private acceptSubset(subsetBlob: Uint8Array): void {
@@ -1622,12 +1748,21 @@ export class MapTileStreamService implements OnDestroy {
             return;
         }
 
+        let installing: {partition: PartitionId; token: number} | undefined;
         try {
             const mapId = String(metadata.layer.mapName);
             const layerId = String(metadata.layer.layerName);
             const partition = parsePartition(metadata.layer.partition);
-            if (!subscription.covers(partition)) {
+            if (!subscription.matchesLayer(mapId, layerId) || !subscription.covers(partition)) {
                 return;
+            }
+            const key = partitionKey(partition);
+            const token = subscription.pendingToken(key);
+            if (token === undefined) {
+                if (!subscription.hasInstalled(key)) return;
+            } else {
+                if (!this.viewportWindow.contains(subscription, key, token)) return;
+                installing = {partition, token};
             }
             const scalarFields =
                 metadata.layer.scalarFields &&
@@ -1651,7 +1786,7 @@ export class MapTileStreamService implements OnDestroy {
                 mapId,
                 layerId,
                 partition,
-                partitionKey: partitionKey(partition),
+                partitionKey: key,
                 mapTileKey: coreLib.createMapTileKey(
                     "Features",
                     mapId,
@@ -1701,7 +1836,8 @@ export class MapTileStreamService implements OnDestroy {
             const message =
                 `Failed to install filter '${filterId}' generation ${generation}: ` +
                 (error instanceof Error ? error.message : String(error));
-            subscription.reportError(message);
+            if (installing) subscription.failPending([installing], message);
+            else subscription.reportError(message);
             throw new Error(message, { cause: error });
         }
     }
@@ -1715,42 +1851,43 @@ export class MapTileStreamService implements OnDestroy {
             subscription.generation !== Number(status.generation)) {
             return;
         }
-        subscription.acceptStatus(status);
+        subscription.acceptStatus(status, (key, token) => this.viewportWindow.contains(subscription, key, token));
         this.filterStatusReceived.next(status);
     }
 
     private acceptRequestStatus(status: MapTileStreamStatusPayload): void {
-        if (!status || status.type !== "mapget.tiles.status") {
+        if (this.destroyed || this.pageHidden || !status || status.type !== "mapget.tiles.status") {
             return;
         }
+        const offer = this.viewportWindow.offered;
+        if (status.requestId !== undefined && status.requestId !== offer?.id &&
+            status.requestId !== this.viewportWindow.applied?.id) return;
         this.clearConnectionFailure();
-        const total = status.requests.length || this.backendRequestProgress.total;
-        const done = status.allDone
-            ? total
-            : status.requests.filter(request =>
-                request.status !== MapTileRequestStatus.Open
-            ).length;
-        this.backendRequestProgress = {
-            done,
-            total,
-            allDone: Boolean(status.allDone),
-            requestId: status.requestId
-        };
-        const failures = status.allDone
-            ? status.requests.filter(request =>
-                request.status !== MapTileRequestStatus.Success
-            )
-            : [];
-        if (failures.length) {
-            // Viewport failures can arrive in bulk. Keep them in diagnostics
-            // (which captures console errors), not in one toast per request.
-            console.error(
-                "Filter request failed: " +
-                failures.map(request =>
-                    `${request.mapId}/${request.layerId}: ${request.statusText}`
-                ).join(", ")
-            );
+        if (status.admission || (offer && offer.id === status.requestId && offer.snapshot.count &&
+            status.allDone && !status.requests.length && status.message)) {
+            this.rejectWindow(status);
+            return;
         }
+        this.acknowledgeWindow(status.requestId);
+        const applied = this.viewportWindow.applied;
+        if (!applied || (status.requestId !== undefined && status.requestId !== applied.id)) return;
+        for (const request of status.requests) {
+            if (request.status === MapTileRequestStatus.Open || request.status === MapTileRequestStatus.Success) continue;
+            const group = applied.snapshot.groups[request.index];
+            if (!group || group.ref.generation !== group.generation ||
+                !group.ref.matchesLayer(request.mapId, request.layerId)) continue;
+            // A group-level failure can cover a mixture of queued payloads and genuine failures.
+            // Retain every outstanding output and ask for an individual status next time.
+            if (group.outputs.size > 1) {
+                this.viewportWindow.isolate(group);
+                this.scheduleUpdate();
+            } else {
+                const message = `${request.mapId}/${request.layerId}: ${request.noDataSourceReason || request.statusText}`;
+                group.ref.failPending([...group.outputs.values()], message);
+            }
+        }
+        // Even a successful allDone may precede the HTTP pull. Only installation
+        // (or terminal disposal above) transfers a slot to the next partition.
     }
 
     private async fetchTileAttachment(
@@ -1761,10 +1898,14 @@ export class MapTileStreamService implements OnDestroy {
             name: string;
             sourceId?: string;
             incarnation?: number;
+            context?: SpatialRequestContext;
         },
         signal: AbortSignal
     ): Promise<TileAttachmentValue | null> {
         if (this.virtualSources?.owns(request.mapId)) return null;
+        const context = request.context ?? this.mapInfo.spatialRequestContextForViewId();
+        if (request.partition.kind === "tile" && !this.mapInfo.permitsSpatialTile(request.mapId, request.layerId, request.partition.id, context.policy))
+            throw new OutsideSpatialExtentError();
         const query = new URLSearchParams({
             mapId: request.mapId,
             layerId: request.layerId,
@@ -1972,8 +2113,14 @@ export class MapTileStreamService implements OnDestroy {
         });
     }
 
+    /** Capture a logical view's policy once for a multi-step spatial action. */
+    captureSpatialRequestContext(viewId?: string): SpatialRequestContext {
+        return this.mapInfo.spatialRequestContextForViewId(viewId);
+    }
+
     /** Resolves only explicitly requested identities; never guesses between ambiguous backend matches. */
-    async resolveFeatureIdentities(features: Array<z.infer<typeof featureIdentitySchema>>, signal?: AbortSignal): Promise<TileFeatureId[]> {
+    async resolveFeatureIdentities(features: Array<z.infer<typeof featureIdentitySchema>>, signal?: AbortSignal,
+        context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         const result: TileFeatureId[] = [];
         for (const feature of features) {
             signal?.throwIfAborted();
@@ -1995,11 +2142,12 @@ export class MapTileStreamService implements OnDestroy {
             }
             if ("mapTileKey" in feature) {
                 if (!this.parseMapPartitionKeySafe(feature.mapTileKey) || !feature.mapTileKey.startsWith("Features:")) rejectAction("Invalid feature partition key", "invalid_arguments");
+                if (!this.permitsFeatureKey(feature.mapTileKey, context)) throw new OutsideSpatialExtentError();
                 result.push({ mapTileKey: feature.mapTileKey, featureId });
             } else {
                 if (parseFeatureInspectionTarget(featureId).scope === "shapepoint")
                     rejectAction("A saved vertex requires its original mapTileKey.", "invalid_arguments");
-                const matches = await this.locateFeature(feature.mapId, featureId, feature.layerId, signal);
+                const matches = await this.locateFeature(feature.mapId, featureId, feature.layerId, signal, context);
                 signal?.throwIfAborted();
                 if (matches.length !== 1) rejectAction(matches.length ? "Feature identity is ambiguous; supply its partition" :
                     "Feature was not found. For a relation target, use viewer_list_layers to find a layer whose " +

@@ -5,6 +5,8 @@ import {ScatterplotLayer, PathLayer, IconLayer} from '@deck.gl/layers';
 import {drawingHeightHandle, drawingHeightPosition} from './deck-drawing.util';
 import type {DrawingHandle, DrawingPosition} from '../../drawing/drawing.model';
 import {coreLib} from "../../integrations/wasm.adapter";
+import {DeckSpatialExtentOverlay, type SpatialExtentFrame} from "./deck-spatial-extent.presentation";
+import type {SpatialExtentBounds} from "../../mapdata/spatial-extent.model";
 /**
  * The current Deck implementation behind one map view component.
  * ViewComponent supplies this controller and switches its 2D/3D variant. The
@@ -159,6 +161,14 @@ export abstract class DeckMapView implements IRenderView {
     protected readonly layerRegistry = new DeckLayerRegistry();
     private readonly background = new DeckBackground(this.layerRegistry);
     private readonly searchOverlay = new DeckSearchOverlay(this.layerRegistry, () => this.searchOverlayFrame());
+    private readonly extentOverlay = new DeckSpatialExtentOverlay(this.layerRegistry,
+        () => this.spatialExtentFrame(),
+        {
+            rectangles: (layer, viewport) => this.mapInfo.tileLayerParser.coverageRectangles(layer.mapId, layer.layerId, viewport, layer.level) as SpatialExtentBounds[],
+            tileAt: (longitude, latitude, level) => coreLib.getTileIdFromPosition(longitude, latitude, level),
+            region: (layer, tile) => this.mapInfo.tileLayerParser.coverageRegion(layer.mapId, layer.layerId, tile),
+            bounds: (layer, region) => this.mapInfo.tileLayerParser.coverageDisplayBounds(layer.mapId, layer.layerId, region, layer.level) as SpatialExtentBounds[]
+        });
     private readonly tileOverlay = new DeckTileOverlay(this.layerRegistry,
         () => this.tileOverlayFrame(),
         (tileId, layers) => this.layerController.occupancyForTile(tileId, layers));
@@ -197,8 +207,8 @@ export abstract class DeckMapView implements IRenderView {
             deck: () => this.deck,
             scene: () => this.gpu.scene,
             viewport: () => this.createWebMercatorViewport() ?? null,
-            cachedFeaturePicks: targets => this.tileStream.cachedFeaturePicks(targets),
-            resolveFeaturePicks: targets => this.tileStream.resolveFeaturePicks(targets)
+            cachedFeaturePicks: targets => this.tileStream.cachedFeaturePicks(targets, this.mapInfo.spatialRequestContext(this._viewIndex)),
+            resolveFeaturePicks: targets => this.tileStream.resolveFeaturePicks(targets, undefined, this.mapInfo.spatialRequestContext(this._viewIndex))
         },
         () => ({
             radius: this.inspectionState.state.drillPickRadius,
@@ -548,6 +558,7 @@ export abstract class DeckMapView implements IRenderView {
                 this.canvasLayout.rememberSize(width, height);
                 this.scheduleViewportUpdate();
                 this.tileOverlay.scheduleUpdate();
+                this.extentOverlay.scheduleUpdate();
                 this.searchOverlay.scheduleUpdate();
                 this.canvasLayout.scheduleCanvasResize(width, height);
             },
@@ -653,6 +664,7 @@ export abstract class DeckMapView implements IRenderView {
         this.firstPersonViewActive.next(false);
         this.background.destroy();
         this.tileOverlay.destroy();
+        this.extentOverlay.destroy();
         this.searchOverlay.destroy();
         this.locationOverlay.destroy();
         this.tickCallbacks.clear();
@@ -977,6 +989,7 @@ export abstract class DeckMapView implements IRenderView {
         this.cancelViewportUpdateScheduling();
         this.updateViewport();
         this.tileOverlay.scheduleUpdate();
+        this.extentOverlay.scheduleUpdate();
         this.searchOverlay.scheduleUpdate();
         this.requestRender("Enter first-person view");
     }
@@ -994,6 +1007,7 @@ export abstract class DeckMapView implements IRenderView {
         this.updateViewport();
         this.updateBackgroundLayer();
         this.tileOverlay.scheduleUpdate();
+        this.extentOverlay.scheduleUpdate();
         this.searchOverlay.scheduleUpdate();
         this.requestRender("Exit first-person view");
     }
@@ -1250,19 +1264,25 @@ export abstract class DeckMapView implements IRenderView {
             })
         );
 
+        const gridPaint = this.stateService.observe(() => [
+            this.viewSettings.viewTileGridColorState.getValue(this.viewId),
+            this.viewSettings.viewTileGridOpacityState.getValue(this.viewId)
+        ] as const, deepEquals);
         this.subscriptions.push(merge(
             this.viewSettings.viewTileBordersState.pipe(this._viewIndex, distinctUntilChanged()),
             this.viewSettings.viewTileGridModeState.pipe(this._viewIndex, distinctUntilChanged()),
             this.viewSettings.viewTileGridLevelState.pipe(this._viewIndex, distinctUntilChanged()),
             this.viewSettings.viewTileGridAutoLevelState.pipe(this._viewIndex, distinctUntilChanged()),
-            this.stateService.observe(() => [
-                this.viewSettings.viewTileGridColorState.getValue(this.viewId),
-                this.viewSettings.viewTileGridOpacityState.getValue(this.viewId)
-            ] as const, deepEquals),
+            gridPaint,
             this.layerState.layerVisibilityState.pipe(this._viewIndex),
             this.layerState.layerZoomLevelState.pipe(this._viewIndex),
             this.mapInfo.maps$
         ).subscribe(() => this.tileOverlay.scheduleUpdate()));
+        this.subscriptions.push(
+            this.mapInfo.dataSourceInfoChanged.subscribe(mapIds => this.extentOverlay.invalidateMaps(mapIds)),
+            merge(this.mapInfo.layerStateChanged, this.mapViewState.viewStateChanged, this.mapInfo.maps$,
+                gridPaint).subscribe(() => this.extentOverlay.scheduleUpdate())
+        );
         this.subscriptions.push(
             this.layerController.occupancyChanged.subscribe(() =>
                 this.tileOverlay.scheduleDataRefresh(this.viewSettings.viewTileBordersState.getValue(this._viewIndex))
@@ -1330,6 +1350,7 @@ export abstract class DeckMapView implements IRenderView {
 
         this.updateLocationMarkerOverlay();
         this.tileOverlay.scheduleUpdate();
+        this.extentOverlay.scheduleUpdate();
         this.searchOverlay.scheduleUpdate();
     }
 
@@ -1365,6 +1386,7 @@ export abstract class DeckMapView implements IRenderView {
             this.flushPendingViewStatePush();
             this.scheduleViewportUpdate();
             this.tileOverlay.scheduleUpdate();
+            this.extentOverlay.scheduleUpdate();
             this.searchOverlay.scheduleUpdate();
         }
     }
@@ -1469,6 +1491,12 @@ export abstract class DeckMapView implements IRenderView {
             void this.drawingPosition(position.x,position.y,false,undefined,point=>{
                 if(serial===this.drawingMoveSerial)this.mapViewState.drawingInput?.move(this.viewId,point,event.shiftKey);
             }).catch(error=>this.drawingAcquisitionError(error));
+            // This viewer owns hover scheduling and disables Deck's built-in tooltip path.
+            // A native canvas title identifies coverage without another GPU readback.
+            if (event.currentTarget instanceof HTMLCanvasElement) {
+                event.currentTarget.title = cartographic && !event.buttons && !this.hoveredFeatureIds.value.length
+                    ? this.extentOverlay.label(cartographic.lon, cartographic.lat) ?? "" : "";
+            }
             if (cartographic) {
                 this.coordinatesService.mouseMoveCoordinates.next(
                     Cartographic.fromDegrees(cartographic.lon, cartographic.lat, cartographic.alt)
@@ -1536,12 +1564,17 @@ export abstract class DeckMapView implements IRenderView {
         }
 
         if (!featureIds.length) {
+            const extent = cartographic ? this.extentOverlay.hit(cartographic.lon, cartographic.lat) : null;
+            if (extent) {
+                this.mapViewState.moveToRectangleTopic.next({targetView: this._viewIndex, rectangle: extent});
+                return;
+            }
             this.inspectionState.unsetUnlockedSelections();
             this.menuService.tileOutline.next(null);
             return;
         }
 
-        this.inspectionSelection.inspectFeatureIds(featureIds, !!srcEvent?.ctrlKey);
+        this.inspectionSelection.inspectFeatureIds(featureIds, !!srcEvent?.ctrlKey, this.viewId);
     }
 
     /** Applies a sanitized camera state to deck and optionally refreshes viewport-dependent overlays. */
@@ -1572,6 +1605,7 @@ export abstract class DeckMapView implements IRenderView {
             this.updateBackgroundLayer();
             this.scheduleViewportUpdate();
             this.tileOverlay.scheduleUpdate();
+            this.extentOverlay.scheduleUpdate();
             this.searchOverlay.scheduleUpdate();
         }
     }
@@ -1819,7 +1853,7 @@ export abstract class DeckMapView implements IRenderView {
         if (!this.deck) return null;
         const viewIndex = this._viewIndex;
         return {
-            layers: this.featureSearchService.getSearchResultOverlayLayers()
+            layers: this.featureSearchService.getSearchResultOverlayLayers(viewIndex)
                 .filter(layer => featureSearchVisibleInView(layer, viewIndex)),
             markerAtlas: () => this.featureSearchService.markerGraphics(),
             showsTile: (mapId, layerId, tileId) =>
@@ -1960,6 +1994,22 @@ export abstract class DeckMapView implements IRenderView {
         this.snappedDrawing = undefined;
         this.picking.setToolCursor(cursor);
         this.updateNavigationPivotOverlay();
+    }
+
+    /** Resolve enabled readable layers at their effective display/discovery levels. */
+    private spatialExtentFrame(): SpatialExtentFrame | null {
+        const viewport = this.deck ? this.computeViewport() : null;
+        if (!viewport) return null;
+        const layers: SpatialExtentFrame["layers"] = [];
+        for (const layer of this.mapInfo.mapgetLayers()) {
+            if (!layer.info.canRead || !this.mapInfo.spatialExtentSettings(this._viewIndex, layer.mapId).showSpatialExtent ||
+                !this.mapInfo.maps.getMapLayerVisibility(this._viewIndex, layer.mapId, layer.layerId)) continue;
+            const level = layer.partitionKind === "object" ? layer.tileAssociationLevel :
+                this.mapViewState.getEffectiveMapLayerLevel(this._viewIndex, layer.mapId, layer.layerId);
+            if (level !== null && Number.isFinite(level)) layers.push({mapId: layer.mapId, layerId: layer.layerId,
+                level, revision: this.mapInfo.mapMetadataGeneration(layer.mapId)});
+        }
+        return {viewport, layers};
     }
 
     /** Resolve visibility and configuration once at the renderer's application boundary. */

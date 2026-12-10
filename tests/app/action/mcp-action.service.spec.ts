@@ -62,7 +62,7 @@ function setup() {
         maps: { maps: new Map() }, isMapReady: vi.fn(() => true), isMapLayerReady: vi.fn(() => true),
         stateService: state, viewSettings: owners.viewSettings, state: owners.layerState
     };
-    const maps = Object.create(MapDataService.prototype) as MapDataService;
+    const maps = Object.create(owners.data) as MapDataService;
     Object.defineProperties(maps, Object.fromEntries(Object.entries(mapRuntime).map(([key, value]) => [key, { value, configurable: true, writable: true }])));
     const config = owners.configService;
     const views = new MapViewService(state, maps, owners.viewSettings, config);
@@ -86,14 +86,16 @@ function setup() {
     const stream = {
         actionClientId$: new BehaviorSubject<string | null>(null), actionControlReceived: new Subject<{ payload: unknown; receivedAt: number }>(),
         sendActionControl: vi.fn(() => true),
+        permitsFeatureKey: vi.fn(() => true),
+        captureSpatialRequestContext: (viewId?: string) => maps.spatialRequestContextForViewId(viewId),
         parseMapPartitionKeySafe: vi.fn((key: string) => key.startsWith('Features:') || key.startsWith('SourceData:') ? ['map', 'layer', { kind: 'tile', id: 1 }] : null),
         locateFeature: vi.fn<() => Promise<Array<{ mapTileKey: string; featureId: string }>>>(() => Promise.resolve([])),
         loadFeatures: vi.fn(() => Promise.resolve([])), isTileStreamConnected: vi.fn(() => true), tilePipelinePaused: false,
         getPendingFrameQueueSize: vi.fn(() => 0), getDownstreamBytesPerSecond: vi.fn(() => 100), getTileStreamTransportCompressionStats: vi.fn(() => ({})),
         resolveFeatureIdentities: MapTileStreamService.prototype.resolveFeatureIdentities
     };
-    const inspections = Object.assign(new InspectionSelectionService(state, stream as never, views,
-        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings, owners.data), {
+    const inspections = Object.assign(new InspectionSelectionService(state, maps, stream as never, views,
+        { registerShortcut() { } } as never, { showError() { } } as never, zone as never, owners.inspectionState, owners.viewSettings), {
         inspectFeatureIds: vi.fn((features, lock) => {
             const panelId = owners.inspectionState.setSelection(features);
             if (lock && panelId !== undefined) owners.inspectionState.setInspectionPanelLockedState(panelId, true);

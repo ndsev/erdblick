@@ -286,6 +286,8 @@ export class SearchStyleRuleDraftCodec {
         if (color.mode === "categories") {
             return {
                 mode: "categories",
+                ...(color.paletteId ? {paletteId: color.paletteId} : {}),
+                ...(color.reverse ? {reverse: true} : {}),
                 field: color.field,
                 ...(color.customField ? {customField: true} : {}),
                 stops: serializableCategoryStops(
@@ -307,6 +309,9 @@ export class SearchStyleRuleDraftCodec {
         }
         return {
             mode: "gradient",
+            ...(color.rangeMode ? {rangeMode: color.rangeMode} : {}),
+            ...(color.paletteId ? {paletteId: color.paletteId} : {}),
+            ...(color.reverse ? {reverse: true} : {}),
             field: color.field,
             ...(color.customField ? {customField: true} : {}),
             stops: serializableGradientStops(color) ?? [],
@@ -321,7 +326,9 @@ export class SearchStyleRuleDraftCodec {
         const field = color.mode === "solid"
             ? this.defaultFieldOption()?.value ?? ""
             : color.field;
-        const draft = defaultSearchStyleColorDraft(field);
+        const draft = {...defaultSearchStyleColorDraft(field), ...(color.mode !== "solid" ? {
+            rangeMode: color.rangeMode, paletteId: color.paletteId, reverse: color.reverse
+        } : {})};
         if (color.mode === "solid") {
             const solidColor = normalizeHexColor(color.color, DEFAULT_SEARCH_STYLE_SOLID_COLOR);
             return {...draft, mode: "solid", solidColor, fallbackColor: solidColor};

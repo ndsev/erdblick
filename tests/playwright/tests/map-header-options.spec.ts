@@ -7,6 +7,7 @@ test.use({stateSnapshot: null});
 /** Measure the painted pointer after PrimeNG's opening scale animation has finished. */
 async function expectMenuPointsAt(trigger: Locator, side: 'below' | 'above' | 'left' | 'right') {
     const page = trigger.page();
+    await expect(trigger).toHaveAttribute('aria-controls', /\S+/);
     const settings = page.getByTestId((await trigger.getAttribute('aria-controls'))!);
     const menu = page.locator('.map-display-popover:not(.p-anchored-overlay-enter-active)').filter({has: settings});
     await expect(menu).toHaveAttribute('data-placement', side);
@@ -259,7 +260,12 @@ test('each map paints its own background color with imagery off and restores it 
     await picker.click();
     await menu.locator('.p-colorpicker-color-selector').click({position: {x: 40, y: 45}});
     await expect.poll(() => new URL(page.url()).searchParams.get('bg')).toMatch(/^~0~(?!123456)[a-f0-9]{6},~0~654321$/);
-    const color = (await canvases[0].evaluate(canvas => getComputedStyle(canvas).backgroundColor));
+    // Saving to the link and painting the canvas happen on separate updates.
+    const [leftBackground] = new URL(page.url()).searchParams.get('bg')!.split(',');
+    const hex = leftBackground.split('~')[2];
+    const channels = [0, 2, 4].map(offset => parseInt(hex.slice(offset, offset + 2), 16));
+    const color = `rgb(${channels.join(', ')})`;
+    await expect(canvases[0]).toHaveCSS('background-color', color);
     await expect(canvases[1]).toHaveCSS('background-color', 'rgb(101, 67, 33)');
     await page.reload();
     await waitForAppReady(page);
