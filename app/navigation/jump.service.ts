@@ -36,7 +36,6 @@ export const FEATURE_SEARCH_TARGET_ID = "features";
  * Response shape returned by the backend /locate endpoint for jump-target resolution.
  */
 interface LocateResponse {
-    spatialExtentExclusions?: string[][];
     responses: Array<Array<{
         tileId: string;
         typeId: string;
@@ -437,7 +436,6 @@ export class JumpTargetService implements AppActionContributor {
         // Locate the feature.
         let resolveMe = {
             requests: [{
-                spatialExtentPolicy: context.policy,
                 typeId: action.name,
                 mapId: mapId,
                 featureId: action.idParts.map((kv) => [kv.key, kv.value]).flat()
@@ -453,8 +451,7 @@ export class JumpTargetService implements AppActionContributor {
         let extRefsResolved = await response.json() as LocateResponse;
         if (!targetIsCurrent()) return;
         if (extRefsResolved.responses[0].length < 1) {
-            this.messageService.showError(extRefsResolved.spatialExtentExclusions?.[0]?.length
-                ? "Outside spatial extent" : "Could not locate feature!")
+            this.messageService.showError("Could not locate feature!");
             return;
         }
         const selectThisFeature = extRefsResolved.responses[0].find(candidate => this.tileStream.permitsFeatureKey(candidate.tileId, context));

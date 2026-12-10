@@ -146,6 +146,11 @@ export class MapDataService implements AppActionContributor {
     /** Per-map model generations exclude progress updates and other maps becoming ready. */
     private readonly mapMetadataGenerations = new Map<string, number>();
     private nextMetadataGeneration = 0;
+    private readonly viewCoverageContexts: Array<{
+        settings: Record<string, SpatialExtentSettings> | undefined;
+        generation: number;
+        context: SpatialRequestContext;
+    }> = [];
     private readonly spatialExtentMetadata = new Map<string, SpatialExtentMetadata>();
 
     /** Map-local parser metadata used only by subset render workers. */
@@ -209,12 +214,21 @@ export class MapDataService implements AppActionContributor {
 
     /** Capture all destination-map preferences for one asynchronous request owner. */
     spatialRequestContext(viewIndex: number): SpatialRequestContext {
-        const maps: Record<string, boolean> = {};
-        for (const mapId of [...this.maps.maps.keys()].sort())
-            if (!this.spatialExtentSettings(viewIndex, mapId).limitToSpatialExtent) maps[mapId] = false;
+        const viewId = this.viewSettings.viewIdAt(viewIndex);
+        const settings = this.state.spatialExtentSettingsState.appState.value[viewId];
+        const generation = this.nextMetadataGeneration;
+        const cached = this.viewCoverageContexts[viewIndex];
+        if (cached?.context.viewId === viewId && cached.settings === settings && cached.generation === generation) {
+            return cached.context;
+        }
+        const maps: Record<string, boolean> = Object.create(null);
+        for (const mapId of Object.keys(settings ?? {}).sort()) {
+            if (!settings[mapId].limitToSpatialExtent) maps[mapId] = false;
+        }
         const policy: SpatialExtentPolicy = {defaultLimit: true, maps};
-        return {viewId: this.viewSettings.viewIdAt(viewIndex), policy,
-            revision: JSON.stringify([policy, this.nextMetadataGeneration])};
+        const context = {viewId, policy, revision: JSON.stringify([maps, generation])};
+        this.viewCoverageContexts[viewIndex] = {settings, generation, context};
+        return context;
     }
 
     /** Resolve a persisted owner through the same surviving-view fallback as panel state. */

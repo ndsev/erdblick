@@ -48,11 +48,36 @@ export interface MapTileStreamStatusRequest {
     noDataSourceReason?: string;
 }
 
+/** Independent limits for one atomic replacement, including all groups and their JSON metadata. */
+export interface MapTileRequestWindow {
+    maxPartitions: number;
+    maxBytes: number;
+}
+
+export const DEFAULT_REQUEST_WINDOW: Readonly<MapTileRequestWindow> = {maxPartitions: 128, maxBytes: 1024 * 1024};
+const encoder = new TextEncoder();
+
+/** Measure the JSON bytes sent over the socket, including string escaping and multi-byte characters. */
+export function jsonBytes(value: unknown): number {
+    return encoder.encode(JSON.stringify(value)).byteLength;
+}
+
+/**
+ * Mapget copies these group identifiers into the key of each additional output.
+ * They consume metadata budget even though they occur only once in the JSON.
+ * Erdblick keeps its filter definitions on the group, so it has no inherited defaults.
+ */
+export function outputIdentityBytes(group: {mapId?: unknown; layerId?: unknown; filterId?: unknown}): number {
+    return [group.mapId, group.layerId, group.filterId].reduce<number>((bytes, value) =>
+        bytes + (typeof value === "string" ? encoder.encode(value).byteLength : 0), 0);
+}
+
 export interface MapTileStreamStatusPayload {
     type: string;
     requestId?: number;
     allDone: boolean;
     requests: MapTileStreamStatusRequest[];
+    admission?: {code: "window_exceeded" | "busy" | "unsupported_chunk"; retryAfterMs?: number};
     message?: string;
 }
 
@@ -90,6 +115,7 @@ export interface MapTileStreamRequestContextPayload {
     type: string;
     requestId: number;
     clientId?: string;
+    requestWindow?: MapTileRequestWindow;
     sourcesRevision?: number;
 }
 

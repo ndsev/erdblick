@@ -433,19 +433,26 @@ export class MapViewService implements AppActionContributor {
 
     /** Intersect full view coverage before applying the layer's request capacity. */
     visibleLayerTileIds(viewIndex: number, mapId: string, layerId: string, level: number, search = false): number[] {
-        const state = this.viewVisualizationState[viewIndex];
-        if (!state) return [];
+        return this.layerTileSelection(viewIndex, mapId, layerId, level, search)?.tiles ?? [];
+    }
+
+    private layerTileSelection(viewIndex: number, mapId: string, layerId: string, level: number, search: boolean) {
+        const state = this.viewStateFor(viewIndex);
+        if (!state) return undefined;
         const limit = search ? MapViewService.SEARCH_COVERAGE_TILE_LIMIT :
             Math.floor(this.state.tilesLoadLimit / Math.max(1, this.state.numViews));
         const context = this.mapInfo.spatialRequestContext(viewIndex);
+        const restrict = context.policy.maps[mapId] ?? context.policy.defaultLimit;
+        const generation = this.mapInfo.mapMetadataGeneration(mapId);
         const key = JSON.stringify([mapId, layerId, level, search]);
-        const signature = JSON.stringify([state.viewport, limit, context.revision]);
         const cached = state.layerTileSelections.get(key);
-        if (cached?.signature === signature) return cached.tiles;
-        const tiles = this.mapInfo.tileLayerParser.selectCoverageTileIds(mapId, layerId, state.viewport,
-            level, limit, context.policy.maps[mapId] ?? context.policy.defaultLimit) as number[];
-        state.layerTileSelections.set(key, {signature, tiles, membership: new Set(tiles)});
-        return tiles;
+        if (cached && cached.viewport === state.viewport && cached.limit === limit &&
+            cached.generation === generation && cached.restrict === restrict) return cached;
+        const tiles = this.mapInfo.tileLayerParser.selectCoverageTileIds(
+            mapId, layerId, state.viewport, level, limit, restrict) as number[];
+        const selection = {viewport: state.viewport, limit, generation, restrict, tiles, membership: new Set(tiles)};
+        state.layerTileSelections.set(key, selection);
+        return selection;
     }
 
     /** Chooses the automatic source level used by searches without an explicit level selection. */
@@ -500,20 +507,15 @@ export class MapViewService implements AppActionContributor {
     /** Reuse a hashed footprint for per-feature presentation and search checks. */
     private containsLayerTile(viewIndex: number, mapId: string, layerId: string, level: number,
                               tileId: number, search: boolean): boolean {
-        this.visibleLayerTileIds(viewIndex, mapId, layerId, level, search);
-        return this.viewVisualizationState[viewIndex]?.layerTileSelections
-            .get(JSON.stringify([mapId, layerId, level, search]))?.membership.has(tileId) ?? false;
+        return this.layerTileSelection(viewIndex, mapId, layerId, level, search)?.membership.has(tileId) ?? false;
     }
 
     /** Returns whether a feature tile id is currently inside one view's visible tile set and layer state. */
     showsFeatureTileInView(viewIndex: number, mapId: string, layerId: string, tileId: number): boolean {
-        const viewState = this.viewVisualizationState[viewIndex];
-        if (!viewState || !this.containsLayerTile(viewIndex, mapId, layerId,
-                this.getEffectiveMapLayerLevel(viewIndex, mapId, layerId), tileId, false)) {
-            return false;
-        }
-        return this.mapInfo.maps.getMapLayerVisibility(viewIndex, mapId, layerId)
-            && coreLib.getTileLevel(tileId) === this.getEffectiveMapLayerLevel(viewIndex, mapId, layerId);
+        if (!this.mapInfo.maps.getMapLayerVisibility(viewIndex, mapId, layerId)) return false;
+        const level = this.getEffectiveMapLayerLevel(viewIndex, mapId, layerId);
+        return coreLib.getTileLevel(tileId) === level &&
+            this.containsLayerTile(viewIndex, mapId, layerId, level, tileId, false);
     }
 
     /** Returns whether a search-result source tile is in view, without consulting Map Panel visibility. */

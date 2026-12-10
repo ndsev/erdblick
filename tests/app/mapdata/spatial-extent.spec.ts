@@ -47,6 +47,21 @@ describe("spatial extent ownership and native boundary", () => {
         registry.ngOnDestroy();
     });
 
+    it("reuses a view's coverage snapshot across repeated lookups and retains captured choices", () => {
+        const registry = testPersistence(), owners = new StateOwners(registry);
+        const initial = owners.data.spatialRequestContext(0);
+        expect(owners.data.spatialRequestContext(0)).toBe(initial);
+        owners.data.setSpatialExtentSettings(0, "One", {limitToSpatialExtent: false});
+        const changed = owners.data.spatialRequestContext(0);
+        expect(changed.policy.maps).toEqual({One: false});
+        expect(initial.policy.maps).toEqual({});
+        owners.viewSettings.addView("0");
+        owners.data.setSpatialExtentSettings(1, "Two", {limitToSpatialExtent: false});
+        expect(owners.data.spatialRequestContext(1).policy.maps).toEqual({One: false, Two: false});
+        expect(owners.data.spatialRequestContext(0)).toEqual(changed);
+        registry.ngOnDestroy();
+    });
+
     it("keeps inspection ownership through focus changes and view removal", () => {
         const registry = testPersistence(), owners = new StateOwners(registry);
         owners.viewSettings.addView("0");

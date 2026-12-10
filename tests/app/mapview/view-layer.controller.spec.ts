@@ -46,7 +46,7 @@ describe("ViewLayerController", () => {
     });
 
     it("retires old-policy LOD fallbacks before considering a reversal", () => {
-        const fallback = {layer: {spatialRequestRevision: "old-policy"}};
+        const fallback = {layer: {usesSameMapCoverage: () => false}};
         const retiring = new Map([["slot", {key: "old", owned: fallback}]]);
         const destroy = vi.fn();
         const controller = Object.assign(Object.create(ViewLayerController.prototype), {

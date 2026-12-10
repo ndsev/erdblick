@@ -51,7 +51,6 @@ describe("StyledMapgetLayer presentation refs", () => {
             [partitionKey(second.partition), second]
         ]);
         layer.retiredTileStates = new Map();
-        layer.obsoleteTileStates = new Set();
         layer.tileStatePresentationRefs = new Map();
         layer.events = new Subject();
         layer.filterRef = {
@@ -78,7 +77,6 @@ describe("StyledMapgetLayer presentation refs", () => {
         const layer = Object.create(StyledMapgetLayer.prototype) as any;
         layer.disposed = false;
         layer.retiredTileStates = new Map();
-        layer.obsoleteTileStates = new Set();
         layer.tileStatePresentationRefs = new Map();
 
         const state = new FilterTileState(
@@ -103,24 +101,37 @@ describe("StyledMapgetLayer presentation refs", () => {
         expect(layer.retiredTileStates.size).toBe(0);
     });
 
-    it("never restores an old-policy subset even while its presentation still pins it", () => {
+    it("keeps an admitted subset on unrelated catalog changes and removes it when its own output is excluded", () => {
         const context = spatialPolicyHarness().spatialRequestContext();
+        const permitsSpatialTile = vi.fn<(_map: string, _layer: string, id: number) => boolean>(() => true);
         const old = new FilterTileState("map", "layer", tilePartition(131073), "Features:map:layer:131073", 1);
         old.subsetBlob = new Uint8Array([1]);
         const layer = Object.assign(Object.create(StyledMapgetLayer.prototype), {
-            disposed: false, explicitRequestContext: true, requestContext: context,
-            mapInfo: spatialPolicyHarness(), mapgetLayer: {mapId: "map", layerId: "layer"},
+            disposed: false, identity: {viewIndex: 0}, requestContext: context,
+            mapInfo: {spatialRequestContext: () => ({...context, revision: "new catalog"}), permitsSpatialTile},
+            mapgetLayer: {mapId: "map", layerId: "layer"},
             filterPlan: {channels: []}, options: {}, events: new Subject(),
             coverage: {partitions: [tilePartition(131073)]}, coverageVersionValue: 0,
             tileStates: new Map([[old.partitionKey, old]]), retiredTileStates: new Map(),
-            obsoleteTileStates: new Set(), tileStatePresentationRefs: new Map(),
-            filterRef: {generation: 2, replace: vi.fn(), setCoverage: vi.fn(), isPending: () => true}
+            tileStatePresentationRefs: new Map(),
+            filterRef: {generation: 2, setCoverage: vi.fn(), isPending: () => false}
         }) as StyledMapgetLayer;
         layer.retainTileState(old);
-        layer.setSpatialRequestContext({...context, revision: "changed"});
         layer.setPartitionCoverage([tilePartition(131073)]);
-        expect(layer.tileStates.get(old.partitionKey)).not.toBe(old);
-        expect(layer.tileStates.get(old.partitionKey)?.subsetBlob).toBeNull();
+        expect(layer.tileStates.get(old.partitionKey)).toBe(old);
+        expect(layer.filterRef.setCoverage).not.toHaveBeenCalled();
+        permitsSpatialTile.mockReturnValue(false);
+        layer.setPartitionCoverage([tilePartition(131073)]);
+        expect(layer.tileStates.has(old.partitionKey)).toBe(false);
+        expect(layer.filterRef.setCoverage).toHaveBeenCalledWith({partitions: []});
+        // An admitted neighbour cannot substitute for the only requested feature root.
+        const neighbour = tilePartition(131074);
+        permitsSpatialTile.mockImplementation((_map, _layer, id) => id === neighbour.id);
+        layer.setPartitionCoverage([old.partition, neighbour], [neighbour], [
+            {partition: old.partition, featureId: "Road.1"}
+        ]);
+        expect(layer.tileStates.size).toBe(0);
+        expect(layer.filterRef.setCoverage).toHaveBeenCalledTimes(1);
         expect(old.subsetBlob).not.toBeNull();
         layer.releaseTileState(old);
         expect(old.subsetBlob).toBeNull();

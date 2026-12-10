@@ -67,7 +67,6 @@ export class StyledMapgetLayer {
     private disposed = false;
     private options: Record<string, boolean | number | string>;
     private readonly retiredTileStates = new Map<string, FilterTileState>();
-    private readonly obsoleteTileStates = new Set<FilterTileState>();
     private readonly tileStatePresentationRefs =
         new Map<FilterTileState, number>();
 
@@ -116,6 +115,12 @@ export class StyledMapgetLayer {
                     this.acceptTile(delivery, remainsPending),
                 onPartitionsPending: (partitions, generation) =>
                     this.markPartitionsPending(partitions, generation),
+                onPartitionsFailed: (partitions, generation, message) => {
+                    for (const partition of partitions) {
+                        this.tileStates.get(partitionKey(partition))?.fail(generation, message, true);
+                    }
+                    this.events.next({type: "error", message});
+                },
                 onStatus: status => this.acceptStatus(status),
                 onError: message => this.acceptError(message),
                 onRequestSynchronized: () => this.disposeRetiredTileStates()
@@ -183,10 +188,14 @@ export class StyledMapgetLayer {
     ): void {
         this.assertLive();
         if (!this.explicitRequestContext)
-            this.setSpatialRequestContext(this.mapInfo.spatialRequestContext(this.identity.viewIndex));
-        const orderedPartitions = partitions.filter(partition => partition.kind !== "tile" ||
-            this.mapInfo.permitsSpatialTile(this.mapgetLayer.mapId, this.mapgetLayer.layerId, partition.id,
-                this.requestContext.policy)).map(partition => ({...partition}));
+            this.requestContext = this.mapInfo.spatialRequestContext(this.identity.viewIndex);
+        // A window containing only partitions without explicit roots would become a full-feature scan.
+        const rootPartitions = roots?.length ? new Set(roots.map(root => partitionKey(root.partition))) : null;
+        const orderedPartitions = partitions.filter(partition =>
+            (!rootPartitions || rootPartitions.has(partitionKey(partition))) &&
+            (partition.kind !== "tile" || this.mapInfo.permitsSpatialTile(
+                this.mapgetLayer.mapId, this.mapgetLayer.layerId, partition.id, this.requestContext.policy))
+        ).map(partition => ({...partition}));
         const admitted = new Set(orderedPartitions.map(partitionKey));
         const nextCoverage: FilterSubscriptionCoverage = {
             partitions: orderedPartitions,
@@ -203,10 +212,9 @@ export class StyledMapgetLayer {
         )) {
             return;
         }
-        const demanded = new Set(orderedPartitions.map(partitionKey));
         const removedStates: FilterTileState[] = [];
         for (const [key, state] of this.tileStates) {
-            if (demanded.has(key)) {
+            if (admitted.has(key)) {
                 continue;
             }
             this.tileStates.delete(key);
@@ -266,23 +274,12 @@ export class StyledMapgetLayer {
         }
     }
 
-    /** Retire policy-dependent values immediately, preserving raw shared tile identities. */
-    setSpatialRequestContext(context: SpatialRequestContext): void {
-        if (this.requestContext.revision === context.revision) return;
-        this.requestContext = context;
-        const removed = [...this.tileStates.values()];
-        for (const state of [...removed, ...this.retiredTileStates.values()]) this.obsoleteTileStates.add(state);
-        this.tileStates.clear();
-        this.retiredTileStates.clear();
-        if (removed.length) this.events.next({type: "tiles-removed", states: removed});
-        this.disposeRetiredTileStates();
-        this.coverage = {partitions: []};
-        this.filterRef.replace(this.filterDefinition(), this.coverage);
-        this.events.next({type: "generation", generation: this.generation});
+    /** A suspended LOD fallback still displays the partitions admitted by its last reconciliation. */
+    usesSameMapCoverage(context: SpatialRequestContext): boolean {
+        const mapId = this.mapgetLayer.mapId;
+        const previous = this.requestContext.policy;
+        return (previous.maps[mapId] ?? previous.defaultLimit) === (context.policy.maps[mapId] ?? context.policy.defaultLimit);
     }
-
-    /** Identify derived values that must not survive a spatial policy or catalog change. */
-    get spatialRequestRevision(): string { return this.requestContext.revision; }
 
     /** Restart filtering only when resolved style bindings materially change. */
     setOptions(options: Record<string, boolean | number | string>): void {
@@ -356,7 +353,6 @@ export class StyledMapgetLayer {
         const count = this.tileStatePresentationRefs.get(state) ?? 0;
         if (count <= 1) {
             this.tileStatePresentationRefs.delete(state);
-            if (this.obsoleteTileStates.delete(state)) state.dispose();
             if (this.retiredTileStates.get(state.partitionKey) === state) {
                 this.retiredTileStates.delete(state.partitionKey);
                 state.dispose();
@@ -385,8 +381,6 @@ export class StyledMapgetLayer {
             state.dispose();
         }
         this.retiredTileStates.clear();
-        for (const state of this.obsoleteTileStates) state.dispose();
-        this.obsoleteTileStates.clear();
         this.tileStatePresentationRefs.clear();
         this.events.complete();
     }
@@ -415,7 +409,6 @@ export class StyledMapgetLayer {
                 ? {sourceId: this.mapgetLayer.sourceId}
                 : {}),
             channels: this.filterPlan.channels,
-            spatialExtentPolicy: this.requestContext.policy,
             bindings: {...this.options}
         };
     }
@@ -472,18 +465,16 @@ export class StyledMapgetLayer {
         }
     }
 
-    /** Forward backend completion and convert status errors into tile failures. */
+    /** Settle explicitly excluded outputs and publish the window's diagnostic counters. */
     private acceptStatus(status: MapTileStreamFilterStatusPayload): void {
         this.latestStatus = status;
         for (const value of status.excludedPartitions ?? []) {
             const partition = parsePartition(value);
             const state = this.tileStates.get(partitionKey(partition));
-            if (state) state.fail(this.generation, "Outside spatial extent");
+            if (state) state.fail(this.generation, "Outside spatial extent", true);
         }
         this.events.next({type: "status", status});
-        if (status.error) {
-            this.acceptError(status.error);
-        }
+        if (status.error) this.events.next({type: "error", message: status.error});
     }
 
     /** Record errors on currently pending outputs while retaining previously installed bytes. */
@@ -496,11 +487,6 @@ export class StyledMapgetLayer {
 
     /** Releases values removed from presentation coverage once transport state agrees. */
     private disposeRetiredTileStates(): void {
-        for (const state of this.obsoleteTileStates) {
-            if (this.tileStatePresentationRefs.has(state)) continue;
-            state.dispose();
-            this.obsoleteTileStates.delete(state);
-        }
         for (const [key, state] of [...this.retiredTileStates]) {
             if (this.tileStatePresentationRefs.has(state)) {
                 continue;

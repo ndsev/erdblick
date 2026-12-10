@@ -161,6 +161,18 @@ endpoint, including camera targeting, synchronization and stale-session rejectio
 It does not replace OAuth/Keycloak deployment acceptance. Use an unused
 `EB_APP_PORT` and a fresh `EB_PLAYWRIGHT_COVERAGE_DIR` for independent local runs.
 
+To replay viewport admission, run the two Chromium cases on a dedicated local server.
+They use the real grid datasource, three independent browser sessions and a throttled
+payload consumer. The Playwright attachments record outgoing request sizes, retained
+search outputs, server accounting after disconnect, and elapsed time from a camera
+change to the first changed replacement.
+
+```bash
+EB_VIEWPORT_ADMISSION_REPLAY=1 EB_MAPGET_MCP_LOCAL=1 \
+EB_MAPGET_CONFIG=tests/playwright/fixtures/mapget-native-grid.yaml \
+  npm run test:integration -- tests/playwright/tests/viewport-refill.spec.ts --project='' --workers=1
+```
+
 When `MAPGET_BIN` is the integrated MapViewer host, its production style catalog
 replaces the standalone defaults. Use the existing development map and matching
 layer selectors so the tile/render assertions exercise a configured style:
@@ -463,14 +475,16 @@ sequenceDiagram
 
   Controller->>Styled: set ordered coverage/options/roots
   Styled->>Stream: replace filter definition + generation
-  Stream->>WS: current logical request
-  WS->>Mapget: channels, bindings, ordered pending tiles
+  Stream->>WS: replace bounded window of pending outputs
+  WS->>Mapget: channels, bindings, admitted partitions and exact roots
   Mapget-->>WS: request context + status
   Stream->>Pull: long-poll(clientId, maxBytes)
   Mapget-->>Pull: VTLV subset/string-pool frames
   Pull-->>Stream: binary frame batch
   Stream-->>Styled: TileSubsetDelivery
   Styled-->>Controller: tile-ready
+  Styled-->>Stream: subset installed
+  Stream->>WS: retain live overlaps and fill vacant slots
 ```
 
 Processing order follows request tile order; stream arrival order may differ.
@@ -482,6 +496,68 @@ batch. Pausing frame processing therefore applies backpressure to HTTP fetching.
 Closing the connection also releases these batch waits and discards their bytes.
 `/tiles` and `/tiles/next` remain fallback aliases for stale proxy
 deployments; new clients use `/interactive` and `/interactive/payload`.
+
+### Viewport request window
+
+One output is one filter subscription's result for a tile or object partition. A style
+and a search can request the same tile and occupy two slots. Each subscription keeps its
+ordered viewport and pending outputs in the browser. `ViewportRequestWindow` shares one
+allowance across active subscriptions. On a pan it retains
+overlapping outputs already in flight, removes obsolete ones, then gives each subscription
+one new output per turn. Within a subscription, priority partitions go first. The selected
+group carries the original filter generation, tagged partition IDs, and all exact roots for
+its selected outputs, in their declared order. Object IDs remain decimal strings.
+
+The browser starts with a limit of 128 partition entries and 1 MiB per logical replacement.
+A request context can lower either limit. The calculation includes the UTF-8 envelope, channel
+definitions, roots, priority lists, dictionary offsets, and the identity strings mapget copies
+into output keys. The planner selects entries before serializing request groups. One bounded
+WebSocket message replaces the current window. An empty request array withdraws all work.
+A top-level `chunk` property, even `null`, is rejected with a tagged
+`unsupported_chunk` status. The previously accepted window stays active. Transport-level
+WebSocket fragmentation and the HTTP payload stream can still carry bytes in pieces.
+
+A tagged request context or ordinary status confirms which replacement mapget accepted.
+The server can report `allDone` while its payload queue still holds the subsets.
+For example, with two slots occupied by Road 1 and Lane 8, both remain pending at
+that point. When the browser installs Road 1, the next replacement can request Road 2
+and retain Lane 8. An empty current subset frees its slot too. If the delivered
+value has already expired, the subscription keeps that partition pending for refresh.
+
+For a stationary viewport, erdblick batches vacancies using the number of outputs in the
+accepted window. For example, when a window admitted 128 outputs and more are waiting
+in the browser, replacements follow this schedule.
+
+| Outputs settled since admission | When erdblick sends the next replacement |
+| --- | --- |
+| 1–15 | Keep draining. Even on a slow connection, one tile arriving does not repeat 127 outstanding IDs. |
+| 16–63 | After 100 ms of quiet, or 500 ms after the sixteenth output settled, whichever comes first. |
+| 64–128 | Schedule immediately on the normal 25 ms send cadence. A fast burst shares one send. |
+
+Smaller windows use the same one-eighth and one-half thresholds, rounded up. After the
+last waiting output has been admitted, the browser drains the final window and sends one
+empty withdrawal. Panning, changing a filter, refreshing an expired tile and suspending a
+subscription all schedule the latest demand directly. They can supersede a pending quiet
+timer. A payload that arrives before admission counts when erdblick receives the acknowledgement.
+
+Mapget distinguishes work still running, output waiting in its send queue, and output
+already handed to the HTTP pull. Repeating an exact output key retains that work at
+each stage. Omitting it drops obsolete queued output. Once bytes have been handed off,
+erdblick checks the returning subset against current coverage and generation before installing it.
+
+An identified terminal failure also frees the affected output's slot. A failure for
+a group can arrive while a successful sibling's payload is in transit. The browser
+requests the outstanding partitions individually to establish which failed.
+Progress counts installed and terminally disposed outputs against the full active
+viewport. Search counts matches from installed contributions and finishes after their
+result rows have been ingested.
+
+A `busy` rejection leaves the previous window active. Payloads keep draining while one timer
+waits to retry the latest viewport. If all the old work becomes obsolete, an empty replacement
+can withdraw it during the backoff. On `window_exceeded`, the browser reduces the window and
+omits optional offsets. A partition whose own definition or exact roots exceed the allowance
+gets an individual error and other partitions continue. Refreshing its filter or removing
+and re-adding the partition permits a fresh attempt.
 
 ### Document lifecycle
 
@@ -496,8 +572,8 @@ Early `beforeunload` cancellation is necessary because WebKit can reject
 payload fetches before delivering `pagehide`. A next-animation-frame recovery
 resumes streaming if the document renders again; a later `pagehide` cancels that
 recovery or closes a session already reopened. `pageshow` also restores a
-suspended document. Restoration forces the complete current pending snapshot
-into a new session and preserves the user's diagnostic pause and sticky
+suspended document. Restoration opens a new bounded window from current demand
+and preserves the user's diagnostic pause and sticky
 protocol-incompatibility state. Angular service destruction removes the
 listeners and disposes the client.
 
@@ -522,10 +598,9 @@ source-data panel. It uses one timer regardless of active tile count,
 browser task for `A` finite-lifetime retained tiles.
 
 When a subset expires, its immutable bytes remain presentation-eligible while
-the output re-enters pending membership. Erdblick sends the ordinary complete
-pending snapshot; there is no sparse renewal operation or wire delivery
-epoch. Expiry-triggered snapshots may bypass identical-body suppression so an
-already-expired handoff can be reconciled without an omission/re-add phase.
+the output re-enters pending membership and competes for room in the next window.
+An already-expired handoff goes behind fresh work in the same subscription. Expiry
+can force reconciliation even if the bounded request body happens to be identical.
 
 A frontend-only `valueVersion` prevents an old heap token from expiring a
 newer installation. It does not order wire values. Same-generation deliveries
@@ -1483,7 +1558,7 @@ See [Style System](erdblick-stylesystem.md).
   refreshed tiles need not form a transactionally consistent global snapshot.
 - An ambiguous payload fetch, invalid dictionary update, undecodable VTLV message, or failure to install
   a current subset closes the interactive connection. Ordinary reconnect
-  starts a fresh mapget session and resends the complete pending snapshot.
+  starts a fresh mapget session and rebuilds the window from current pending outputs.
 - A VTLV protocol mismatch is terminal for that client rather than retried.
 - Successful negative values with a positive TTL are refreshable; values with
   no positive TTL remain durable for the lifetime of their owner.

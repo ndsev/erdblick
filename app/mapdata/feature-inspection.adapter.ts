@@ -188,7 +188,6 @@ export class InspectionFeatureTile {
                 if (manifests.length) throw new Error("Duplicate incoming inspection manifest.");
                 manifests.push(value);
             } else if (value.type === "mapget.filter.status") {
-                if (value.excludedPartitions?.length) failure = "Outside spatial extent";
                 if (value.state === "Success") successful = true;
                 if (value.state === "Failed" || value.state === "Aborted")
                     failure = value.error ?? "Incoming inspection failed.";
@@ -197,7 +196,6 @@ export class InspectionFeatureTile {
         try {
             await client.request([{
                 mapId: this.mapName, layerId: this.layerName, partitions: [this.partition],
-                spatialExtentPolicy: this.requestContext?.policy,
                 roots: [{ partition: this.partition, featureId: canonicalId }]
             }], { channels: [{ channelId: "incoming", scope: "relation", relation: { traversal: "incoming" } }] });
             signal.throwIfAborted();
