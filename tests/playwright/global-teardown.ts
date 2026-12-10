@@ -1,4 +1,4 @@
-import type { FullConfig } from '@playwright/test';
+import type {FullConfig} from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createInterface } from 'node:readline';
@@ -6,20 +6,7 @@ import v8ToIstanbul = require('v8-to-istanbul');
 import { createCoverageMap, type CoverageMap } from 'istanbul-lib-coverage';
 import { createContext } from 'istanbul-lib-report';
 import reports = require('istanbul-reports');
-
-/**
- * Global Playwright teardown.
- *
- * Summarises V8 JavaScript and CSS coverage collected during the test run into
- * `coverage/playwright/v8-coverage-summary.json` and shuts down the `mapget`
- * process that was spawned in `global-setup.ts` using the per-port pid stored
- * in `tests/playwright/.cache/global-state-<port>.json`.
- */
-
-interface GlobalState {
-    mapgetPid: number | null;
-    baseURL: string;
-}
+import {stopBackend} from './global-setup';
 
 interface CoverageStats {
     totalBytes: number;
@@ -668,60 +655,23 @@ async function writeV8CoverageSummary(): Promise<void> {
 
 async function globalTeardown(config: FullConfig): Promise<void> {
     console.log('[playwright] Global teardown started');
-    if (process.env['EB_MAPGET_MCP_TEST_OAUTH'] === '1') {
-        const keyPath = path.join(process.cwd(), 'tests', 'playwright', '.cache',
-            `mcp-test-key-${process.env['EB_APP_PORT'] || '9000'}.pem`);
-        fs.rmSync(keyPath, {force: true});
-    }
     try {
-        // Coverage summary generation is best-effort; ignore failures so tests
-        // do not fail purely due to coverage post-processing.
-        console.log('[playwright] Writing Playwright coverage summary');
-        await writeV8CoverageSummary();
-        console.log('[playwright] Playwright coverage summary complete');
-    } catch {
-        console.warn('[playwright] Playwright coverage summary failed');
-    }
-
-    const configDir = process.cwd();
-    const port = process.env["EB_APP_PORT"] || '9000';
-    const statePath = path.join(
-        configDir,
-        'tests',
-        'playwright',
-        '.cache',
-        `global-state-${port}.json`
-    );
-
-    // If there is no state file, there is no `mapget` process to terminate.
-    if (!fs.existsSync(statePath)) {
-        console.log('[playwright] No mapget state file found; nothing to stop');
-        return;
-    }
-
-    let state: GlobalState | null;
-    try {
-        const content = fs.readFileSync(statePath, 'utf-8');
-        state = JSON.parse(content) as GlobalState;
-    } catch {
-        state = null;
-    }
-    fs.rmSync(statePath, {force: true});
-
-    if (state && state.mapgetPid) {
+        await stopBackend(config);
+    } finally {
+        if (process.env['EB_MAPGET_MCP_TEST_OAUTH'] === '1') {
+            const keyPath = path.join(process.cwd(), 'tests', 'playwright', '.cache',
+                `mcp-test-key-${process.env['EB_APP_PORT'] || '9000'}.pem`);
+            fs.rmSync(keyPath, {force: true});
+        }
         try {
-            // Best-effort termination of the `mapget` process started in setup.
-            const targetPid = process.platform === 'win32' ? state.mapgetPid : -state.mapgetPid;
-            console.log(`[playwright] Stopping mapget backend pid ${state.mapgetPid}`);
-            process.kill(targetPid, 'SIGTERM');
+            console.log('[playwright] Writing Playwright coverage summary');
+            await writeV8CoverageSummary();
+            console.log('[playwright] Playwright coverage summary complete');
         } catch {
-            try {
-                process.kill(state.mapgetPid, 'SIGTERM');
-            } catch {
-                // ignore if already exited
-            }
+            console.warn('[playwright] Playwright coverage summary failed');
         }
     }
+
     console.log('[playwright] Global teardown complete');
 }
 
