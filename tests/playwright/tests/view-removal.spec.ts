@@ -76,7 +76,13 @@ for (const removed of [0, 1]) {
             for (const key of ['mode2d', 'background', 'visibility', 'zoomLevel', 'autoZoomLevel']) {
                 expect(after[key], key).toEqual([(before[key] as unknown[])[survivor]]);
             }
-            expect(after['selected']).toEqual(before['selected']);
+            // Closing the inspection's owner transfers it to the surviving logical view.
+            const survivingId = (before['viewIds'] as string[])[survivor];
+            const previousSelections = before['selected'] as string[];
+            expect(previousSelections).toHaveLength(1);
+            expect(previousSelections[0]).toMatch(/~v:[^~]+$/);
+            expect(after['selected']).toEqual(previousSelections.map(selection =>
+                selection.replace(/~v:[^~]+$/, `~v:${encodeURIComponent(survivingId)}`)));
             const remainingCamera = await page.evaluate(() => JSON.parse(window.ebDebug!.getCamera(0)));
             camera.position.forEach((value: number, index: number) => expect(remainingCamera.position[index]).toBeCloseTo(value, 5));
             expect(remainingCamera.orientation.heading).toBeCloseTo(camera.orientation.heading, 5);
