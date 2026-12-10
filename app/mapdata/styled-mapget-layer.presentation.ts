@@ -11,6 +11,7 @@ import {
     StyledMapgetLayerEvent
 } from "./styled-mapget-layer.model";
 import {Subject} from "rxjs";
+import type {SpatialRequestContext} from "./spatial-extent.model";
 import type {
     FeatureLayerStyle,
     HighlightMode
@@ -37,6 +38,7 @@ import {
 } from "./filter-tile-state.model";
 import type { MapTileStreamFilterStatusPayload } from "./map-tile-stream.protocol";
 import {
+    parsePartition,
     partitionKey,
     partitionKeySuffix,
     tilePartition,
@@ -58,6 +60,8 @@ export class StyledMapgetLayer {
     readonly filterRef: FilterSubscriptionRef;
     latestStatus: MapTileStreamFilterStatusPayload | null = null;
     styleOrder = 0;
+    private requestContext: SpatialRequestContext;
+    private readonly explicitRequestContext: boolean;
     private coverage: FilterSubscriptionCoverage = {partitions: []};
     private coverageVersionValue = 0;
     private disposed = false;
@@ -77,8 +81,11 @@ export class StyledMapgetLayer {
         readonly highlightMode: HighlightMode = coreLib.HighlightMode.NO_HIGHLIGHT,
         readonly plannedLod: number = MAX_STYLE_LOD,
         filterPlan?: StyleFilterPlan,
-        private readonly pointSourceId?: string
+        private readonly pointSourceId?: string,
+        requestContext?: SpatialRequestContext
     ) {
+        this.explicitRequestContext = !!requestContext;
+        this.requestContext = requestContext ?? mapInfo.spatialRequestContext(identity.viewIndex);
         this.ownerId = [
             identity.viewIndex,
             identity.mapId,
@@ -108,6 +115,12 @@ export class StyledMapgetLayer {
                     this.acceptTile(delivery, remainsPending),
                 onPartitionsPending: (partitions, generation) =>
                     this.markPartitionsPending(partitions, generation),
+                onPartitionsFailed: (partitions, generation, message) => {
+                    for (const partition of partitions) {
+                        this.tileStates.get(partitionKey(partition))?.fail(generation, message, true);
+                    }
+                    this.events.next({type: "error", message});
+                },
                 onStatus: status => this.acceptStatus(status),
                 onError: message => this.acceptError(message),
                 onRequestSynchronized: () => this.disposeRetiredTileStates()
@@ -174,15 +187,24 @@ export class StyledMapgetLayer {
         roots: FilterSubscriptionCoverage["roots"] = undefined
     ): void {
         this.assertLive();
-        const orderedPartitions = partitions.map(partition => ({...partition}));
+        if (!this.explicitRequestContext)
+            this.requestContext = this.mapInfo.spatialRequestContext(this.identity.viewIndex);
+        // A window containing only partitions without explicit roots would become a full-feature scan.
+        const rootPartitions = roots?.length ? new Set(roots.map(root => partitionKey(root.partition))) : null;
+        const orderedPartitions = partitions.filter(partition =>
+            (!rootPartitions || rootPartitions.has(partitionKey(partition))) &&
+            (partition.kind !== "tile" || this.mapInfo.permitsSpatialTile(
+                this.mapgetLayer.mapId, this.mapgetLayer.layerId, partition.id, this.requestContext.policy))
+        ).map(partition => ({...partition}));
+        const admitted = new Set(orderedPartitions.map(partitionKey));
         const nextCoverage: FilterSubscriptionCoverage = {
             partitions: orderedPartitions,
             ...(priorityPartitions.length ? {
-                priorityPartitions: priorityPartitions.map(partition => ({
+                priorityPartitions: priorityPartitions.filter(partition => admitted.has(partitionKey(partition))).map(partition => ({
                     ...partition
                 }))
             } : {}),
-            ...(roots?.length ? {roots: structuredClone(roots)} : {})
+            ...(roots?.length ? {roots: structuredClone(roots.filter(root => admitted.has(partitionKey(root.partition))))} : {})
         };
         if (filterSubscriptionCoverageEqual(
             nextCoverage,
@@ -190,10 +212,9 @@ export class StyledMapgetLayer {
         )) {
             return;
         }
-        const demanded = new Set(orderedPartitions.map(partitionKey));
         const removedStates: FilterTileState[] = [];
         for (const [key, state] of this.tileStates) {
-            if (demanded.has(key)) {
+            if (admitted.has(key)) {
                 continue;
             }
             this.tileStates.delete(key);
@@ -253,6 +274,13 @@ export class StyledMapgetLayer {
         }
     }
 
+    /** A suspended LOD fallback still displays the partitions admitted by its last reconciliation. */
+    usesSameMapCoverage(context: SpatialRequestContext): boolean {
+        const mapId = this.mapgetLayer.mapId;
+        const previous = this.requestContext.policy;
+        return (previous.maps[mapId] ?? previous.defaultLimit) === (context.policy.maps[mapId] ?? context.policy.defaultLimit);
+    }
+
     /** Restart filtering only when resolved style bindings materially change. */
     setOptions(options: Record<string, boolean | number | string>): void {
         this.assertLive();
@@ -302,7 +330,8 @@ export class StyledMapgetLayer {
             layerId: this.mapgetLayer.layerId,
             partition: state.partition,
             name,
-            incarnation: state.valueVersion
+            incarnation: state.valueVersion,
+            context: this.requestContext
         });
     }
 
@@ -436,13 +465,16 @@ export class StyledMapgetLayer {
         }
     }
 
-    /** Forward backend completion and convert status errors into tile failures. */
+    /** Settle explicitly excluded outputs and publish the window's diagnostic counters. */
     private acceptStatus(status: MapTileStreamFilterStatusPayload): void {
         this.latestStatus = status;
-        this.events.next({type: "status", status});
-        if (status.error) {
-            this.acceptError(status.error);
+        for (const value of status.excludedPartitions ?? []) {
+            const partition = parsePartition(value);
+            const state = this.tileStates.get(partitionKey(partition));
+            if (state) state.fail(this.generation, "Outside map coverage", true);
         }
+        this.events.next({type: "status", status});
+        if (status.error) this.events.next({type: "error", message: status.error});
     }
 
     /** Record errors on currently pending outputs while retaining previously installed bytes. */

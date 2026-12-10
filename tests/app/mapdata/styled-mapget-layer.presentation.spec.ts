@@ -1,3 +1,4 @@
+import {spatialPolicyHarness} from "../../support/spatial-policy";
 import {Subject} from "rxjs";
 import {
     describe,
@@ -37,6 +38,10 @@ describe("StyledMapgetLayer presentation refs", () => {
             "map", "layer", tilePartition(42), "map/layer/42", 1
         );
         layer.disposed = false;
+        layer.mapInfo = spatialPolicyHarness();
+        layer.identity = {viewIndex: 0};
+        layer.requestContext = spatialPolicyHarness().spatialRequestContext();
+        layer.mapgetLayer = {mapId: "map", layerId: "layer"};
         layer.coverage = {
             partitions: [tilePartition(41), tilePartition(42)]
         };
@@ -94,6 +99,42 @@ describe("StyledMapgetLayer presentation refs", () => {
         layer.releaseTileState(state);
         expect(state.subsetBlob).toBeNull();
         expect(layer.retiredTileStates.size).toBe(0);
+    });
+
+    it("keeps an admitted subset on unrelated catalog changes and removes it when its own output is excluded", () => {
+        const context = spatialPolicyHarness().spatialRequestContext();
+        const permitsSpatialTile = vi.fn<(_map: string, _layer: string, id: number) => boolean>(() => true);
+        const old = new FilterTileState("map", "layer", tilePartition(131073), "Features:map:layer:131073", 1);
+        old.subsetBlob = new Uint8Array([1]);
+        const layer = Object.assign(Object.create(StyledMapgetLayer.prototype), {
+            disposed: false, identity: {viewIndex: 0}, requestContext: context,
+            mapInfo: {spatialRequestContext: () => ({...context, revision: "new catalog"}), permitsSpatialTile},
+            mapgetLayer: {mapId: "map", layerId: "layer"},
+            filterPlan: {channels: []}, options: {}, events: new Subject(),
+            coverage: {partitions: [tilePartition(131073)]}, coverageVersionValue: 0,
+            tileStates: new Map([[old.partitionKey, old]]), retiredTileStates: new Map(),
+            tileStatePresentationRefs: new Map(),
+            filterRef: {generation: 2, setCoverage: vi.fn(), isPending: () => false}
+        }) as StyledMapgetLayer;
+        layer.retainTileState(old);
+        layer.setPartitionCoverage([tilePartition(131073)]);
+        expect(layer.tileStates.get(old.partitionKey)).toBe(old);
+        expect(layer.filterRef.setCoverage).not.toHaveBeenCalled();
+        permitsSpatialTile.mockReturnValue(false);
+        layer.setPartitionCoverage([tilePartition(131073)]);
+        expect(layer.tileStates.has(old.partitionKey)).toBe(false);
+        expect(layer.filterRef.setCoverage).toHaveBeenCalledWith({partitions: []});
+        // An admitted neighbour cannot substitute for the only requested feature root.
+        const neighbour = tilePartition(131074);
+        permitsSpatialTile.mockImplementation((_map, _layer, id) => id === neighbour.id);
+        layer.setPartitionCoverage([old.partition, neighbour], [neighbour], [
+            {partition: old.partition, featureId: "Road.1"}
+        ]);
+        expect(layer.tileStates.size).toBe(0);
+        expect(layer.filterRef.setCoverage).toHaveBeenCalledTimes(1);
+        expect(old.subsetBlob).not.toBeNull();
+        layer.releaseTileState(old);
+        expect(old.subsetBlob).toBeNull();
     });
 
     it("gives overlapping presentations independently releasable attachment refs", () => {

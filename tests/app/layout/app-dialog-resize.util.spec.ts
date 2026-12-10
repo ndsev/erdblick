@@ -25,6 +25,10 @@ describe("resolveAppDialogCssLength", () => {
 });
 
 describe("resizeAppDialogBounds", () => {
+    it("keeps the top and bottom fixed when dragging the Maps panel's right edge", () => {
+        expect(resizeAppDialogBounds(START, 95, -80, "e", LIMITS)).toEqual({...START, width: 495});
+    });
+
     it("resizes southeast while preserving the northwest corner", () => {
         expect(resizeAppDialogBounds(START, 80, 50, "se", LIMITS)).toEqual({
             left: 200,

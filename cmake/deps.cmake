@@ -41,7 +41,7 @@ if (NOT TARGET mapget-model)
     CPMAddPackage(
       NAME mapget
       GIT_REPOSITORY "https://github.com/ndsev/mapget.git"
-      GIT_TAG "fe9f74376bfa8fcf7361c0e3507dbda7f45cb310"
+      GIT_TAG "234623d2381941eca72c77262a0ef5aa04b22d9f"
       GIT_SHALLOW OFF
       OPTIONS
         "MAPGET_WITH_WHEEL OFF"

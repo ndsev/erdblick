@@ -37,11 +37,12 @@ function createHarness(
     };
     const service = new InspectionSelectionService(
         persistence,
+        owners.data,
         tileStream as never,
         {} as never,
         { registerShortcut: vi.fn() } as never,
         infoMessageService,
-        { run: (callback: () => unknown) => callback() } as never, stateService, owners.viewSettings, owners.data
+        { run: (callback: () => unknown) => callback() } as never, stateService, owners.viewSettings
     );
     return {
         service,
@@ -142,7 +143,7 @@ describe("InspectionSelectionService multi-inspection", () => {
         const currentPoint = new FeatureWrapper(point.featureId, {...tile} as FeatureWrapper["featureTile"]);
         const load = vi.fn<() => Promise<FeatureWrapper[]>>()
             .mockResolvedValueOnce([oldHost]).mockResolvedValueOnce([currentPoint]);
-        const {service} = createHarness(2, [{
+        const {service, maps} = createHarness(2, [{
             id: 0, features: [host], locked: false, focused: true, size: [30, 20], color: "#fff", undocked: false
         }], load);
         service.initialize();
@@ -150,7 +151,7 @@ describe("InspectionSelectionService multi-inspection", () => {
         service.inspectFeatureIds([point]);
         await vi.waitFor(() => expect(service.selectionTopic.value[0].features[0]).toBe(currentPoint));
         expect(load).toHaveBeenCalledTimes(2);
-        expect(load).toHaveBeenLastCalledWith([point], expect.any(AbortSignal));
+        expect(load).toHaveBeenLastCalledWith([point], expect.any(AbortSignal), maps.spatialRequestContext(0));
     });
 
     it("publishes loading panel shells and starts independent feature loads concurrently", async () => {
