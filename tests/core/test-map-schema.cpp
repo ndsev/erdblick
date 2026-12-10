@@ -994,7 +994,9 @@ TEST_CASE(
         simfil::Value(int64_t{9007199254740993LL}),
         simfil::Value(simfil::Bitmask{
             UINT64_C(0x8000000000000001),
-            fixture.owner->schemaType(fixture.flags)})};
+            fixture.owner->schemaType(fixture.flags)}),
+        fixture.number(42, fixture.counter),
+        fixture.number(fixture.unavailableCounter, fixture.counter)};
     auto sequence = subset->copySequence(values);
     REQUIRE(sequence);
     auto channel = subset->newChannel(
@@ -1016,7 +1018,7 @@ TEST_CASE(
     trace.values = values;
     subset->setTraces({{"mixed", std::move(trace)}});
     auto result = erdblick::TileSubsetLayer(subset).valueSummaries(0, 16, 512);
-    REQUIRE(result["resultFields"].size() == 4);
+    REQUIRE(result["resultFields"].size() == 5);
     auto const& live = result["resultFields"][0]["summary"];
     CHECK(live["count"] == 4);
     CHECK(live["specials"] == 3);
@@ -1042,7 +1044,13 @@ TEST_CASE(
     CHECK(masks["kinds"]["bitmask"] == 1);
     CHECK(masks["histogram"][0]["value"] == "0x8000000000000001");
     CHECK_FALSE(masks.contains("numeric"));
-    REQUIRE(result["traces"].size() == 4);
-    for (size_t index = 0; index < 4; ++index)
+    auto const& counter = result["resultFields"][4]["summary"];
+    CHECK(counter["specials"] == 1);
+    CHECK_FALSE(counter.contains("ordinaryNumericIncomplete"));
+    CHECK(counter["numeric"]["count"] == 1);
+    CHECK(counter["numeric"]["min"] == 42);
+    CHECK(counter["numeric"]["max"] == 42);
+    REQUIRE(result["traces"].size() == result["resultFields"].size());
+    for (size_t index = 0; index < result["traces"].size(); ++index)
         CHECK(result["traces"][index]["summary"] == result["resultFields"][index]["summary"]);
 }
