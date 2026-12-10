@@ -1105,15 +1105,16 @@ export class MapTileStreamService implements OnDestroy {
                     canonicalFeatureId?: string;
                 }>>;
             };
-            let validIndex = 0;
-            return requests.map((request, index): TileFeatureId | null => {
+            let nextResponseIndex = 0;
+            return requests.map((request, requestIndex): TileFeatureId | null => {
                 if (!request) {
                     return null;
                 }
-                const index = validIndex++;
-                if (!payload.responses?.[index]?.length && payload.spatialExtentExclusions?.[index]?.length)
+                const responseIndex = nextResponseIndex++;
+                const matches = payload.responses?.[responseIndex] ?? [];
+                if (!matches.length && payload.spatialExtentExclusions?.[responseIndex]?.length)
                     throw new OutsideSpatialExtentError();
-                const candidates = [...(payload.responses?.[index] ?? [])]
+                const candidates = matches
                     .filter(candidate =>
                         typeof (candidate.partitionKey ?? candidate.tileId) ===
                         "string" &&
@@ -1136,7 +1137,7 @@ export class MapTileStreamService implements OnDestroy {
                 return {
                     mapTileKey,
                     featureId: formatFeatureInspectionTarget({
-                        ...parseFeatureInspectionTarget(requested[index].featureId),
+                        ...parseFeatureInspectionTarget(requested[requestIndex].featureId),
                         baseFeatureId: candidate.canonicalFeatureId ?? request.featureId
                     })
                 };

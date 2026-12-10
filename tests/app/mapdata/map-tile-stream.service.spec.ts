@@ -230,6 +230,25 @@ describe("MapTileStreamService request failures", () => {
         } finally { fetchSpy.mockRestore(); }
     });
 
+    it("keeps the original inspection target when an invalid partition is omitted from a locate batch", async () => {
+        const service = serviceHarness();
+        const key = "Features:Map:Road:object/42";
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+            responses: [[{partitionKey: key, canonicalFeatureId: "Road.9"}]]
+        })));
+        try {
+            const result = await service["locateCanonicalFeatures"]([
+                {mapTileKey: "", featureId: "Lane.1"},
+                {mapTileKey: key, featureId: "Road.2:attribute#2:validity#0"}
+            ], undefined, spatialPolicyHarness().spatialRequestContext());
+            expect(result).toEqual([null, {mapTileKey: key, featureId: "Road.9:attribute#2:validity#0"}]);
+            expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body)).requests).toHaveLength(1);
+        } finally {
+            fetchSpy.mockRestore();
+            service.ngOnDestroy();
+        }
+    });
+
     it("locates named foreign picks losslessly and caches only the matching target generation", async () => {
         let generation = "first";
         const service = serviceHarness({schemaScopeSignature: () => generation});

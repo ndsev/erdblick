@@ -488,7 +488,7 @@ export function encodeSelectionsV2(
             fields.push(panel.sourceData.address === undefined ? "" : String(panel.sourceData.address));
             fields.push(encodeLayout(panel.size));
             fields.push(encodeColor(panel.color, defaultColors));
-            if (panel.requestViewId !== undefined) fields.push(`v:${encodeToken(panel.requestViewId)}`);
+            if (panel.requestViewId !== undefined) fields.push(`v:${encodeUrlToken(panel.requestViewId)}`);
             encodedPanels.push(fields.join("~"));
             continue;
         }
@@ -512,7 +512,7 @@ export function encodeSelectionsV2(
         }
         fields.push(encodeLayout(panel.size));
         fields.push(encodeColor(panel.color, defaultColors));
-        if (panel.requestViewId !== undefined) fields.push(`v:${encodeToken(panel.requestViewId)}`);
+        if (panel.requestViewId !== undefined) fields.push(`v:${encodeUrlToken(panel.requestViewId)}`);
         encodedPanels.push(fields.join("~"));
     }
     return encodedPanels.length ? encodedPanels.join(";") : null;
