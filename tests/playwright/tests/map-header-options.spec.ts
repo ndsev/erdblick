@@ -7,6 +7,7 @@ test.use({stateSnapshot: null});
 /** Measure the painted pointer after PrimeNG's opening scale animation has finished. */
 async function expectMenuPointsAt(trigger: Locator, side: 'below' | 'above' | 'left' | 'right') {
     const page = trigger.page();
+    await expect(trigger).toHaveAttribute('aria-controls', /\S+/);
     const settings = page.getByTestId((await trigger.getAttribute('aria-controls'))!);
     const menu = page.locator('.map-display-popover:not(.p-anchored-overlay-enter-active)').filter({has: settings});
     await expect(menu).toHaveAttribute('data-placement', side);
