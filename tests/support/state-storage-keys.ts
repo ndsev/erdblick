@@ -50,6 +50,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "locationSearchEnabled",
     "locationSearchResultLimit",
     "lod3TileThreshold",
+    "mapLayerLabelOverrides",
     "mapPresetSelection",
     "mapZoomStep",
     "mapsOpenState",
