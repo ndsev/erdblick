@@ -476,7 +476,8 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await page.keyboard.up('Shift');
     await expect(toolbar.locator('.snap-indicator')).toHaveCount(0);
     await toolbar.getByRole('button', {name: 'Finish drawing', exact: true}).click();
-    await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().labels)).toBe(2);
+    // A single segment carries its distance. A path total appears after a second segment.
+    await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().labels)).toBe(1);
     await expect.poll(() => page.evaluate(() => {
         const queue = window.ebDebug!.subsetRenderQueue();
         return queue.queued + queue.inFlight + queue.ready;
@@ -587,6 +588,6 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     await page.mouse.move(0, 0);
     await page.screenshot({path: testInfo.outputPath('drawing-toolbar-narrow.png')});
     await toolbar.getByTestId('drawing-toolbar-close').click();
-    await page.getByRole('dialog', {name: 'Unsaved drawing'}).getByRole('button', {name: 'Discard', exact: true}).click();
     await expect(toolbar).toBeHidden();
+    await expect(page.getByRole('dialog', {name: 'Unsaved drawing'})).toHaveCount(0);
 });
