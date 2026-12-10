@@ -57,8 +57,11 @@ Enable the tile grid to see tile-status overlays directly on the map:
 - **Error**: translucent red fill
 
 These overlays are the fastest way to distinguish "still loading", "loaded but empty", and "backend error".
-The spinner stops once all work has completed or failed; failed tiles remain
-in the error count and do not count as successfully loaded.
+Progress covers the whole active viewport, including tiles still waiting to
+be requested. A tile counts as loaded once the browser installs its result,
+even when the tile is empty. The server can finish before the browser receives
+and installs every result. Failed tiles appear in the error count. The spinner
+stops once the remaining loading and rendering work finishes or fails.
 
 ![A failed overlay tile shown in red with its error count](screenshots/tile-error.png)
 

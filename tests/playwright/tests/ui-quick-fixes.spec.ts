@@ -3,6 +3,8 @@ import {requireTestMapSource} from '../utils/backend-helpers';
 import {
     navigateToRoot,
     openLayerDialog,
+    closeLayerDialog,
+    resizeMapsPanel,
     openPreferencesDialog,
     openOmnibar
 } from '../utils/ui-helpers';
@@ -35,39 +37,96 @@ test.describe('UI quick-fix regressions', () => {
         await expect(preferences.getByTestId('feature-zoom-clearance-input')).toHaveValue('37');
     });
 
-    test('the map panel keeps icon-only controls compact and still grows for wide content', async ({page, request}) => {
+    test('the map panel grows for wide content and reopens after a horizontal resize', async ({page, request}) => {
         await requireTestMapSource(request);
         await navigateToRoot(page);
         await openLayerDialog(page);
 
         const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog').first();
         const content = dialog.locator('.p-dialog-content');
-        await expect(dialog.locator('.app-dialog-resize-handle')).toHaveCount(4);
-        const compactRow = dialog.locator('.map-tree-row:not(.has-map-presets)').first();
-        await expect(compactRow).toBeVisible();
-        const compactControls = compactRow.locator('.map-controls');
-        const compactMetrics = await compactControls.evaluate(element => ({
-            width: element.getBoundingClientRect().width,
-            fontSize: Number.parseFloat(getComputedStyle(element).fontSize)
-        }));
-        expect(compactMetrics.width).toBeLessThan(compactMetrics.fontSize * 6);
+        expect(await dialog.locator('[data-resize-corner]').evaluateAll(handles =>
+            handles.map(handle => handle.getAttribute('data-resize-corner')).sort()
+        )).toEqual(['e', 'se', 'sw']);
 
         await content.evaluate(element => {
             const probe = document.createElement('div');
-            probe.dataset['testid'] = 'map-panel-width-probe';
-            probe.style.width = '44rem';
-            probe.style.height = '1px';
-            probe.style.flex = '0 0 auto';
+            probe.style.cssText = 'width:44rem;height:1px;flex:0 0 auto';
             element.appendChild(probe);
         });
+        await expect.poll(async () => (await dialog.boundingBox())!.width).toBeGreaterThan(700);
+        const overflow = await content.evaluate(element => element.scrollWidth - element.clientWidth);
+        expect(overflow).toBeLessThanOrEqual(1);
 
-        await expect.poll(async () => dialog.evaluate(element => element.getBoundingClientRect().width))
-            .toBeGreaterThan(700);
-        const overflow = await content.evaluate(element => ({
-            clientWidth: element.clientWidth,
-            scrollWidth: element.scrollWidth
-        }));
-        expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+        await resizeMapsPanel(page, 850, 48);
+        for (let index = 0; index < 2; ++index) {
+            await closeLayerDialog(page);
+            await openLayerDialog(page);
+            await expect(dialog).toBeVisible();
+            expect((await dialog.boundingBox())!.width).toBeCloseTo(850, 0);
+        }
+    });
+
+    test('map and layer rows keep their presets accessible across expansion, visibility and width', async ({page, request}) => {
+        await requireTestMapSource(request);
+        const styleId = 'Road row controls';
+        const layerId = 'WayLayer';
+        await page.route('**/static-config/config.json', async route => {
+            const response = await route.fetch();
+            await route.fulfill({response, json: {...await response.json(),
+                styles: [{id: styleId, url: 'row-controls.yaml'}],
+                mapPresets: [{id: 'overview', name: 'Overview', enabled: true,
+                    layerPresets: [{layerId, styleId, presetId: 'lines'}]}]
+            }});
+        });
+        await page.route('**/row-controls.yaml', route => route.fulfill({contentType: 'text/yaml', body: [
+            'version: 2', 'name: Road row controls', 'layer: WayLayer', 'options:',
+            '  - {id: lines, label: Draw lines, type: bool, default: true}', 'presets:',
+            '  - {id: lines, name: Lines, values: [{optionId: lines, value: true}]}',
+            '  - {id: hidden, name: Hidden, values: [{optionId: lines, value: false}]}',
+            'rules:', '  - {geometry: [line], filter: lines, color: "#bcdfef"}'
+        ].join('\n')}));
+        await navigateToRoot(page);
+        await openLayerDialog(page);
+        const tree = page.getByTestId('map-tree-0');
+        const mapRow = tree.locator('.map-tree-row').filter({has: page.getByRole('checkbox', {name: 'TestMap', exact: true})});
+        const layerRow = tree.locator('.map-layer-row').filter({has: page.getByRole('checkbox', {name: layerId, exact: true})});
+        const mapSwitch = mapRow.getByRole('checkbox');
+        if (!(await mapSwitch.isChecked())) await mapSwitch.check();
+        const mapItem = mapRow.locator('xpath=ancestor::*[@role="treeitem"][1]');
+        const layerItem = layerRow.locator('xpath=ancestor::*[@role="treeitem"][1]');
+        const toggle = (item: typeof mapItem) => item.locator(':scope > .p-tree-node-content .p-tree-node-toggle-button');
+        if ((await mapItem.getAttribute('aria-expanded')) !== 'true') await toggle(mapItem).click();
+        const mapPreset = mapRow.getByRole('combobox', {name: 'Map preset for TestMap'});
+        const layerPreset = layerItem.getByRole('combobox', {name: 'Layer preset for WayLayer'});
+        await expect(mapPreset).toBeEnabled();
+        if ((await layerItem.getAttribute('aria-expanded')) !== 'false') await toggle(layerItem).click();
+        await expect(layerRow.getByRole('combobox')).toBeEnabled();
+        await expect(layerRow.locator('.level-indicator')).toBeVisible();
+
+        await resizeMapsPanel(page, 400);
+        await mapRow.hover();
+        await mapRow.getByRole('button', {name: 'Map actions for TestMap'}).click();
+        await page.getByRole('menuitem', {name: 'Map configuration for TestMap'}).click();
+        await expect(page.getByRole('checkbox', {name: 'Limit data to coverage'})).toBeVisible();
+        await page.keyboard.press('Escape');
+        await layerRow.hover();
+        await layerRow.getByRole('button', {name: 'Layer actions for WayLayer'}).click();
+        await expect(page.getByRole('menuitem', {name: 'Increase data level'})).toBeVisible();
+        await page.keyboard.press('Escape');
+
+        await toggle(layerItem).click();
+        await expect(layerRow.getByRole('combobox')).toHaveCount(0);
+        await expect(layerPreset).toBeEnabled();
+        await mapSwitch.uncheck();
+        await expect(mapItem).toHaveAttribute('aria-expanded', 'true');
+        await expect(mapPreset).toBeDisabled();
+        await expect(layerPreset).toBeDisabled();
+
+        await resizeMapsPanel(page, 850);
+        await layerRow.hover();
+        await expect(layerRow.getByRole('spinbutton')).toBeVisible();
+        await mapRow.hover();
+        await expect(mapRow.getByRole('button', {name: 'Map configuration for TestMap'})).toBeVisible();
     });
 
     test('the search actions pane uses a width-only custom resize handle', async ({page}) => {

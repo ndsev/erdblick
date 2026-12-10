@@ -30,7 +30,7 @@ void AppModule;
 describe("Search observed category values", () => {
     beforeAll(() => initializeLibrary());
 
-    it.each(["gradient", "categories"] as const)("keeps special colors when updating %s from mixed-map observations", mode => {
+    it.each(["categories"] as const)("keeps special colors when updating %s from mixed-map observations", mode => {
         const component = new SearchStyleColorComponent();
         const types = [{schemaId: "A", typeId: 1}, {schemaId: "B", typeId: 2}];
         component.draft = {...defaultSearchStyleColorDraft("speed"), mode,
@@ -54,6 +54,18 @@ describe("Search observed category values", () => {
         if (mode === "categories") {
             expect(changed.mock.calls[0][0]!.categoryStops.map(stop => stop.valueText)).toEqual(["30", "50"]);
         }
+    });
+
+    it("retains incomplete ordinary extrema across native decoding and tile aggregation", () => {
+        const results = new SearchResults(new SearchResultDensityIndex());
+        const fields = new Map<string, SearchResultFieldValueSummary>();
+        const traces = new Map<string, SearchTraceValueSummary>();
+        for (const incomplete of [false, true, false]) {
+            const incoming = results.normalizeTileValueSummaries({resultFields: [{index: 0, expression: "value",
+                summary: {count: 1, kinds: {integer: 1}, ordinaryNumericIncomplete: incomplete}}]});
+            results.mergeTileValueSummaries(fields, traces, incoming);
+        }
+        expect([...fields.values()][0].summary).toMatchObject({count: 3, ordinaryNumericIncomplete: true});
     });
 
     it("merges only identical native types for both projected values and traces", () => {

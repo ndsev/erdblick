@@ -13,6 +13,7 @@ import {
     layerPresetInferenceKey,
     layerPresetNode,
     layerStyleOptions,
+    LayerTreeNode,
     MapLayerTree,
     MapTreeNode,
     MapTreeViewNode,
@@ -60,6 +61,29 @@ function featureLayer(layerId: string): LayerInfoItem {
         zoomLevels: [13]
     };
 }
+
+describe("source level availability", () => {
+    it("steps through sparse known levels in either direction and retains the producer order in raw metadata", () => {
+        const reported = [14, 13, 10, 8, 6, 4, 10];
+        const node = new LayerTreeNode({...featureLayer("Road"), zoomLevels: reported}, "Zenrin");
+        expect(node.info.zoomLevels).toEqual([4, 6, 8, 10, 13, 14]);
+        expect(reported).toEqual([14, 13, 10, 8, 6, 4, 10]);
+        expect(node.supportsLevel(9)).toBe(false);
+        expect(node.manualLevel(9)).toBe(8);
+        expect(node.manualLevel(11, true)).toBe(13);
+        expect(node.manualLevel(15)).toBe(14);
+    });
+
+    it("distinguishes known empty, historical empty, omitted and partial supplier levels", () => {
+        const node = (zoomLevels?: number[], zoomLevelsKnown?: boolean) =>
+            new LayerTreeNode({...featureLayer("Road"), zoomLevels, zoomLevelsKnown}, "Map");
+        expect(node([], true).supportsLevel(4)).toBe(false);
+        expect(node([]).supportsLevel(4)).toBe(true);
+        expect(node().supportsLevel(4)).toBe(true);
+        expect(node([6, 10], false).supportsLevel(9)).toBe(true);
+        expect(node([6, 10], false).manualLevel(9)).toBe(9);
+    });
+});
 
 /** Creates one boolean style option with distinct machine and display names. */
 function styleOption(id: string, label: string): FeatureStyleOptionWithStringType {

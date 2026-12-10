@@ -52,13 +52,19 @@ export interface LayerInfoItem extends Record<string, any> {
     canWrite: boolean;
     defaultVisible?: boolean;
     coverage: Array<number | CoverageRectItem>;
+    coverageComplete?: boolean;
+    serviceMetadata?: boolean;
+    spatialExtent?: Array<{bounds: [number, number, number, number]; exterior?: Array<[number, number]>; holes?: Array<Array<[number, number]>>}>;
 
     /** Legacy input only. Native metadata import moves these definitions into MapSchema. */
     featureTypes?: Array<{ name: string, uniqueIdCompositions: Array<any> }>;
     layerId: string;
+    layerLabel?: string;
     type: string;
     version: { major: number, minor: number, patch: number };
-    zoomLevels: Array<number>;
+    zoomLevels?: number[];
+    /** A partial list supplies positive hints. An explicitly known empty list has no tile levels. */
+    zoomLevelsKnown?: boolean;
     partitionKind?: "tile" | "object";
     tileAssociationLevel?: number;
 }
@@ -68,6 +74,7 @@ export interface MapInfoItem extends Record<string, any> {
     extraJsonAttachment: any;
     layers: Record<string, LayerInfoItem>;
     mapId: string;
+    mapLabel?: string;
     maxParallelJobs: number;
     sourceId: string;
     stringPoolId: string;

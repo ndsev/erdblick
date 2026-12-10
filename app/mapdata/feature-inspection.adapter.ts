@@ -3,6 +3,7 @@
  * Inspection retains response bytes and opens native wrappers only while they
  * are needed; incoming-context requests use the ordinary tile-stream client.
  */
+import type {SpatialRequestContext} from "./spatial-extent.model";
 import type {
     Feature,
     TileFeatureLayer,
@@ -75,7 +76,8 @@ export class InspectionFeatureTile {
      */
     constructor(
         private readonly parser: TileLayerParser,
-        readonly blob: Uint8Array
+        readonly blob: Uint8Array,
+        readonly requestContext?: SpatialRequestContext
     ) {
         const metadata = uint8ArrayToWasm(
             data => parser.readTileLayerMetadata(data),
@@ -175,7 +177,7 @@ export class InspectionFeatureTile {
             bytes += blob.byteLength;
             if (snapshots.length >= 64 || bytes > 64 * 1024 * 1024)
                 throw new Error("Incoming inspection exceeds its snapshot limit.");
-            snapshots.push(new InspectionFeatureTile(this.parser, blob));
+            snapshots.push(new InspectionFeatureTile(this.parser, blob, this.requestContext));
         };
         client.onSubsets = () => { throw new Error("Backend does not support incoming inspection."); };
         client.onFrame = (frame, type) => {

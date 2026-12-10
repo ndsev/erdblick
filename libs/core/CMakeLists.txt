@@ -36,6 +36,8 @@ set(ERDBLICK_SOURCE_FILES
   src/color.cpp
   src/buffer.cpp
   src/aabb.cpp
+    src/coverage-selection.cpp
+    src/coverage-parser.cpp
   src/parser.cpp
   src/geometry.cpp
   src/inspection.cpp

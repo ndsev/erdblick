@@ -116,8 +116,8 @@ Use the **Maps & Layers** panel to:
 
 - turn maps and layers on or off
 - filter the tree while preserving the matching map and layer hierarchy
-- focus a map or layer using the target icon
-- open map-level metadata from the **`[{}]`** button
+- focus a map or layer using the compass button
+- open **Service metadata** to inspect the available metadata layers
 - choose the loaded tile level for each feature layer
 - enable **AUTO** per layer so erdblick chooses the level automatically
 - adjust **per-layer style options** exposed by active styles; hovering one highlights all options from that style sheet, and the brush button on the first highlighted row opens that sheet in the style editor
@@ -126,6 +126,22 @@ Use the **Maps & Layers** panel to:
 - configure tile-grid mode, level, colour, and opacity independently from the feature-layer levels
 - choose background imagery, its opacity, and the solid map colour for each view
 - add the right-hand split view for side-by-side comparison
+
+The tree uses the map and layer captions published in the datasource catalog.
+Search by caption or by ID. Hover or focus the information icon to see the
+canonical ID used in shared links, inspection and requests. A caption on a map
+inside a group replaces the leaf name. Its group path stays visible.
+
+A map or collapsed layer shows its first available preset at the right. Expand a
+layer to see its preset editor and individual style options. Enable the map or
+layer to change its preset. Switching a map off preserves the branches you opened.
+
+Hover or focus a row to reach its actions. On a narrow panel, open the three-dot
+menu for coverage settings, metadata, or level controls. Drag the right edge to
+give the controls more room. The layer row shows its current level at either width.
+**Auto** follows camera height and chooses from the levels the source advertises.
+Switch Auto off to keep the current level. The plus and minus controls step between
+supported levels, including when a source skips levels.
 
 The four buttons in each view header control its **Vertices**, **Digitization
 direction**, **Background** and **Tile Grid**. Turn on **Vertices** to see
@@ -334,3 +350,28 @@ Enable **Hover Labels** and choose projected fields. This Island example shows a
 
 The resulting HUD identifies the hovered feature and shows the configured
 field labels beside the coordinate readout:
+
+## Map coverage settings
+
+Open **Map configuration** on a map row. Its popover offers **Limit data to coverage**
+(on by default) and **Show coverage** (off by default). Settings belong to the map and logical
+view, persist in saved/shared state, and follow layer synchronization.
+
+The limit intersects the complete viewport with usable coverage before choosing
+priority tiles and applying tile capacity. It also applies to search, inspection,
+spatial SourceData and tile metadata. Service-wide metadata stays available.
+Unknown, invalid or incomplete coverage cannot safely exclude data. Turning the
+limit off restores unrestricted spatial requests for that map in that view.
+
+Show draws covered tile areas with borders and translucent crosshatching at each
+enabled feature layer's effective level (the association level for object layers).
+It does not require feature payloads or an active stylesheet. Disabling a map or
+its last layer hides its coverage overlay while keeping the Show preference. Click a covered area
+to fit that originating area; **Focus on map** fits all regions, including hidden
+layers. Features retain priority over coverage background clicks.
+
+Frozen searches keep their captured geographic area when the limit changes;
+paused searches remain paused. Inspections retain the view that opened them even
+when another view receives focus. A now-excluded inspection retains its identity
+and shows a message about the coverage limit until its owner's setting permits it again.
+View removal reassigns its panels to a surviving view.

@@ -321,8 +321,11 @@ describe("TileSubsetLayerRenderService scheduling", () => {
         expect(postMessage.mock.calls[0][0].type).toBe("TileSubsetLayerRenderCatalogInstall");
         expect(postMessage.mock.calls[0][0].subsetBlob).toBeUndefined();
         expect(internal.catalogKeysByWorker[0]).not.toContain("1:Map");
+        const announcedSlots: number[] = [];
+        service.capacityChanged.subscribe(() => announcedSlots.push(service.availableWorkerSlots()));
+        expect(service.availableWorkerSlots()).toBe(0);
         if (outcome === "cancelled") {
-            internal.latestSignatureByVisualization.set(task.visualizationId, "replacement-signature");
+            service.cancel(task.visualizationId);
         }
         internal.handleCatalogInstalled(0, {
             type: "TileSubsetLayerRenderCatalogInstalled", requestId: task.taskId,
@@ -330,6 +333,8 @@ describe("TileSubsetLayerRenderService scheduling", () => {
             error: outcome === "failed" ? "Schema checksum mismatch" : undefined
         });
         if (outcome === "failed" || outcome === "cancelled") {
+            // A view with another tile waiting only submits it when this notification arrives.
+            await vi.waitFor(() => expect(announcedSlots).toEqual([1]));
             expect(postMessage).toHaveBeenCalledOnce();
             expect(reject).toHaveBeenCalledOnce();
             expect(resolve).not.toHaveBeenCalled();

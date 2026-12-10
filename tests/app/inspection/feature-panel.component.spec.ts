@@ -7,6 +7,7 @@ import {
 import {FeaturePanelComponent} from "../../../app/inspection/feature-panel.component";
 import {InspectionTreeComponent} from "../../../app/inspection/inspection-tree.component";
 import {coreLib} from "../../../app/integrations/wasm.adapter";
+import {spatialPolicyHarness} from "../../support/spatial-policy";
 
 describe("property validity hover", () => {
     it("dispatches exactly the referenced attribute slots, independent of names, coordinates and visible rows", async () => {
@@ -66,6 +67,9 @@ it("routes converted cross-map relation rows through their structured identity",
     }]]);
     const [remote, local] = section.children.map((row: {data: unknown}) => row.data);
     const tree = Object.create(InspectionTreeComponent.prototype) as any;
+    const context = {...spatialPolicyHarness().spatialRequestContext(), viewId: "secondary"};
+    tree.panelId = () => 3;
+    tree.mapService = {requestContextForPanel: vi.fn(() => context)};
     tree.jumpService = {
         highlightFeatureReference: vi.fn().mockResolvedValue(undefined),
         highlightByJumpTargetFilter: vi.fn().mockResolvedValue(undefined)
@@ -73,10 +77,14 @@ it("routes converted cross-map relation rows through their structured identity",
 
     tree.onValueClick({stopPropagation: vi.fn()}, remote);
     tree.highlightVisibleFeatureReference(remote);
-    expect(tree.jumpService.highlightFeatureReference.mock.calls.map(([target]: [unknown]) => target))
-        .toEqual([reference, reference]);
+    expect(tree.jumpService.highlightFeatureReference.mock.calls).toEqual([
+        [reference, coreLib.HighlightMode.SELECTION_HIGHLIGHT, expect.any(AbortSignal), context],
+        [reference, coreLib.HighlightMode.HOVER_HIGHLIGHT, expect.any(AbortSignal), context]
+    ]);
     tree.onValueClick({stopPropagation: vi.fn()}, local);
-    expect(tree.jumpService.highlightByJumpTargetFilter).toHaveBeenCalledWith("Local", "Road.545556589.41");
+    expect(tree.jumpService.highlightByJumpTargetFilter).toHaveBeenCalledWith(
+        "Local", "Road.545556589.41", coreLib.HighlightMode.SELECTION_HIGHLIGHT, undefined, context);
+    expect(tree.mapService.requestContextForPanel).toHaveBeenCalledWith(3);
 });
 
 describe("point cloud selection and export", () => {

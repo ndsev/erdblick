@@ -39,6 +39,8 @@ export interface TileSubsetIssue {
 export class FilterTileState {
     status: FilterTileStatus = "pending";
     backendPending = true;
+    /** A terminal refusal produces no subset to ingest, even if a previous value remains on screen. */
+    outputRejected = false;
     pendingGeneration: number;
     deliveredGeneration = 0;
     subsetBlob: Uint8Array | null = null;
@@ -84,6 +86,7 @@ export class FilterTileState {
     markPending(generation: number): void {
         this.pendingGeneration = generation;
         this.backendPending = true;
+        this.outputRejected = false;
         this.status = this.subsetBlob ? "ready" : "pending";
         this.error = null;
     }
@@ -155,6 +158,7 @@ export class FilterTileState {
         this.pendingGeneration = delivery.generation;
         this.valueVersion += 1;
         this.backendPending = remainsPending;
+        this.outputRejected = false;
         this.status = delivery.error ? "error" : "ready";
         this.error = delivery.error ?? null;
         this.renderStats = {};
@@ -174,9 +178,13 @@ export class FilterTileState {
     }
 
     /** Record only failures belonging to the currently pending generation. */
-    fail(generation: number, message: string): void {
+    fail(generation: number, message: string, terminal = false): void {
         if (generation !== this.pendingGeneration || !this.backendPending) {
             return;
+        }
+        if (terminal) {
+            this.backendPending = false;
+            this.outputRejected = true;
         }
         this.status = this.subsetBlob ? "ready" : "error";
         this.error = message;
@@ -186,6 +194,7 @@ export class FilterTileState {
     dispose(): void {
         this.subsetBlob = null;
         this.backendPending = false;
+        this.outputRejected = false;
         this.stringPoolId = "";
         this.conversionTimestampMs = null;
         this.ttlMs = null;
