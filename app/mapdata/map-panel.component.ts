@@ -90,7 +90,7 @@ const MAP_FILTER_DELAY_MS = 300;
     selector: 'map-panel',
     template: `
         <app-dialog #mapLayerDialog class="map-layer-dialog" data-testid="map-layer-dialog" header=""
-                  [visible]="layerDialogVisible"
+                  [visible]="layerDialogVisible" [closeOnEscape]="!openViewPopover && !toggleMenu?.overlayVisible"
                   (visibleChange)="setMapsPanelVisible($event)"
                   [position]="'left'" [draggable]="false" [resizeFrom]="['e', 'se', 'sw']"
                   (onShow)="onMapLayerDialogShow()"
@@ -318,7 +318,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                     </ng-template>
                                     <!-- Template for Map nodes -->
                                     <ng-template let-node pTemplate="Map">
-                                        <p-popover #metadataPopover
+                                        <p-popover #metadataPopover (onHide)="viewPopoverHidden(metadataPopover)"
                                                    styleClass="metadata-layer-popover"
                                                    [baseZIndex]="30000"
                                                    appendTo="body">
@@ -383,10 +383,10 @@ const MAP_FILTER_DELAY_MS = 300;
                                                         }
                                                         <p-button data-testid="map-row-settings" [attr.data-map-id]="node.id"
                                                                   icon="pi pi-cog" [ariaLabel]="'Map configuration for ' + node.id"
-                                                                  pTooltip="Map configuration" (click)="coverageSettings.toggle($event)"/>
+                                                                  pTooltip="Map configuration" (click)="toggleViewPopover($event, coverageSettings)"/>
                                                         <p-button icon="pi pi-code" [ariaLabel]="'Service metadata for ' + node.id"
                                                                   [disabled]="!metadataLayerOptions.get(node.id)?.length"
-                                                                  pTooltip="Service metadata" (click)="metadataPopover.toggle($event)"/>
+                                                                  pTooltip="Service metadata" (click)="toggleViewPopover($event, metadataPopover)"/>
                                                     </div>
                                                     <p-button class="row-actions-trigger" icon="pi pi-ellipsis-v"
                                                               [ariaLabel]="'Map actions for ' + node.id" aria-haspopup="menu"
@@ -402,7 +402,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                     }
                                                 </div>
                                             </div>
-                                            <p-popover #coverageSettings [baseZIndex]="30000" appendTo="body">
+                                            <p-popover #coverageSettings (onHide)="viewPopoverHidden(coverageSettings)" [baseZIndex]="30000" appendTo="body">
                                                 <div class="map-coverage-settings" data-testid="map-spatial-options">
                                                     <label>
                                                         <p-checkbox data-testid="map-limit-to-coverage" [binary]="true"
@@ -665,7 +665,7 @@ export class MapPanelComponent implements OnDestroy {
         {label: "Off", value: "off"}, {label: "XYZ", value: "xyz"}, {label: "NDS", value: "nds"}
     ];
     lastEnabledBackgroundLayerIds: Array<string | null> = [];
-    private openViewPopover?: Popover;
+    protected openViewPopover?: Popover;
     private outsideViewPopoverClick?: AbortController;
     tileBordersEnabled: boolean[] = [];
     tileGridModes: TileGridMode[] = [];
@@ -901,11 +901,11 @@ export class MapPanelComponent implements OnDestroy {
 
     /** Keep submenus anchored to the row after the overflow menu closes. */
     showMapActions(event: MouseEvent, index: number, node: MapTreeViewNode, settings: Popover, metadata: Popover) {
-        const anchor = event.currentTarget;
+        const anchor = event.currentTarget as HTMLElement;
         const items: MenuItem[] = [
-            {label: `Map configuration for ${node.id}`, icon: 'pi pi-cog', command: () => settings.show(event, anchor)},
+            {label: `Map configuration for ${node.id}`, icon: 'pi pi-cog', command: () => this.toggleViewPopover(event, settings, anchor)},
             {label: 'Service metadata', icon: 'pi pi-code', disabled: !this.metadataLayerOptions.get(node.id)?.length,
-                command: () => metadata.show(event, anchor)}
+                command: () => this.toggleViewPopover(event, metadata, anchor)}
         ];
         if (node.canFocus) items.unshift({label: 'Focus on map', icon: 'pi pi-compass', command: () => this.focusMap(event, index, node.id)});
         this.showLayersToggleMenu(event, index, node.id, '', items);
@@ -1131,16 +1131,15 @@ export class MapPanelComponent implements OnDestroy {
     /** A single open popup can belong to either view. Capture outside presses before
      * the map canvas or an accordion button consumes the event. Nested pickers
      * open inside their owning popup so using them keeps the popup open. */
-    toggleViewPopover(event: MouseEvent, popover: Popover): void {
+    toggleViewPopover(event: MouseEvent, popover: Popover, trigger = event.currentTarget as HTMLElement): void {
         event.stopPropagation();
         const wasOpen = popover.overlayVisible;
         this.dismissViewPopover();
         if (wasOpen) return;
 
-        popover.show(event);
+        popover.show(event, trigger);
         this.openViewPopover = popover;
         this.outsideViewPopoverClick = new AbortController();
-        const trigger = event.currentTarget as HTMLElement;
         const doc = trigger.ownerDocument;
         doc.addEventListener("pointerdown", outside => {
             const target = outside.target;
