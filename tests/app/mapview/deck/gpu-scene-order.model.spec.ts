@@ -29,6 +29,26 @@ describe("shared GPU drawing orders", () => {
     expect([...removed.ranks]).toEqual([[1, initial.ranks.get(1)]]);
   });
 
+  it("keeps drawings above equal map orders without losing shared addresses on removal", () => {
+    const scene = new GpuSceneOrder();
+    scene.add(0, [order(10), order(20)]);
+    const mapOnly = scene.takeUpdates();
+    scene.add(2, [order(10), order(20)], "drawing");
+    const combined = scene.takeUpdates();
+    const drawingSlots = Array.from(combined.addresses[0].values);
+    expect(drawingSlots).not.toContain(0);
+    expect(drawingSlots).not.toContain(1);
+    expect(combined.ranks.get(drawingSlots[0])![0]).toBeGreaterThan(combined.ranks.get(1)![0]);
+    scene.add(4, [order(20)], "drawing");
+    expect(scene.takeUpdates()).toEqual({addresses: [{firstSlot: 4, values: new Float32Array([drawingSlots[1]])}], ranks: new Map()});
+    scene.remove(2);
+    scene.takeUpdates();
+    scene.remove(4);
+    const restored = scene.takeUpdates();
+    expect(restored.addresses).toEqual([]);
+    expect(restored.ranks.get(1)).toEqual(mapOnly.ranks.get(1));
+  });
+
   it("discards unpublished addresses and reuses a retired slot with its new semantic group", () => {
     const scene = new GpuSceneOrder();
     scene.add(0, [order(15, 0, 10), order(30, 0, 10)]);

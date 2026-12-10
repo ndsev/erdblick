@@ -351,7 +351,11 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
             if (this.sources.get(mapId) !== source || !reply.bytes || !reply.dictionary) continue;
             this.maps.installVirtualDictionary(mapId, reply.dictionary);
             const tile = new InspectionFeatureTile(this.maps.tileLayerParser, reply.bytes, "virtual");
-            for (const target of targets) if (tile.contains(target.featureId)) result.push(new FeatureWrapper(target.featureId, tile));
+            for (const target of targets) {
+                const wrapper = tile.peekFeature(stripFeatureInspectionTarget(target.featureId),
+                    () => new FeatureWrapper(target.featureId, tile));
+                if (wrapper) result.push(wrapper);
+            }
         }
         return result;
     }

@@ -77,7 +77,7 @@ function createView(): DeckMapView3D {
         0,
         "canvas",
         {} as never,
-        {} as never,
+        {mapScales: new Map(), scaleChanged: {next: vi.fn()}} as never,
         {} as never,
         {} as never,
         {} as never,

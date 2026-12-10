@@ -213,14 +213,20 @@ describe("omnibar completion and actions", () => {
 });
 
 describe("omnibar schema scope", () => {
-    it("includes hidden ready layers and excludes unrelated unavailable sources", () => {
+    it("includes hidden ready layers and excludes local and unavailable sources", () => {
         const service = Object.create(FeatureSearchSchemaService.prototype) as FeatureSearchSchemaService;
         const layers = [
-            {mapId: "Visible", id: "Road"}, {mapId: "Hidden", id: "Lane"}, {mapId: "Failed", id: "Road"}
+            {mapId: "Visible", id: "Road"}, {mapId: "Hidden", id: "Lane"},
+            {mapId: "Failed", id: "Road"}, {mapId: "Local", id: "Drawing"}
         ];
         const complete = vi.fn();
         Object.defineProperties(service, {
-            mapInfo: {value: {maps: {allFeatureLayers: () => layers}, isMapLayerReady: (id: string) => id !== "Failed"}},
+            mapInfo: {value: {maps: {
+                allFeatureLayers: () => layers,
+                maps: new Map(layers.map(layer => [layer.mapId, {
+                    info: {origin: layer.mapId === "Local" ? "virtual" : "remote"}
+                }]))
+            }, isMapLayerReady: (id: string) => id !== "Failed"}},
             completeQueryForOwner: {value: complete}
         });
         service.completeQuery("WARN", 4);

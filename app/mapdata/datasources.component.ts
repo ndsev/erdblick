@@ -59,25 +59,40 @@ export class DatasourcesComponent implements EditorDocumentController, OnInit, O
         this.loadSubscription?.unsubscribe();
         this.loading = true; this.readOnly = true; this.error = ''; this.document.changed();
         this.editors.setReadOnly(this.document.id, true);
-        this.loadSubscription = this.http.get<{model?: unknown; schema?: unknown; readOnly?: boolean; datasourceConfigUnavailable?: boolean}>('config')
+        this.loadSubscription = this.http.get<{model?: unknown; schema?: unknown; readOnly?: boolean;
+            datasourceConfigUnavailable?: boolean; datasourceConfigUnavailableReason?: string} | null>('config')
             .pipe(timeout(30000)).subscribe({
                 next: data => {
-                    this.loading = false;
-                    this.readOnly = data.readOnly ?? true;
-                    this.hiddenWritable = data.datasourceConfigUnavailable === true && !this.readOnly;
-                    if (!data.model || !data.schema || (data.datasourceConfigUnavailable && this.readOnly)) {
-                        this.error = 'Datasource configuration is unavailable or disabled by the server.';
-                        this.document.changed(); return;
-                    }
-                    this.sourceSubscription?.unsubscribe(); this.saveSubscription?.unsubscribe();
-                    this.baseline = JSON.stringify(data.model, null, 2); this.failedWrite = false;
-                    const session = this.editors.createSession({id: this.document.id, source: this.baseline, language: 'json', readOnly: this.readOnly});
-                    this.sourceSubscription = session.source$.subscribe(() => this.document.changed());
-                    this.saveSubscription = session.saveRequested$.subscribe(() => { void this.save(); });
-                    this.document.changed();
+                    try {
+                        this.readOnly = data?.readOnly ?? true;
+                        this.hiddenWritable = data?.datasourceConfigUnavailable === true && !this.readOnly;
+                        if (!data?.model || !data.schema || (data.datasourceConfigUnavailable && this.readOnly)) {
+                            this.error = data?.datasourceConfigUnavailableReason === 'getConfigDisabled'
+                                ? 'Data Source configuration is disabled: GET and POST are disabled.'
+                                : 'Datasource configuration is unavailable or disabled by the server.';
+                            return;
+                        }
+                        this.sourceSubscription?.unsubscribe(); this.saveSubscription?.unsubscribe();
+                        this.baseline = JSON.stringify(data.model, null, 2); this.failedWrite = false;
+                        const session = this.editors.createSession({id: this.document.id, source: this.baseline, language: 'json', readOnly: this.readOnly});
+                        this.sourceSubscription = session.source$.subscribe(() => this.document.changed());
+                        this.saveSubscription = session.saveRequested$.subscribe(() => { void this.save(); });
+                    } catch (error) {
+                        this.error = `Could not open datasource configuration: ${error instanceof Error ? error.message : String(error)}`;
+                    } finally { this.finishLoad(); }
                 },
-                error: () => { this.loading = false; this.error = 'Could not load datasource configuration.'; this.document.changed(); }
+                error: error => {
+                    this.error = `Could not load datasource configuration: ${error.message}`;
+                    this.finishLoad();
+                }
             });
+    }
+
+    /** Settle every response path and mark the retained workspace content for Angular. */
+    private finishLoad(): void {
+        this.loading = false;
+        if (this.error) console.warn(this.error);
+        this.document.changed();
     }
 
     /** Advances the baseline only after an acknowledged write and retains newer edits. */

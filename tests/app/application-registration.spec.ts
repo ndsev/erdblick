@@ -35,6 +35,7 @@ import { SearchState } from "../../app/search/search.state";
 import { SearchService } from "../../app/search/search.service";
 import { AppAlertService } from "../../app/alert/app-alert.service";
 import { AppStateService } from "../../app/appstate/appstate.service";
+import { EditorService } from "../../app/editor/editor.service";
 
 afterEach(() => {
     TestBed.resetTestingModule();
@@ -85,7 +86,7 @@ describe("application registration boundaries", () => {
     it("collects the actual Angular registrations before any runtime initializer or network IO", () => {
         const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected catalog IO"));
         const searchStartup = vi.spyOn(SearchService.prototype, "initialize");
-        TestBed.configureTestingModule({ providers: [provideHttpClient(), provideRouter([])] });
+        TestBed.configureTestingModule({ providers: [provideHttpClient(), provideRouter([]), EditorService] });
         const registry = registerApplication(TestBed.inject(EnvironmentInjector));
         const catalog = registry.catalog();
         const persistence = TestBed.inject(AppStateService);
@@ -94,8 +95,8 @@ describe("application registration boundaries", () => {
         expected.actions.sort((left, right) => left.name.localeCompare(right.name, "en"));
         expected.channels.sort((left, right) => left.name.localeCompare(right.name, "en"));
         expect(catalog).toEqual(expected);
-        expect(catalog.actions).toHaveLength(33);
-        expect(catalog.channels).toHaveLength(22);
+        expect(catalog.actions).toHaveLength(45);
+        expect(catalog.channels).toHaveLength(23);
         expect(catalog.actions.every(action => action.permission ===
             (action.mutation ? "viewer-control" : "viewer-read"))).toBe(true);
         expect(catalog.actions.some(action => action.name.startsWith("omnibar_"))).toBe(false);

@@ -11,7 +11,8 @@ import type { RenderViewCameraState } from "../../../../app/mapview/render-view.
 /** Constructs a real camera owner with inert collaborators and no WebGL canvas. */
 function createView() {
     const state = { setView: vi.fn(), numViews: 2, focusedView: 1, viewSync: [] };
-    const viewState = { setViewport: vi.fn() };
+    const viewState = { setViewport: vi.fn(), drawingViewBounds: new Map(), drawingViewGeometry: new Map(),
+        mapScales: new Map(), scaleChanged: {next: vi.fn()} };
     const view = new DeckMapView3D(1, 'camera-test', {} as never, viewState as never,
         {} as never, { setHoveredFeatures: vi.fn() } as never, {} as never,
         {} as never, {} as never, state as never, {} as never,

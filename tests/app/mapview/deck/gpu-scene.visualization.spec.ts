@@ -2029,7 +2029,7 @@ describe("Drawing scene domains", () => {
     const replacement={target,previewMapTileKey:'Features:Preview:Drawing:object/0'};
     const install=(identity:string,mapTileKey:string,featureId:string,text:string)=>{
       const reservation=scene.prepareRender(identity,[0,0,0],[{identity,mapTileKey,styleOrder:0,lod:7,presentationDomain:'drawing'}]);
-      scene.applyPacket(pointPacket(reservation,{featureId,label:text,labelPick:true,navigationAltitude:0}),reservation);scene.finishRender(reservation);
+      scene.applyPacket(pointPacket(reservation,{featureId,label:text,labelPick:true}),reservation);scene.finishRender(reservation);
     };
     const decoration=(featureId:string)=>formatFeatureInspectionTarget({scope:'attribute',baseFeatureId:featureId,attributeIndex:2,validityIndex:0});
     install('accepted',target.mapTileKey,decoration(target.featureId),'Old area');

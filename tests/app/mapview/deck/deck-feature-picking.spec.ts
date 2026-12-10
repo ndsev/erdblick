@@ -28,7 +28,7 @@ function createView() {
         { state: {} } as never,
         {} as never,
         {} as never,
-        {} as never, Object.assign({} as never, { viewIdAt: (index: number) => String(index), viewIds: ["0", "1"] }) as never, { state: {} } as never, {} as never as never, {} as never
+        {} as never, Object.assign({} as never, { viewIdAt: (index: number) => String(index), viewIds: ["0", "1"], focusedView: 0 }) as never, { state: {} } as never, {} as never as never, {} as never
     );
     return view;
 }
@@ -47,7 +47,8 @@ function create3DView(viewIds = ["0", "1"]) {
         { state: {} } as never,
         {} as never,
         {} as never,
-        {} as never, Object.assign({} as never, { viewIdAt: (index: number) => viewIds[index], viewIds, mapZoomStep: 0.2 }) as never, { state: {} } as never, {} as never as never, {} as never
+        {} as never, Object.assign({} as never, { viewIdAt: (index: number) => viewIds[index], viewIds, mapZoomStep: 0.2,
+            focusedView: 0, focusedViewIdState: new Subject<string>() }) as never, { state: {} } as never, {} as never as never, {} as never
     );
 }
 
@@ -607,6 +608,7 @@ describe("Deck rendered-feature picking", () => {
         view.inspectionState = { state: { drillPickRadius: 6 } };
         view.deck = {
             props: { layers: [baseLayer] },
+            getViewports: () => [viewport],
             pickObject
         };
         view.picking.groundNavigationTarget = vi.fn();

@@ -35,7 +35,7 @@ function renderFixture() {
     const state = {status: "ready", subsetBlob: new Uint8Array(1), valueVersion: 1,
         mapId: "Map", mapTileKey: "cloud", partition: {kind: "object"}, dependencies: []};
     const owner = {
-        ownerId: "owner", mapgetLayer: {origin: "remote"},
+        ownerId: "owner", mapgetLayer: {origin: "remote"}, filterPlan: {channels: [{scope: "feature"}]},
         retainTileState: vi.fn(), releaseTileState: vi.fn(),
         mapInfo: {
             getRenderDataSourceInfoBlob: () => new Uint8Array(1),
@@ -141,9 +141,9 @@ describe("TileSubsetLayerVisualization", () => {
         visualization.withGpuPickSubset = (_: unknown, read: (value: typeof subset) => unknown) => read(subset);
         const contributions: GpuSceneContributionInput[] = [];
         const prepare = scene.prepareRender.getMockImplementation()!;
-        scene.prepareRender.mockImplementation((...args: unknown[]) => {
+        scene.prepareRender.mockImplementation((...args) => {
             contributions.push(...args[2] as GpuSceneContributionInput[]);
-            return prepare();
+            return prepare(...args);
         });
         scene.applyPacket.mockReturnValue({});
         visualization.applyResult = vi.fn(async () => []);
@@ -168,10 +168,10 @@ describe("TileSubsetLayerVisualization", () => {
         const {visualization, renderService, scene, sceneHandle} = renderFixture();
         const contributions: GpuSceneContributionInput[] = [];
         const prepare = scene.prepareRender.getMockImplementation()!;
-        scene.prepareRender.mockImplementation((...args: unknown[]) => {
+        scene.prepareRender.mockImplementation((...args) => {
             const entries = args[2] as readonly GpuSceneContributionInput[];
             contributions.push(entries[0]);
-            return prepare();
+            return prepare(...args);
         });
         scene.applyPacket.mockReturnValue({});
         visualization.applyResult = vi.fn(async () => []);
@@ -188,6 +188,7 @@ describe("TileSubsetLayerVisualization", () => {
             const pointIndex = coreLib.HEAPU8[Number(buffer.getPointer())];
             return {
                 delete: releaseSubset,
+                snapGeometry: () => JSON.stringify([{points: [[11, 48, pointIndex]]}]),
                 findPickReferences,
                 resolvePick: () => ({
                     scope: "shapepoint",
@@ -226,6 +227,7 @@ describe("TileSubsetLayerVisualization", () => {
         const next = visualization.render(sceneHandle);
         const firstTarget = "Road.7:shapepoint#1.1@survey";
         const secondTarget = "Road.7:shapepoint#1.2@survey";
+        expect(contributions[0].snapGeometry!(reference)).toBe('[{"points":[[11,48,1]]}]');
         expect(contributions[0].resolvePick!(reference)).toBe(firstTarget);
         expect(contributions[0].findPickReferences!(firstTarget)).toEqual([reference]);
         expect(contributions[0].findPickReferences!(secondTarget)).toEqual([]);
@@ -235,6 +237,7 @@ describe("TileSubsetLayerVisualization", () => {
 
         finishPacket();
         expect(await next).toBe(true);
+        expect(contributions[1].snapGeometry!(reference)).toBe('[{"points":[[11,48,2]]}]');
         expect(contributions[1].resolvePick!(reference)).toBe(secondTarget);
         expect(contributions[1].findPickReferences!(firstTarget)).toEqual([]);
         expect(readTileSubsetLayer).toHaveBeenCalledTimes(2);

@@ -935,6 +935,24 @@ describe("ViewLayerController", () => {
         expect(layer.setPartitionCoverage).toHaveBeenCalledOnce();
     });
 
+    it("keeps local coverage server-free while forwarding viewport measurement changes", () => {
+        const discover = vi.fn(), visibleTiles = vi.fn();
+        let basis: 'ground' | 'physical' = 'ground';
+        const coverage = new ViewLayerCoverage(visibleTiles, discover, vi.fn(), () => ({
+            west: 10, south: 48, width: 1, height: 1, metersPerPixel: 2, measurementBasis: basis
+        }));
+        const layer = {mapgetLayer: {origin: 'virtual'}, setPartitionCoverage: vi.fn()};
+        const partitions = coverage.objectPartitionsForViewport(layer.mapgetLayer as never);
+        expect(partitions).toEqual([{kind: 'object', id: '0'}]);
+        expect(discover).not.toHaveBeenCalled();
+        expect(visibleTiles).not.toHaveBeenCalled();
+        coverage.setRegularCoverage(layer as never, partitions, partitions);
+        basis = 'physical';
+        coverage.setRegularCoverage(layer as never, partitions, partitions);
+        expect(layer.setPartitionCoverage.mock.calls.map(call => call[3].measurementBasis)).toEqual(['ground', 'physical']);
+        coverage.dispose();
+    });
+
     it("discovers object coverage at the advertised association level", async () => {
         const controller = Object.create(
             ViewLayerController.prototype
