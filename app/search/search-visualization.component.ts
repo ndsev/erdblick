@@ -150,6 +150,7 @@ interface FeatureSearchSavedStyleOption {
                                                       [outlined]="true"
                                                       pTooltip="Save high-fidelity rules as an imported search stylesheet"
                                                       tooltipPosition="bottom"
+                                                      [disabled]="automaticGradientExportUnavailable"
                                                       (click)="saveSearchStyle()">
                                             </p-button>
                                             <p-button class="feature-search-add-rule-button"
@@ -203,6 +204,7 @@ interface FeatureSearchSavedStyleOption {
                                 [completionOwnerPrefix]="'feature-search-style:' + searchId"
                                 [colorPickerOverlayOptions]="featureSearchColorPickerOverlayOptions"
                                 [dataSummaryStatus]="valueSummaries.status"
+                                [gradientProjections]="session?.gradientProjections"
                                 [valueSummaryForExpression]="valueSummaryForStyleExpressionCallback"
                                 [showAddButton]="false"
                                 (updateFromDataRequested)="onStyleColorDataUpdateRequested()">
@@ -678,6 +680,11 @@ export class SearchVisualizationComponent implements OnChanges, OnDestroy {
     }
 
     /** Captures resolved membership and visual rules before opening the save dialog. */
+    /** Ordinary style exports require a complete concrete automatic scale. */
+    protected get automaticGradientExportUnavailable(): boolean {
+        return !!this.session?.gradientProjections?.some(projection => projection && projection.status !== "ready");
+    }
+
     protected saveSearchStyle(): void {
         const rules = this.serializeStyleRuleDrafts();
         if (!rules.length) {

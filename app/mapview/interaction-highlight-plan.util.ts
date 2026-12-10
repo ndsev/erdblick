@@ -25,6 +25,7 @@ export interface RemoteInteractionHighlightPlan {
     plan: StyleFilterPlan;
     partitions: PartitionId[];
     roots: Array<{ partition: PartitionId; featureId: string }>;
+    sourceId?: string;
 }
 
 /** Exact targets already represented by regular/search scene geometry. */
@@ -49,6 +50,57 @@ function restrictExpression(
     return expression
         ? `(${expression}) and (${restriction})`
         : restriction;
+}
+
+/** Split ordinary point rules by their per-view coverage switch before opening either subscription. */
+export function stylePlanForCoverage(
+    plan: StyleFilterPlan,
+    bindings: Readonly<Record<string, unknown>>,
+    coverage: "viewport" | "selected-feature"
+): StyleFilterPlan {
+    if (!plan.selectedFeatureOptions) {
+        return coverage === "viewport" ? plan : {...plan, channels: []};
+    }
+    const {selectedFeatureOptions, ...requestPlan} = plan;
+    return {...requestPlan, channels: plan.channels.filter(channel => {
+        const option = selectedFeatureOptions[channel.channelId];
+        const followsSelection = option !== undefined && bindings[option] === true;
+        return followsSelection === (coverage === "selected-feature");
+    })};
+}
+
+/**
+ * Draw all eligible vertices of each selected host. A vertex or one of its readings
+ * identifies the same host as a feature pick. Keep IDs paired with their source
+ * partition so two tiles containing the same canonical ID cannot select each other.
+ */
+export function planSelectedFeaturePoints(
+    plan: StyleFilterPlan,
+    features: readonly InteractionHighlightTarget[],
+    sourceId: string
+): RemoteInteractionHighlightPlan[] {
+    if (!plan.channels.length) return [];
+    const hostsByPartition = new Map<string, {partition: PartitionId; hosts: Set<string>}>();
+    for (const feature of features) {
+        const target = parseFeatureInspectionTarget(feature.featureId);
+        if (target.scope !== "feature" && !(target.scope === "shapepoint" && target.sourceId === sourceId)) continue;
+        const key = partitionKey(feature.partition);
+        let group = hostsByPartition.get(key);
+        if (!group) {
+            group = {partition: feature.partition, hosts: new Set()};
+            hostsByPartition.set(key, group);
+        }
+        group.hosts.add(target.baseFeatureId);
+    }
+    return [...hostsByPartition.values()].map(({partition, hosts}) => {
+        const predicate = [...hosts].sort().map(id => `id == ${JSON.stringify(id)}`).join(" or ");
+        // Mapget checks featureFilter before constructing any point/attribute context.
+        // Its roots parameter addresses relation traversal, so it cannot scope these channels.
+        const channels = plan.channels.map(channel => ({
+            ...channel, featureFilter: restrictExpression(channel.featureFilter, predicate)
+        }));
+        return {plan: {...plan, channels}, partitions: [partition], sourceId, roots: []};
+    });
 }
 
 /** Builds an entry restriction for one exact attribute target. */
@@ -99,7 +151,9 @@ function channelTargets(
             target.inspectionTarget.scope === "feature" ||
             target.inspectionTarget.scope === "relation");
     }
-    return [...targets];
+    if (channel.scope === "shapepoint" || channel.scope === "shapepoint-attribute")
+        return targets.filter(target => target.inspectionTarget.scope === "shapepoint");
+    return targets.filter(target => target.inspectionTarget.scope !== "shapepoint");
 }
 
 /**
@@ -113,7 +167,8 @@ export function hasAuthoredInteractionHighlight(
     feature: InteractionHighlightTarget
 ): boolean {
     const scope = parseFeatureInspectionTarget(feature.featureId).scope;
-    return plan.channels.some(channel => channel.scope === scope);
+    return plan.channels.some(channel => channel.scope === scope ||
+        (scope === "shapepoint" && channel.scope === "shapepoint-attribute"));
 }
 
 /** Restricts one cloned channel to the exact compatible semantic targets. */
@@ -149,6 +204,19 @@ function restrictChannel(
             channel.entryFilter,
             entryRestriction
         );
+    } else if (channel.scope === "shapepoint" || channel.scope === "shapepoint-attribute") {
+        const selected = remoteTargets.flatMap(({inspectionTarget: point}) => {
+            if (point.scope !== "shapepoint") return [];
+            const terms = [`$feature.id == ${JSON.stringify(point.baseFeatureId)}`,
+                `$geometryOrdinal == ${point.geometryOrdinal}`, `$pointIndex == ${point.pointIndex}`];
+            const sample = point.sampleLocator;
+            if (channel.scope === "shapepoint-attribute" && sample) {
+                terms.push(`$attributeIndex == ${sample.attributeIndex}`,
+                    `$fieldName == ${JSON.stringify(sample.fieldName)}`, `$candidateIndex == ${sample.candidateIndex}`);
+            }
+            return [`(${terms.join(" and ")})`];
+        });
+        channel.entryFilter = restrictExpression(channel.entryFilter, selected.join(" or "));
     } else if (channel.scope === "relation") {
         const exactRelationTargets = remoteTargets.filter(
             (target): target is ResolvedInteractionTarget & {
@@ -189,12 +257,13 @@ export function planRemoteInteractionHighlights(
             ...feature,
             inspectionTarget: parseFeatureInspectionTarget(feature.featureId)
         }));
-    let targetGroups = [targets];
+    const ordinaryTargets = targets.filter(target => target.inspectionTarget.scope !== "shapepoint");
+    let targetGroups = [ordinaryTargets];
     if (rawPlan.channels.some(channel => channel.scope === "relation")) {
         const wholeFeatures = targets.filter(target =>
             target.inspectionTarget.scope === "feature");
         const wholeFeatureKeys = new Set(wholeFeatures.map(interactionTargetKey));
-        const exactRows = targets.filter(target =>
+        const exactRows = ordinaryTargets.filter(target =>
             target.inspectionTarget.scope !== "feature" &&
             // A whole feature already requests this row's authored relations.
             !(target.inspectionTarget.scope === "relation" &&
@@ -204,6 +273,17 @@ export function planRemoteInteractionHighlights(
                 }))));
         targetGroups = [wholeFeatures, exactRows];
     }
+    // Vertex ordinals are local to a host in one datasource and partition.
+    const pointsByPartitionAndSource = new Map<string, ResolvedInteractionTarget[]>();
+    for (const target of targets) {
+        const point = target.inspectionTarget;
+        if (point.scope !== "shapepoint") continue;
+        const key = JSON.stringify([target.mapTileKey, point.sourceId]);
+        const group = pointsByPartitionAndSource.get(key) ?? [];
+        group.push(target);
+        pointsByPartitionAndSource.set(key, group);
+    }
+    targetGroups.push(...pointsByPartitionAndSource.values());
     return targetGroups.flatMap(group => {
         const plan = planRemoteInteractionHighlight(rawPlan, group, options);
         return plan ? [plan] : [];
@@ -268,6 +348,7 @@ function planRemoteInteractionHighlight(
     return {
         plan,
         partitions,
+        ...(admittedTargets[0].inspectionTarget.scope === "shapepoint" ? {sourceId: admittedTargets[0].inspectionTarget.sourceId} : {}),
         roots: [...roots.values()]
     };
 }

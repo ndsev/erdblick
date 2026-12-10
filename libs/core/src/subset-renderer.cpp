@@ -313,7 +313,8 @@ mapget::SelfContainedGeometry applyPresentationTransform(
         : geometry;
 }
 
-mapget::Point offsetAabbOrigin(
+/** Apply the style's altitude and local displacement to a single WGS84 position. */
+mapget::Point transformPoint(
     mapget::Point origin,
     FeatureStyleRule const& rule,
     glm::dvec3 const& offset)
@@ -391,6 +392,35 @@ double resolvedZIndex(
 {
     return rule.zIndex(evalFun).value_or(
         std::numeric_limits<double>::quiet_NaN());
+}
+
+/** Convert the original line bearing and style offset to one GPU instance.
+ * A disabled stroke or an isolated vertex has no oriented drawing or pick. */
+std::optional<GpuPointTangent> projectedTangent(
+    FeatureStyleRule::PointTangent const& stroke, BoundEvalFun const& pointEval, float offsetAlongLinePixels)
+{
+    if (stroke.mode == FeatureStyleRule::TangentMode::None || stroke.length <= 0 || stroke.thickness <= 0)
+        return {};
+    static const std::string headingField = "$heading";
+    auto heading = pointEval.evaluate(headingField);
+    double degrees;
+    if (heading.isa(simfil::ValueType::Float))
+        degrees = heading.as<simfil::ValueType::Float>();
+    else if (heading.isa(simfil::ValueType::Int))
+        degrees = static_cast<double>(heading.as<simfil::ValueType::Int>());
+    else
+        return {};
+    if (!std::isfinite(degrees)) return {};
+    using Unit = FeatureStyleRule::LengthUnit;
+    auto flags = (stroke.lengthUnit == Unit::Meter ? 1 : 0) | (stroke.thicknessUnit == Unit::Meter ? 2 : 0);
+    return GpuPointTangent{
+        .headingRadians = static_cast<float>(glm::radians(std::remainder(degrees + stroke.angle, 360.))),
+        .thickness = stroke.thickness,
+        .mode = static_cast<float>(stroke.mode),
+        .unitFlags = static_cast<float>(flags),
+        .angleFromSourceRadians = static_cast<float>(glm::radians(std::remainder(double(stroke.angle), 360.))),
+        .offsetAlongLinePixels = offsetAlongLinePixels
+    };
 }
 
 JsValue gltfBuffersToJs(
@@ -516,7 +546,6 @@ void TileSubsetLayerRenderer::resetForNextTile()
     vertexCount_ = 0U;
     bridgePickResults_.clear();
     pickRefs_.clear();
-    pickNavigationAltitudes_.clear();
     pickIndices_.clear();
     runtimeIssues_.clear();
     runtimeIssueIndices_.clear();
@@ -568,6 +597,11 @@ void TileSubsetLayerRenderer::setCoordinateOrigin(
         coordinateOriginCosine_,
         coordinateOriginTangent_,
         coordinateUnitsPerMeter_);
+}
+
+void TileSubsetLayerRenderer::setDigitizationDirection(bool enabled)
+{
+    defaultLineArrow_ = enabled ? FeatureStyleRule::ForwardArrow : FeatureStyleRule::NoArrow;
 }
 
 void TileSubsetLayerRenderer::setLineSimplificationTolerance(
@@ -862,6 +896,16 @@ void TileSubsetLayerRenderer::run()
                             return true;
                         });
                     break;
+                case mapget::Scope::ShapePoint:
+                    if (binding.rules.front()->scope() == FeatureStyleRule::ShapePointAttribute) {
+                        renderPointSeriesChannel(currentChannelOrdinal, binding, channel);
+                        break;
+                    }
+                    channel->forEachShapePointEntry([&](auto const& entry) {
+                        renderShapePoint(currentChannelOrdinal, entryOrdinal++, binding, entry);
+                        return true;
+                    });
+                    break;
                 case mapget::Scope::Relation:
                     channel->forEachRelationEntry(
                         [&](mapget::model_ptr<mapget::RelationEntry> const& entry) {
@@ -899,8 +943,27 @@ void TileSubsetLayerRenderer::run()
             .channelOrdinal = pick.channelOrdinal,
             .entryOrdinal = pick.entryOrdinal,
             .endpointRole = pick.endpointRole,
-            .navigationAltitude = pickNavigationAltitudes_[index],
         });
+    }
+    // Field binding and sample resolution happen on the server. An ambiguous
+    // binding can produce no rows at all, so report its issue independently of
+    // geometry emission. The channel ties it back to the authored style rule.
+    for (auto const& issue : subset_->issues()) {
+        for (auto const* rule : rulesForChannel(issue.channelId_)) {
+            if (rule->scope() != FeatureStyleRule::ShapePointAttribute)
+                continue;
+            bool const ambiguousField = issue.expression_ == "pointSeries.field";
+            gpuPacketBuilder_.appendRuntimeIssue({
+                .contributionIndex = 0U,
+                .ruleIndex = rule->index(),
+                .occurrenceCount = issue.occurrenceCount_,
+                .property = ambiguousField ? "attribute-point-series-field" : "scope",
+                .expression = ambiguousField ? std::string{} : issue.expression_,
+                .message = ambiguousField
+                    ? issue.message_ + ". Set attribute-point-series-field on this rule."
+                    : issue.message_,
+            });
+        }
     }
     for (auto const& issue : runtimeIssues_) {
         gpuPacketBuilder_.appendRuntimeIssue({
@@ -1044,6 +1107,14 @@ bool TileSubsetLayerRenderer::forEachAdmittedRule(
     return matched;
 }
 
+FeatureStyleRule const& TileSubsetLayerRenderer::drawingRule(FeatureStyleRule const& rule, BoundEvalFun const& eval)
+{
+    if (!rule.hasDrawingExpressions()) return rule;
+    auto [it, inserted] = evaluatedRules_.try_emplace(&rule, rule);
+    rule.resolveDrawingProperties(eval, it->second);
+    return it->second;
+}
+
 void TileSubsetLayerRenderer::renderFeature(
     uint32_t channelOrdinal,
     uint32_t entryOrdinal,
@@ -1151,7 +1222,7 @@ void TileSubsetLayerRenderer::renderFeature(
             entry,
             geometry,
             featureGeometriesScratch_,
-            *(*rules)[index],
+            drawingRule(*(*rules)[index], eval),
             eval,
             featureId,
             selectablePick,
@@ -1175,10 +1246,7 @@ void TileSubsetLayerRenderer::renderFeatureRule(
     uint32_t entryOrdinal)
 {
     if (rule.selectable() && !selectablePick) {
-        selectablePick = featurePickIndex(
-            channelOrdinal,
-            entryOrdinal,
-            true);
+        selectablePick = entryPickIndex(channelOrdinal, entryOrdinal);
     }
     auto const pick = rule.selectable()
         ? *selectablePick
@@ -1241,10 +1309,7 @@ bool TileSubsetLayerRenderer::renderFeatureRulePair(
         return false;
     }
     if (innerRule.selectable() && !selectablePick) {
-        selectablePick = featurePickIndex(
-            channelOrdinal,
-            entryOrdinal,
-            true);
+        selectablePick = entryPickIndex(channelOrdinal, entryOrdinal);
     }
     auto const pick = innerRule.selectable()
         ? *selectablePick
@@ -1278,7 +1343,7 @@ bool TileSubsetLayerRenderer::renderFeatureRulePair(
 
 bool TileSubsetLayerRenderer::canFuseFeatureRulePair(
     FeatureStyleRule const& outerRule,
-    FeatureStyleRule const& innerRule)
+    FeatureStyleRule const& innerRule) const
 {
     constexpr auto kLineMask = uint32_t{1U} <<
         static_cast<std::underlying_type_t<mapget::GeomType>>(
@@ -1289,7 +1354,8 @@ bool TileSubsetLayerRenderer::canFuseFeatureRulePair(
     auto zeroOffset = [](glm::dvec3 const& value) {
         return value.x == 0.0 && value.y == 0.0 && value.z == 0.0;
     };
-    if (outerRule.geometryTypesMask() != kLineMask ||
+    if (outerRule.hasDrawingExpressions() || innerRule.hasDrawingExpressions() ||
+        outerRule.geometryTypesMask() != kLineMask ||
         innerRule.geometryTypesMask() != kLineMask ||
         outerRule.geometryName() != innerRule.geometryName() ||
         outerRule.hasLabel() || innerRule.hasLabel() ||
@@ -1308,8 +1374,8 @@ bool TileSubsetLayerRenderer::canFuseFeatureRulePair(
         !zeroOffset(outerRule.offsetIncrement()) ||
         !zeroOffset(innerRule.offsetIncrement()) ||
         (outerRule.selectable() && !innerRule.selectable()) ||
-        outerRule.constantArrow() != FeatureStyleRule::NoArrow ||
-        innerRule.constantArrow() != FeatureStyleRule::NoArrow)
+        outerRule.constantArrow(defaultLineArrow_) != FeatureStyleRule::NoArrow ||
+        innerRule.constantArrow(defaultLineArrow_) != FeatureStyleRule::NoArrow)
     {
         return false;
     }
@@ -1368,7 +1434,8 @@ void TileSubsetLayerRenderer::renderAttribute(
     topLevelRule.forEachMatchingRule(
         context,
         entryEval,
-        [&](FeatureStyleRule const& rule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& rule = drawingRule(authored, entryEval);
             auto const pick = pickIndex(
                 channelOrdinal,
                 entryOrdinal,
@@ -1448,6 +1515,97 @@ void TileSubsetLayerRenderer::renderAttribute(
         &hostEval);
 }
 
+void TileSubsetLayerRenderer::renderPointSeriesChannel(
+    uint32_t channelOrdinal, ChannelBinding const& binding,
+    mapget::model_ptr<mapget::TileSubsetChannel> const& channel)
+{
+    // Keep an equal reading pickable even when its neighbour has exactly the same
+    // colour, length and heading. Source and pick coordinates remain at the vertex.
+    constexpr float spacingPixels = 12.0F;
+    const auto count = channel->entryCount();
+    for (uint32_t first = 0; first < count;) {
+        auto vertex = channel->shapePointEntryAt(first);
+        uint32_t end = first + 1;
+        while (end < count && vertex->sameVertex(*channel->shapePointEntryAt(end))) ++end;
+
+        const float middle = static_cast<float>(end - first - 1) * 0.5F;
+        for (auto index = first; index < end; ++index) {
+            const float offset = (static_cast<float>(index - first) - middle) * spacingPixels;
+            renderShapePoint(channelOrdinal, index, binding,
+                             index == first ? vertex : channel->shapePointEntryAt(index), offset);
+        }
+        first = end;
+    }
+}
+
+void TileSubsetLayerRenderer::renderShapePoint(
+    uint32_t channelOrdinal,
+    uint32_t entryOrdinal,
+    ChannelBinding const& binding,
+    mapget::model_ptr<mapget::ShapePointEntry> const& entry,
+    float offsetAlongLinePixels)
+{
+    auto const featureId = entry->featureId();
+    if (!featureId) {
+        return;
+    }
+    currentDepthIdentity_ = mapget::Hash{}
+        .mix(featureDepthIdentity(featureId))
+        .mix(entry->geometryOrdinal())
+        .mix(entry->pointIndex())
+        .value();
+    auto const geometryName = entry->geometryName();
+    FeatureStyleRule::MatchContext context{
+        .featureType = featureId->typeId(),
+        .sourceGeometryType = entry->sourceGeometryType(),
+        .sourceGeometryName = geometryName,
+        .pointSeriesChannelRule = binding.rules.front()->scope() == FeatureStyleRule::ShapePointAttribute
+            ? binding.rules.front() : nullptr,
+    };
+    ProjectedEvalState hostState;
+    ProjectedEvalState pointState;
+    auto hostEval = makeEvalFun(binding.featureFields, entry->hostValues(), hostState);
+    auto pointEval = makeEvalFun(binding.entryFields, entry->values(), pointState);
+    std::optional<uint32_t> selectablePick;
+    binding.rules.front()->forEachMatchingRule(context, pointEval, [&](FeatureStyleRule const& authored) {
+        auto const& rule = drawingRule(authored, pointEval);
+        // Curvature can colour a marker while slope supplies the label. Either
+        // measurement can be present on its own at a particular vertex.
+        auto const color = rule.color(pointEval);
+        auto const label = rule.hasLabel() ? rule.labelText(pointEval) : std::string{};
+        auto const tangent = color && rule.usesPointTangent()
+            ? projectedTangent(rule.pointTangent(), pointEval, offsetAlongLinePixels) : std::nullopt;
+        auto const drawMarker = color && !rule.usesPointTangent();
+        if (!tangent && !drawMarker && label.empty()) {
+            return;
+        }
+        if (rule.selectable() && !selectablePick) {
+            selectablePick = entryPickIndex(channelOrdinal, entryOrdinal);
+        }
+        auto const pick = rule.selectable() ? *selectablePick : kUnselectable;
+        auto const position = projectWgsPoint(transformPoint(entry->position(), rule, rule.offset()));
+        auto const zIndex = resolvedZIndex(rule, pointEval);
+        if (tangent) {
+            gpuPacketBuilder_.appendPoint({
+                .position = position, .radius = rule.pointTangent().length,
+                .style = gpuRecordStyle(rule, pointEval, *color, zIndex, pick),
+                .tangent = tangent
+            }, true, rule.depthTest());
+            ++vertexCount_;
+        } else if (drawMarker) {
+            if (rule.hasIconUrl()) {
+                appendIcon(position, rule.iconUrl(pointEval), rule, pointEval, *color, zIndex, pick);
+            }
+            else {
+                appendPoint(position, rule, pointEval, *color, zIndex, pick);
+            }
+        }
+        if (!label.empty()) {
+            appendLabel(position, label, rule, pointEval, zIndex, pick);
+        }
+    }, &hostEval);
+}
+
 void TileSubsetLayerRenderer::renderGroup(
     uint32_t channelOrdinal,
     uint32_t entryOrdinal,
@@ -1475,7 +1633,8 @@ void TileSubsetLayerRenderer::renderGroup(
         topLevelRule,
         context,
         eval,
-        [&](FeatureStyleRule const& rule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& rule = drawingRule(authored, eval);
             auto const pick = pickIndex(
                 channelOrdinal,
                 entryOrdinal,
@@ -1552,7 +1711,8 @@ void TileSubsetLayerRenderer::renderRelation(
         topLevelRule,
         relationContext,
         relationEval,
-        [&](FeatureStyleRule const& rule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& rule = drawingRule(authored, relationEval);
             currentDepthIdentity_ = relationDepthIdentity;
             auto const relationPick = pickIndex(
                 channelOrdinal,
@@ -1604,7 +1764,8 @@ void TileSubsetLayerRenderer::renderRelation(
                 endpointStyle->forEachMatchingRule(
                     endpointContext,
                     endpointEval,
-                    [&](FeatureStyleRule const& endpointRule) {
+                    [&](FeatureStyleRule const& authored) {
+                        auto const& endpointRule = drawingRule(authored, endpointEval);
                         std::ostringstream key;
                         key << endpointFeatureId->mapId() << ':'
                             << getEndpointFeatureIdString() << ':'
@@ -1690,7 +1851,7 @@ bool TileSubsetLayerRenderer::renderGeometryCollection(
         auto const zIndex = resolvedStyle ? resolvedStyle->zIndex : resolvedZIndex(rule, evalFun);
         auto const icon = rule.hasIconUrl() ? rule.iconUrl(evalFun) : std::string{};
         mapget::PointCloudGeometrySample::forEach(collection, selection, [&](auto const& record) {
-            auto const point = projectWgsPoint(offsetAabbOrigin(record.point, rule, offset));
+            auto const point = projectWgsPoint(transformPoint(record.point, rule, offset));
             if (!labelPosition) labelPosition = point;
             if (rule.hasIconUrl()) appendIcon(point, icon, rule, evalFun, *color, zIndex, pick);
             else appendPoint(point, rule, evalFun, *color, zIndex, pick);
@@ -1820,7 +1981,7 @@ bool TileSubsetLayerRenderer::renderGeometry(
     auto const pathArrow = type == mapget::GeomType::Line
         ? resolvedStyle
             ? resolvedStyle->pathArrow
-            : rule.arrow(evalFun)
+            : rule.arrow(evalFun, defaultLineArrow_)
         : FeatureStyleRule::NoArrow;
     if (type == mapget::GeomType::Line && pathWidth <= 0.0F &&
         !rule.hasLabel())
@@ -1834,7 +1995,7 @@ bool TileSubsetLayerRenderer::renderGeometry(
         }
         else {
             appendAabb(
-                offsetAabbOrigin(
+                transformPoint(
                     geometry->gltfNodeAabbOrigin(),
                     rule,
                     offset),
@@ -1849,7 +2010,7 @@ bool TileSubsetLayerRenderer::renderGeometry(
     }
     if (type == mapget::GeomType::AABB) {
         appendAabb(
-            offsetAabbOrigin(
+            transformPoint(
                 geometry->aabbOrigin(),
                 rule,
                 offset),
@@ -2067,7 +2228,7 @@ bool TileSubsetLayerRenderer::renderTransitionLine(
     if (!color || width <= 0.0f) {
         return false;
     }
-    auto const arrow = rule.arrow(evalFun);
+    auto const arrow = rule.arrow(evalFun, defaultLineArrow_);
     auto const zIndex = resolvedZIndex(rule, evalFun);
 
     std::vector<mapget::Point> incomingWgs(
@@ -2597,7 +2758,7 @@ bool TileSubsetLayerRenderer::renderSegmentStackedLine(
     if (!color || width <= 0.0f) {
         return false;
     }
-    auto const arrow = rule.arrow(evalFun);
+    auto const arrow = rule.arrow(evalFun, defaultLineArrow_);
     auto const zIndex = resolvedZIndex(rule, evalFun);
 
     auto pointKey = [](mapget::Point const& point) {
@@ -2926,7 +3087,7 @@ void TileSubsetLayerRenderer::renderRelationLine(
     };
     auto color = rule.color(evalFun);
     auto const width = rule.width(evalFun);
-    auto const arrow = rule.arrow(evalFun);
+    auto const arrow = rule.arrow(evalFun, defaultLineArrow_);
     if (color && width > 0.0f && rule.supports(mapget::GeomType::Line))
     {
         auto const zIndex = resolvedZIndex(rule, evalFun);
@@ -2995,10 +3156,11 @@ void TileSubsetLayerRenderer::renderRelationLine(
     marker->forEachMatchingRule(
         markerContext,
         evalFun,
-        [&](FeatureStyleRule const& markerRule) {
+        [&](FeatureStyleRule const& authored) {
+            auto const& markerRule = drawingRule(authored, evalFun);
             auto markerColor = markerRule.color(evalFun);
             auto const markerWidth = markerRule.width(evalFun);
-            auto const markerArrow = markerRule.arrow(evalFun);
+            auto const markerArrow = markerRule.arrow(evalFun, defaultLineArrow_);
             if (!markerColor ||
                 markerWidth <= 0.0F ||
                 !markerRule.supports(mapget::GeomType::Line))
@@ -3061,41 +3223,17 @@ uint32_t TileSubsetLayerRenderer::pickIndex(
     auto const index = static_cast<uint32_t>(pickRefs_.size());
     bridgePickResults_.emplace(index, resultFactory());
     pickRefs_.push_back(key);
-    pickNavigationAltitudes_.push_back(
-        std::numeric_limits<float>::quiet_NaN());
     pickIndices_.emplace(key, index);
     return index;
 }
 
-uint32_t TileSubsetLayerRenderer::featurePickIndex(
+uint32_t TileSubsetLayerRenderer::entryPickIndex(
     uint32_t channelOrdinal,
-    uint32_t entryOrdinal,
-    bool selectable)
+    uint32_t entryOrdinal)
 {
-    if (!selectable) {
-        return kUnselectable;
-    }
     auto const index = static_cast<uint32_t>(pickRefs_.size());
     pickRefs_.push_back({channelOrdinal, entryOrdinal, 0U});
-    pickNavigationAltitudes_.push_back(
-        std::numeric_limits<float>::quiet_NaN());
     return index;
-}
-
-void TileSubsetLayerRenderer::recordPickNavigationAltitude(
-    uint32_t pick,
-    std::span<mapget::Point const> points)
-{
-    if (pick == kUnselectable || pick >= pickNavigationAltitudes_.size() ||
-        points.empty() || std::isfinite(pickNavigationAltitudes_[pick]))
-    {
-        return;
-    }
-    auto const altitude = coordinateOriginWgs_.z +
-        points[points.size() / 2U].z;
-    if (std::isfinite(altitude)) {
-        pickNavigationAltitudes_[pick] = static_cast<float>(altitude);
-    }
 }
 
 TileSubsetLayerRenderer::PickResult
@@ -3252,7 +3390,6 @@ void TileSubsetLayerRenderer::appendPoint(
     double zIndex,
     uint32_t pick)
 {
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     auto const radius = std::max(
         0.0f,
         rule.width(evalFun) * 0.5f);
@@ -3263,7 +3400,7 @@ void TileSubsetLayerRenderer::appendPoint(
             .style = gpuRecordStyle(rule, evalFun, color, zIndex, pick),
         },
         rule.billboard().value_or(false),
-        rule.depthTest());
+        rule.depthTest(), false, rule.squareOutline());
     ++vertexCount_;
 }
 
@@ -3276,7 +3413,6 @@ void TileSubsetLayerRenderer::appendPointRing(
     double zIndex,
     uint32_t pick)
 {
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     gpuPacketBuilder_.appendPoint(
         GpuPointRecordData{
             .position = point,
@@ -3313,7 +3449,6 @@ void TileSubsetLayerRenderer::appendIcon(
     if (scale <= 0.0F) {
         return;
     }
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     gpuPacketBuilder_.appendIcon(
         GpuIconRecordData{
             .position = point,
@@ -3345,7 +3480,6 @@ void TileSubsetLayerRenderer::appendSurface(
     if (points.size() < 3) {
         return;
     }
-    recordPickNavigationAltitude(pick, points);
     gpuPacketBuilder_.appendSurface(
         points,
         ringStarts,
@@ -3368,9 +3502,6 @@ void TileSubsetLayerRenderer::appendMesh(
     if (points.size() < 3U) {
         return;
     }
-    recordPickNavigationAltitude(
-        pick,
-        std::span<mapget::Point const>{points}.first(3U));
     gpuPacketBuilder_.appendTriangleMesh(
         points,
         gpuRecordStyle(rule, evalFun, color, zIndex, pick),
@@ -3418,7 +3549,6 @@ GpuPathRecordHandle TileSubsetLayerRenderer::appendPath(
     {
         renderedPoints = simplifyPath(points);
     }
-    recordPickNavigationAltitude(pick, renderedPoints);
     auto const gpuHandle = gpuPacketBuilder_.appendPath(
         GpuPathRecordData{
             .points = renderedPoints,
@@ -3670,7 +3800,7 @@ void TileSubsetLayerRenderer::appendGltf(
         projectWgsPoint({origin.x, origin.y + size.y, origin.z + size.z}),
         projectWgsPoint({origin.x + size.x, origin.y + size.y, origin.z + size.z}),
     }};
-    recordPickNavigationAltitude(pick, projected);
+    gpuPacketBuilder_.markNonVectorPick(pick);
     static constexpr std::array<std::array<size_t, 3>, 12> triangles{{
         {0, 1, 3}, {0, 3, 2},
         {4, 6, 7}, {4, 7, 5},
@@ -3713,7 +3843,6 @@ void TileSubsetLayerRenderer::appendLabel(
             return;
         }
     }
-    recordPickNavigationAltitude(pick, std::span{&point, size_t{1U}});
     auto const absolutePosition = unprojectLocalPoint(point);
     auto labelFlags = static_cast<uint32_t>(GpuLabelFlag::None);
     if (rule.billboard().value_or(true)) {
@@ -3992,6 +4121,18 @@ JsValue TileSubsetLayerRenderer::pickResultsToJs(bool includeReferences) const
         }
         auto const found = bridgePickResults_.find(index);
         if (found == bridgePickResults_.end()) {
+            // A mixed point-cloud contribution releases its subset after rendering.
+            // Preserve any ordinary shape-point picks through the same resolver
+            // used lazily by contributions that keep their subset bytes.
+            if (includeReferences) {
+                auto const& reference = pickRefs_[index];
+                auto const channel = subset_->at(reference.channelOrdinal);
+                if (channel && channel->scope() == mapget::Scope::ShapePoint) {
+                    results.push(JsValue(TileSubsetLayer(subset_).resolvePick(
+                        reference.channelOrdinal, reference.entryOrdinal, reference.endpointRole)));
+                    continue;
+                }
+            }
             results.push(item);
             continue;
         }

@@ -77,13 +77,16 @@ export class NavigationTargetOverlay {
     update(
         target: NavigationVisualTarget,
         viewport: WebMercatorViewport,
-        state: "hover" | "active" = "hover"
+        state: "hover" | "active" = "hover",
+        symbolScale = 1
     ): void {
-        const projection = projectNavigationTarget(target, viewport);
+        const projection = projectNavigationTarget(target, viewport, symbolScale);
         if (!projection) {
             this.clear();
             return;
         }
+        this.ring.setAttribute("stroke-width", String(3 * symbolScale));
+        this.center.setAttribute("r", String(TARGET_CENTER_RADIUS_PX * symbolScale));
         this.ring.setAttribute("d", closedSvgPath(projection.ring));
         this.center.setAttribute("cx", projection.center[0].toString());
         this.center.setAttribute("cy", projection.center[1].toString());
@@ -114,7 +117,8 @@ export class NavigationTargetOverlay {
  */
 export function projectNavigationTarget(
     target: NavigationVisualTarget,
-    viewport: WebMercatorViewport
+    viewport: WebMercatorViewport,
+    symbolScale = 1
 ): NavigationTargetProjection | null {
     const position: NavigationAnchor = [
         longitudeInNearestWorld(target.position[0], viewport.longitude),
@@ -138,8 +142,8 @@ export function projectNavigationTarget(
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);
         ring.push([
-            center[0] + first[0] * cos + second[0] * sin,
-            center[1] + first[1] * cos + second[1] * sin
+            center[0] + symbolScale * (first[0] * cos + second[0] * sin),
+            center[1] + symbolScale * (first[1] * cos + second[1] * sin)
         ]);
     }
     return {center, ring};

@@ -61,6 +61,38 @@ rules:
     REQUIRE(parsed.isValid());
 }
 
+TEST_CASE("A point rule can follow the selection while keeping its ordinary render channel", "[erdblick.style-plan]")
+{
+    auto parsed = style(R"yaml(
+name: Selected vertices
+version: 2
+options:
+  - {id: selectedOnly, label: Selected only, type: bool, default: false}
+  - {id: thickness, label: Width, type: string, default: thin}
+rules:
+  - {type: Road, geometry: line}
+  - {type: Road, scope: shapepoint, geometry: line, selected-feature-option: selectedOnly}
+  - {type: Road, scope: shapepoint-attribute, geometry: line, selected-feature-option: selectedOnly}
+  - {type: Road, scope: shapepoint, geometry: line, selected-feature-option: misspelled}
+  - {type: Road, scope: shapepoint, geometry: line, selected-feature-option: thickness}
+  - {type: Road, scope: shapepoint, mode: hover, geometry: line, selected-feature-option: selectedOnly}
+  - {type: Road, scope: feature, geometry: line, selected-feature-option: selectedOnly}
+)yaml");
+    CAPTURE(parsed.validationReport().dump());
+    REQUIRE(parsed.isValid());
+    CHECK(parsed.rules().size() == 3);
+    REQUIRE(parsed.options().size() == 2);
+    CHECK(parsed.options().front().restrictsPointRulesToSelection_);
+    CHECK_FALSE(parsed.options().back().restrictsPointRulesToSelection_);
+    auto plan = planStyleFilter(parsed, *plannerLayerInfo(), FeatureStyleRule::NoHighlight, 7);
+    REQUIRE(plan.valid);
+    REQUIRE(plan.channels.size() == 3);
+    CHECK(plan.selectedFeatureOptions.size() == 2);
+    CHECK(plan.selectedFeatureOptions.at(plan.channels[1].channelId_) == "selectedOnly");
+    CHECK(plan.selectedFeatureOptions.at(plan.channels[2].channelId_) == "selectedOnly");
+    CHECK_FALSE(plan.selectedFeatureOptions.contains(plan.channels[0].channelId_));
+}
+
 TEST_CASE(
     "Style fidelity is parsed only as canonical LOD range shorthand",
     "[erdblick.style-plan][lod]")
@@ -453,6 +485,47 @@ rules:
     CHECK(static_cast<bool>(simfil::compile(environment, *entryFilter, false)));
 }
 
+TEST_CASE("One point-series channel binds matching attribute layers and projects its current sample",
+          "[erdblick.style-plan][shapepoint-attribute]")
+{
+    auto parsed = style(R"yaml(
+name: Curvature and driving speed
+version: 2
+rules:
+  - scope: shapepoint-attribute
+    type: Road
+    geometry: line
+    attribute-type: CURVATURE
+    attribute-layer-type: 'AdasRoad.*'
+    point-filter: $sample.value > 0
+    point-tangent-mode: arrow
+    all-of:
+      - attribute-layer-type: AdasRoadGeometryLayer
+        point-tangent-length-expression: $sample.value * 100
+  - scope: shapepoint-attribute
+    type: Road
+    geometry: line
+    attribute-type: DRIVING_SPEED
+    attribute-point-series-field: normalSpeed
+)yaml");
+    REQUIRE(parsed.isValid());
+    auto plan = planStyleFilter(parsed, *plannerLayerInfo(), FeatureStyleRule::NoHighlight, 7);
+    REQUIRE(plan.valid);
+    REQUIRE(plan.channels.size() == 2);
+    const auto json = plan.toJsValue().at("channels");
+    CHECK(json[0].at("scope") == "shapepoint-attribute");
+    CHECK(json[0].at("pointSeries") == nlohmann::json{{"attributeType","CURVATURE"},{"attributeLayerType","AdasRoad.*"}});
+    CHECK(json[1].at("pointSeries") == nlohmann::json{{"attributeType","DRIVING_SPEED"},{"field","normalSpeed"}});
+    const auto& channel = plan.channels[0];
+    CHECK_FALSE(channel.geometryName_);
+    CHECK(channel.entryFilter_->find("$sample.value > 0") != std::string::npos);
+    // The top-level binding admits all matching owners in one pass. Only the
+    // narrower child requires a layer name back at the renderer.
+    for (auto field : {"$layer", "$heading", "$sample.value * 100"})
+        CHECK(std::ranges::count(channel.entryFields_, field) == 1);
+    CHECK(std::ranges::count(channel.entryFields_, "$name") == 0);
+}
+
 TEST_CASE(
     "Style filter planning rejects attribute point grouping",
     "[erdblick.style-plan]")
@@ -669,4 +742,42 @@ rules:
     REQUIRE(plan.valid);
     REQUIRE(plan.channels.size() == 1);
     REQUIRE(plan.channels[0].pointCloudMaxPoints_ == 14'000'000);
+}
+
+TEST_CASE("View geometry follows feature paints, first-of exclusions, option bindings and presentation LOD",
+          "[erdblick.style-plan][shapepoint]")
+{
+    auto parsed = style(R"yaml(
+name: Two road geometries
+version: 2
+rules:
+  - type: Road
+    geometry: line
+    first-of:
+      - filter: "ORDINARY and properties.ordinary == 'ordinary' and count(roads) >= count and missingOption == null"
+        geometry-name: centerline
+        min-lod-expression: roadClass
+      - geometry-name: survey
+  - type: POI
+    geometry: point
+    filter: showPoints
+  - scope: shapepoint
+    type: Road
+    geometry: line
+    color: brown
+)yaml");
+    REQUIRE(parsed.isValid());
+    auto list = [&](unsigned lod) {
+        return nlohmann::json::parse(parsed.geometryDisplaySelectors(
+            R"(["Road","POI"])", R"({"ordinary":true,"showPoints":false,"count":2,"missingOption":null})", lod));
+    };
+    auto low = list(2);
+    REQUIRE(low.size() == 2);
+    CHECK(low[0]["name"] == "centerline");
+    CHECK(low[0]["filter"].get<std::string>().find("true and properties.ordinary == 'ordinary' and count(roads) >= 2 and null == null") != std::string::npos);
+    CHECK(low[0]["filter"].get<std::string>().find("roadClass") != std::string::npos);
+    CHECK(low[1]["name"] == "survey");
+    CHECK(low[1]["filter"].get<std::string>().find("not (") != std::string::npos);
+    CHECK(list(7)[0]["filter"].get<std::string>().find("roadClass") == std::string::npos);
+    CHECK_THROWS_AS(parsed.geometryDisplaySelectors(R"(["Road"])", R"({"count":9223372036854775808})", 7), std::invalid_argument);
 }

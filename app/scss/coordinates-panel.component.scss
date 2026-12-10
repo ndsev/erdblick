@@ -12,7 +12,8 @@
 }
 
 .coordinates-container {
-  z-index: 9000;
+  // Keep the map HUD below managed dialogs, including the Maps filter footer.
+  z-index: 110;
   pointer-events: none;
   position: absolute;
   bottom: 0.25em;

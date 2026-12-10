@@ -66,10 +66,20 @@ struct GpuRecordStyle {
 };
 
 /** Final point-instance values before explicit byte packing. */
+struct GpuPointTangent {
+    float headingRadians;  // Clockwise from north, including the authored angle.
+    float thickness;
+    float mode;           // Numeric FeatureStyleRule::TangentMode, exactly representable as a float.
+    float unitFlags;      // Bit 0 selects metres for length, bit 1 for thickness.
+    float angleFromSourceRadians = 0.0F;
+    float offsetAlongLinePixels = 0.0F; // Zero for a sole reading, signed for siblings.
+};
+
 struct GpuPointRecordData {
     mapget::Point position;
     float radius = 0.0F;
     GpuRecordStyle style;
+    std::optional<GpuPointTangent> tangent{};
 };
 
 /** Inner stroke painted inside one wider path without duplicating geometry. */
@@ -187,7 +197,7 @@ public:
         GpuPointRecordData const& point,
         bool billboard,
         bool depthTest,
-        bool ring = false);
+        bool ring = false, bool square = false);
 
     /**
      * Expand one directed polyline into final adjacency segment and arrow records.
@@ -244,6 +254,9 @@ public:
      * local indices from zero.
      */
     void appendPick(GpuPickRecord pick);
+
+    /** Mark a pick drawn by a separate Deck layer, such as a label or glTF proxy. */
+    void markNonVectorPick(uint32_t localPickIndex);
 
     /** Add one logical label owned by its current contribution. */
     void appendLabel(GpuLabelRecord label);

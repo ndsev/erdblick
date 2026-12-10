@@ -3,6 +3,7 @@ import "@angular/compiler";
 import { HttpClient, HttpErrorResponse, HttpHeaders, HttpResponse } from "@angular/common/http";
 import { NgZone } from "@angular/core";
 import { TestBed } from "@angular/core/testing";
+import {coreLib} from "../../../app/integrations/wasm.adapter";
 import { BehaviorSubject, of, Subject, throwError } from "rxjs";
 import {
     describe,
@@ -66,6 +67,100 @@ function fixture(messages: InfoMessageService = {showError: vi.fn()} as unknown 
 }
 
 describe("MapDataService incremental catalog startup", () => {
+    it("logs failed-source transitions once, retaining changed errors and later recurrences", async () => {
+        const {reload, dispose} = fixture();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const failed = {...source('Broken', 1, 'failed'), statusMessage: 'Protocol incompatible'};
+            await reload([source('Ready', 0), failed]);
+            await reload([source('Ready', 0), failed]);
+            expect(warn).toHaveBeenCalledTimes(1);
+            await reload([source('Ready', 0), {...failed, statusMessage: 'Connection refused'}]);
+            expect(warn).toHaveBeenCalledTimes(2);
+            await reload([source('Ready', 0), source('Broken', 1)]);
+            await reload([source('Ready', 0), failed]);
+            expect(warn).toHaveBeenCalledTimes(3);
+            await reload([source('Ready', 0)]);
+            await reload([source('Ready', 0), failed]);
+            expect(warn).toHaveBeenCalledTimes(4);
+        } finally {warn.mockRestore(); dispose();}
+    });
+
+    it("publishes scalar coverage once per accepted generation and fences retiring metadata", async () => {
+        const {service, reload, dispose} = fixture();
+        const native = vi.spyOn(service.tileLayerParser, "coverageSummary");
+        const first = source("Map", 0);
+        first.layers['Road'].spatialExtent = [{bounds: [10, 40, 11, 41]}];
+        first.layers['Road'].coverageComplete = true;
+        const retired: string[] = [];
+        const subscription = service.dataSourceInfoChanged.subscribe(mapIds => {
+            for (const mapId of mapIds) {
+                retired.push(mapId);
+                // Native removal follows this callback. Reading status must not
+                // resurrect the old parser's summary under the new generation.
+                expect(service.spatialExtentSummary(mapId, "Road")).toBeUndefined();
+                expect(service.hasIncompleteSpatialExtent(mapId)).toBe(false);
+            }
+        });
+        try {
+            await reload([first]);
+            const summary = service.spatialExtentSummary("Map", "Road");
+            expect(summary).toEqual({complete: true, valid: true, hasBounds: true, regionCount: 1});
+            expect(Object.isFrozen(summary)).toBe(true);
+            const generation = service.mapMetadataGeneration("Map");
+            for (let i = 0; i < 100; ++i) expect(service.spatialExtentSummary("Map", "Road")).toBe(summary);
+            await reload([{...first, progress: 1, statusMessage: "Ready"}]);
+            expect(service.mapMetadataGeneration("Map")).toBe(generation);
+            expect(native).toHaveBeenCalledTimes(1);
+            await reload([first, source("Other", 1)]);
+            expect(native).toHaveBeenCalledTimes(2);
+            expect(service.spatialExtentSummary("Map", "Road")).toBe(summary);
+            first.layers['Road'].coverageComplete = false;
+            await reload([first, source("Other", 1)]);
+            expect(native).toHaveBeenCalledTimes(3);
+            expect(service.hasIncompleteSpatialExtent("Map")).toBe(true);
+            expect(service.mapMetadataGeneration("Map")).toBeGreaterThan(generation);
+            for (const status of ["initializing", "failed"]) {
+                await reload([source("Map", 0, status), source("Other", 1)]);
+                expect(service.spatialExtentSummary("Map", "Road")).toBeUndefined();
+                expect(native).toHaveBeenCalledTimes(3);
+            }
+            await reload([first]);
+            expect(native).toHaveBeenCalledTimes(4);
+            expect(service.hasIncompleteSpatialExtent("Map")).toBe(true);
+            expect(retired).toContain("Other");
+            await reload([]);
+            expect(service["spatialExtentMetadata"].size).toBe(0);
+        } finally {subscription.unsubscribe(); native.mockRestore(); dispose();}
+    });
+
+    it("keeps large Classic-shaped coverage out of repeated UI summary reads", async () => {
+        const {service, reload, dispose} = fixture();
+        const native = vi.spyOn(service.tileLayerParser, "coverageSummary");
+        const bounds = vi.spyOn(service.tileLayerParser, "coverageDisplayBounds");
+        const catalog = source("LargeCoverage", 0);
+        const coverage = Array.from({length: 2600}, (_, i) => Number(coreLib.getTileIdFromPosition(i * .05, 20, 13)));
+        catalog.layers = Object.fromEntries(Array.from({length: 43}, (_, i) => [`Layer${i}`, {
+            ...catalog.layers['Road'], layerId: `Layer${i}`, coverage, coverageComplete: true
+        }]));
+        try {
+            await reload([catalog]);
+            expect(native).toHaveBeenCalledTimes(43);
+            for (let read = 0; read < 100; ++read) {
+                expect(service.hasIncompleteSpatialExtent("LargeCoverage")).toBe(false);
+                for (const id of Object.keys(catalog.layers)) {
+                    const summary = service.spatialExtentSummary("LargeCoverage", id)!;
+                    expect(summary.regionCount).toBe(2600);
+                    expect(JSON.stringify(summary).length).toBeLessThan(96);
+                    expect(summary).not.toHaveProperty("regions");
+                }
+            }
+            await reload([{...catalog, statusMessage: "Unchanged coverage"}]);
+            expect(native).toHaveBeenCalledTimes(43);
+            expect(bounds).not.toHaveBeenCalled();
+        } finally {native.mockRestore(); bounds.mockRestore(); dispose();}
+    });
+
     it("retains configuration health separately from source readiness and clears it on recovery", async () => {
         const {service, get, reload, dispose} = fixture();
         const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -177,6 +272,7 @@ describe("MapDataService incremental catalog startup", () => {
         get.mockImplementation((_url, options) => options.params.sourceId === "Slow" ? slow : fast);
         vi.spyOn(service.tileLayerParser, "installMapSchema").mockImplementation(() => {});
         vi.spyOn(service.tileLayerParser, "applyDataSourceChanges").mockImplementation(() => {});
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
             await reload([{...source("Slow", 0), schemaId: "slow"}, {...source("Fast", 1), schemaId: "fast"}]);
             expect(service.isMapReady("Fast")).toBe(false);
@@ -199,6 +295,8 @@ describe("MapDataService incremental catalog startup", () => {
                 failed: true, sourceCount: 2, failedSourceCount: 1, retrying: false
             });
             expect(service.getSourceRecoveryState().message).toContain("Schema download failed");
+            expect(errors).toHaveBeenCalledOnce();
+            expect(errors.mock.calls[0][0]).toContain('Schema download failed');
         } finally {vi.restoreAllMocks(); dispose();}
     });
 
@@ -217,10 +315,10 @@ describe("MapDataService incremental catalog startup", () => {
                 {mapId: "Loading", layerId: "Road"}, {mapId: "Broken", layerId: "Road"}
             ])).rejects.toThrow("failed");
             await expect(service.waitForMapLayersReady([{mapId: "Missing", layerId: "Road"}]))
-                .rejects.toThrow("unavailable");
+                .rejects.toThrow("currently not available");
             await reload([source("Ready", 0)]);
             await expect(service.waitForMapLayersReady([{mapId: "Ready", layerId: "Missing"}]))
-                .rejects.toThrow("unavailable");
+                .rejects.toThrow("currently not available");
         } finally {dispose();}
     });
 
@@ -381,6 +479,32 @@ describe("MapDataService incremental catalog startup", () => {
             dispose();
             state.ngOnDestroy();
         }
+    });
+
+    it("refreshes captions without retiring parser, tile or source identities", async () => {
+        const {service, resets, reload, dispose} = fixture();
+        try {
+            const first = source("Group/First", 0);
+            await reload([first]);
+            const layer = service.mapgetLayer(first.mapId, "Road");
+            const metadata = service.getDataSourceInfoJson();
+            resets.mockClear();
+            first.mapLabel = "Friendly map";
+            first.layers["Road"].layerLabel = "Road network";
+            await reload([first]);
+            expect(service.mapgetLayer(first.mapId, "Road")).toBe(layer);
+            expect(service.getDataSourceInfoJson()).toEqual(metadata);
+            expect(resets).not.toHaveBeenCalled();
+            expect(service.maps.maps.get(first.mapId)?.displayLabel).toBe("Friendly map");
+            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road network");
+            delete first.mapLabel;
+            delete first.layers["Road"].layerLabel;
+            await reload([first]);
+            expect(service.maps.maps.get(first.mapId)?.displayLabel).toBe("First");
+            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road");
+            expect(service.mapgetLayer(first.mapId, "Road")).toBe(layer);
+            expect(resets).not.toHaveBeenCalled();
+        } finally { dispose(); }
     });
 
     it("retains existing layer identity and parser state when other maps become ready", async () => {

@@ -32,6 +32,15 @@
   }
 }
 
+.p-dialog .app-dialog-resize-e {
+  right: 0;
+  top: 0;
+  bottom: 3em;
+  height: auto;
+  width: var(--app-resize-hit-depth);
+  cursor: ew-resize;
+}
+
 // Clip each large visual handle to two thin border arms so nearby controls remain clickable.
 .p-dialog .app-dialog-resize-nw,
 .app-resize-handle-nw {

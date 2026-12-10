@@ -1,3 +1,8 @@
+import {ViewStylePlans, regularReplacementSlot} from "../../../app/mapview/view-style-plans.model";
+import {ViewLayerCoverage} from "../../../app/mapview/view-layer-coverage.controller";
+import type {ObjectDiscoveryCoverage} from "../../../app/mapdata/map-tile-stream.service";
+import type {MapgetLayer} from "../../../app/mapdata/mapget-layer.model";
+import {spatialPolicyHarness} from "../../support/spatial-policy";
 import {Subject} from "rxjs";
 import {DEFAULT_POINT_CLOUD_POLICY} from "../../../app/mapview/point-cloud-policy.model";
 import "@angular/compiler";
@@ -40,15 +45,38 @@ describe("ViewLayerController", () => {
         expect(controller.retiringRegularLayers.size).toBe(0);
     });
 
+    it("retires old-policy LOD fallbacks before considering a reversal", () => {
+        const fallback = {layer: {usesSameMapCoverage: () => false}};
+        const retiring = new Map([["slot", {key: "old", owned: fallback}]]);
+        const destroy = vi.fn();
+        const controller = Object.assign(Object.create(ViewLayerController.prototype), {
+            viewIndex: 0, retiringRegularLayers: retiring, styledLayers: new Map(),
+            mapInfo: {...spatialPolicyHarness(), mapgetLayers: () => {
+                expect(retiring.size).toBe(0);
+                expect(destroy).toHaveBeenCalledWith(fallback);
+                return [];
+            }},
+            destroyOwnedLayer: destroy, styleService: {styles: new Map()},
+            viewState: {state: {verticesState: {getValue: () => false}}},
+            hoverDetails: {reconcileView: vi.fn()}, reconcileSearchLayers: vi.fn(),
+            interactionReconcileRequired: false, lastInteractionViewportSignature: "same",
+            interactionViewportSignature: () => "same", diagnostics: {notifyChanged: vi.fn()},
+            occupancyChanged: {next: vi.fn()}, schedulePendingTiles: vi.fn()
+        }) as ViewLayerController;
+        controller["reconcile"]();
+        expect(destroy).toHaveBeenCalledOnce();
+    });
+
     it("advances pending work on worker completion without replanning the view", () => {
         const idle = new Subject<any>();
         const capacity = new Subject<void>();
         const reconcile = vi.spyOn(ViewLayerController.prototype as any, "scheduleReconcile").mockImplementation(() => {});
         const dispatch = vi.spyOn(ViewLayerController.prototype as any, "schedulePendingTiles").mockImplementation(() => {});
         try {
+            const perView = {subscribe: (_index: number, fn: () => void) => idle.subscribe(fn)};
             const controller = new ViewLayerController(0,
                 {maps$: idle, dataSourceInfoChanged: idle, layerStateChanged: idle, styleOptionsChanged: idle} as any,
-                {viewStateChanged: idle} as any,
+                {viewStateChanged: idle, state: {verticesState: perView, digitizationDirectionState: perView}} as any,
                 {} as any,
                 {styleAddedForId: idle, styleRemovedForId: idle, styleGroups: idle} as any,
                 {pointCloudPolicy: DEFAULT_POINT_CLOUD_POLICY, pointCloudPolicyChanged: idle,
@@ -75,20 +103,21 @@ describe("ViewLayerController", () => {
             {mapTileKey: "tile", featureId: "Lane.2:relation#3"}
         ];
         const mapgetLayer = {key: "Map/Lane", mapId: "Map", layerId: "Lane"};
-        const style = {id: "DrivePaths", source: "style", sourceRef: {}};
+        const style = {id: "DrivePaths", source: "style", sourceRef: {}, options: []};
         controller.viewIndex = 0;
         controller.inspection = {
             selectionIdsTopic: {getValue: () => [{id: 1, features}]},
             hoverIdsTopic: {getValue: () => []}
         };
-        controller.mapInfo = {maps: {getLayerStyleOptions: () => ({})}};
+        controller.mapInfo = {...spatialPolicyHarness(),maps: {getLayerStyleOptions: () => ({})}};
         controller.viewState = {styleLod: () => 7};
         controller.resolveInteractionTargetLayer = () => ({
             mapgetLayer, partition
         });
-        controller.hasInteractionLayerAffinity = () => true;
-        controller.interactionEffect = () => null;
-        controller.interactionFilterPlan = () => ({
+        controller.stylePlans = {};
+        controller.stylePlans.hasInteractionLayerAffinity = () => true;
+        controller.stylePlans.interactionEffect = () => null;
+        controller.stylePlans.interactionFilterPlan = () => ({
             valid: true,
             issues: [],
             channels: [{
@@ -98,7 +127,6 @@ describe("ViewLayerController", () => {
                 relation: {recursive: true, mergeTwoway: false}
             }]
         });
-        controller.styleVersion = () => 0;
         controller.tileStream = {
             createFilterSubscription: vi.fn(
                 (_definition: FilterSubscriptionDefinition) => ({
@@ -156,6 +184,7 @@ describe("ViewLayerController", () => {
             state,
             setLod: vi.fn(),
             setLineSimplificationTolerance: vi.fn(),
+            setDigitizationDirection: vi.fn(),
             setPointCloudScale: vi.fn(),
             isCurrentPresentationInstalled: vi.fn(() => false)
         };
@@ -168,7 +197,7 @@ describe("ViewLayerController", () => {
         controller.presentationStillDemanded = vi.fn(() => true);
         controller.presentationLod = vi.fn(() => 3);
         controller.lineSimplificationToleranceMeters = vi.fn(() => 2);
-        controller.viewState = {viewStateFor: () => ({metersPerPixel: 1})};
+        controller.viewState = {viewStateFor: () => ({metersPerPixel: 1}), state: {digitizationDirectionState: {getValue: () => true}}};
         controller.shouldVisualize = vi.fn(() => true);
         controller.replaceVisualization = vi.fn();
         controller.queueVisualizationRender = vi.fn();
@@ -177,6 +206,7 @@ describe("ViewLayerController", () => {
         controller.reconcileOwnedVisualizations(owned);
 
         expect(visualization.setLineSimplificationTolerance).toHaveBeenCalledWith(2);
+        expect(visualization.setDigitizationDirection).toHaveBeenCalledWith(true);
         expect(controller.queueVisualizationRender).toHaveBeenCalledWith(visualization);
         expect(controller.replaceVisualization).not.toHaveBeenCalled();
         expect(owned.visualizations.get("visual")).toBe(visualization);
@@ -214,6 +244,23 @@ describe("ViewLayerController", () => {
             {visible: true}
         ]);
         expect(controller.lastInteractionViewportSignature).toBe("hover");
+    });
+
+    it("only keeps viewport tiles as a loading fallback within the same selected-feature scope", () => {
+        const controller = Object.create(ViewLayerController.prototype) as any;
+        const layer = {key: "Munich/Lane"};
+        const style = {id: "Lanes", options: [
+            {id: "selected", restrictsPointRulesToSelection: true, defaultValue: true}, {id: "color"}
+        ]};
+        controller.mapInfo = {maps: {getLayerStyleOptions: vi.fn(() => undefined)}};
+        const initial = controller.styleBindings(layer, style);
+        expect(initial).toEqual({selected: true});
+        const selected = regularReplacementSlot(layer, style, initial);
+        expect(regularReplacementSlot(layer, style, {...initial, color: "red"})).toBe(selected);
+        controller.mapInfo.maps.getLayerStyleOptions.mockReturnValue({selected: false});
+        const viewport = controller.styleBindings(layer, style);
+        expect(viewport).toEqual({selected: false});
+        expect(regularReplacementSlot(layer, style, viewport)).not.toBe(selected);
     });
 
     it("does not scan replacement coverage when no fallback exists", () => {
@@ -258,7 +305,7 @@ describe("ViewLayerController", () => {
             replacementSlot: "Map/Road/regular/style",
             replacementPartitionKeys: new Set()
         };
-        controller.mapInfo = {
+        controller.mapInfo = {...spatialPolicyHarness(),
             mapgetLayers: () => [mapgetLayer],
             maps: {
                 getMapLayerVisibility: () => true
@@ -269,9 +316,11 @@ describe("ViewLayerController", () => {
                 issues: []
             }))
         };
+        const hidden = {getValue: () => false};
         controller.viewState = {
+            state: {verticesState: hidden, digitizationDirectionState: hidden},
             getEffectiveMapLayerLevel: () => 13,
-            visibleTileIdsForLevel: () => [7],
+            visibleLayerTileIds: () => [7],
             styleLod: () => 2
         };
         controller.styleService = {styles: new Map([[style.id, style]])};
@@ -280,13 +329,17 @@ describe("ViewLayerController", () => {
         controller.retiringRegularLayers = new Map();
         controller.pendingVisualizationRenders = new Set();
         controller.localInteractionVisualizationsWithOverlays = new Set();
-        controller.tilePartitionsByCoverage = new WeakMap();
+        controller.coverage = new ViewLayerCoverage(
+            (layer, level) => controller.viewState.visibleLayerTileIds(controller.viewIndex, layer.mapId, layer.layerId, level),
+            (layer, tiles, context) => controller.tileStream.discoverObjectPartitions(layer, tiles, context),
+            () => controller.scheduleReconcile()
+        );
         controller.featureSearch = {searchStyledLayersForView: () => []};
         controller.interactionReconcileRequired = false;
         controller.lastInteractionViewportSignature = "unchanged";
         controller.interactionViewportSignature = () => "unchanged";
         controller.occupancyChanged = {next: vi.fn()};
-        controller.diagnostics = {notifyChanged: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn(), notifyTileChanged: vi.fn()};
         controller.renderService = {pointCloudPolicy: {enabled: true}};
 
         controller.reconcile();
@@ -304,7 +357,7 @@ describe("ViewLayerController", () => {
         controller.disposed = false;
         controller.sceneHandle = null;
         controller.occupancyChanged = {next: vi.fn()};
-        controller.diagnostics = {notifyChanged: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn(), notifyTileChanged: vi.fn()};
         controller.renderService = {pointCloudPolicy: {enabled: true}};
         controller.pendingVisualizationRenders = new Set();
         controller.localInteractionVisualizationsWithOverlays = new Set();
@@ -535,7 +588,7 @@ describe("ViewLayerController", () => {
         controller.styledLayers = new Map();
         controller.applyLocalInteractionOverlays = vi.fn();
         controller.scheduleInteractionPresenceReconcile = vi.fn();
-        controller.diagnostics = {notifyChanged: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn(), notifyTileChanged: vi.fn()};
         controller.renderService = {pointCloudPolicy: {enabled: true}};
         controller.releaseRegularFallbackWhenReady = vi.fn();
 
@@ -736,7 +789,7 @@ describe("ViewLayerController", () => {
             .toHaveBeenCalledWith(target);
     });
 
-    it("keeps exact fallback eligible across visibility and level changes", () => {
+    it("keeps hidden sublayer fallback inside its visible map", () => {
         const controller = Object.create(
             ViewLayerController.prototype
         ) as any;
@@ -751,12 +804,14 @@ describe("ViewLayerController", () => {
             layerId: mapgetLayer.layerId,
             partition: tilePartition(545379780)
         }));
-        controller.mapInfo = {
+        controller.mapInfo = {...spatialPolicyHarness(),
             mapgetLayer: vi.fn(() => mapgetLayer),
             maps: {
+                maps: new Map([[mapgetLayer.mapId, {visible: [true, false]}]]),
                 getMapLayerVisibility: vi.fn(() => false)
             }
         };
+        controller.styledLayers = new Map();
         controller.viewState = {
             getEffectiveMapLayerLevel: vi.fn(() => 12)
         };
@@ -769,15 +824,17 @@ describe("ViewLayerController", () => {
             .not.toHaveBeenCalled();
         expect(controller.viewState.getEffectiveMapLayerLevel)
             .not.toHaveBeenCalled();
+        controller.viewIndex = 1;
+        expect(controller.resolveInteractionTargetLayer({mapTileKey: "tile", featureId: "Lane.545379780.75"})).toBeNull();
+        controller.styledLayers.set("search", {layer: {identity: {presentationKind: "search", mapId: mapgetLayer.mapId, layerId: "Lane"}}});
+        expect(controller.resolveInteractionTargetLayer({mapTileKey: "tile", featureId: "Lane.545379780.75"})).not.toBeNull();
     });
 
     it("reuses immutable interaction planning across hover targets", () => {
         const controller = Object.create(
             ViewLayerController.prototype
         ) as any;
-        controller.interactionLayerAffinityCache = new WeakMap();
-        controller.interactionFilterPlanCache = new WeakMap();
-        controller.interactionEffectCache = new WeakMap();
+        controller.stylePlans = new ViewStylePlans((...args) => controller.mapInfo.planStyleFilter(...args));
         const nativeStyle = {
             hasLayerAffinity: vi.fn(() => true),
             supportsHighlightMode: vi.fn(() => true),
@@ -804,20 +861,20 @@ describe("ViewLayerController", () => {
             layerId: "Road"
         };
         const plan = {valid: true, channels: [{}]};
-        controller.mapInfo = {planStyleFilter: vi.fn(() => plan)};
+        controller.mapInfo = {...spatialPolicyHarness(),planStyleFilter: vi.fn(() => plan)};
         const mode = coreLib.HighlightMode.HOVER_HIGHLIGHT;
 
-        expect(controller.hasInteractionLayerAffinity(style, "Road")).toBe(true);
-        expect(controller.hasInteractionLayerAffinity(style, "Road")).toBe(true);
-        expect(controller.interactionFilterPlan(style, mapgetLayer, mode)).toBe(plan);
-        expect(controller.interactionFilterPlan(style, mapgetLayer, mode)).toBe(plan);
-        const firstEffect = controller.interactionEffect(
+        expect(controller.stylePlans.hasInteractionLayerAffinity(style, "Road")).toBe(true);
+        expect(controller.stylePlans.hasInteractionLayerAffinity(style, "Road")).toBe(true);
+        expect(controller.stylePlans.interactionFilterPlan(style, mapgetLayer, mode)).toBe(plan);
+        expect(controller.stylePlans.interactionFilterPlan(style, mapgetLayer, mode)).toBe(plan);
+        const firstEffect = controller.stylePlans.interactionEffect(
             style,
             mode,
             {},
             "options"
         );
-        const secondEffect = controller.interactionEffect(
+        const secondEffect = controller.stylePlans.interactionEffect(
             style,
             mode,
             {},
@@ -848,20 +905,18 @@ describe("ViewLayerController", () => {
         };
         controller.styledLayers = new Map();
         controller.retiringRegularLayers = new Map();
-        controller.interactionLayerAffinityCache = new WeakMap();
-        controller.interactionFilterPlanCache = new WeakMap();
-        controller.interactionEffectCache = new WeakMap();
-        controller.mapInfo = {
+        controller.stylePlans = new ViewStylePlans((...args) => controller.mapInfo.planStyleFilter(...args));
+        controller.mapInfo = {...spatialPolicyHarness(),
             planStyleFilter: vi.fn(() => ({valid: true, channels: [{}]}))
         };
 
-        controller.interactionFilterPlan(
+        controller.stylePlans.interactionFilterPlan(
             style,
             mapgetLayer,
             coreLib.HighlightMode.HOVER_HIGHLIGHT
         );
         controller.retireDataSources([]);
-        controller.interactionFilterPlan(
+        controller.stylePlans.interactionFilterPlan(
             style,
             mapgetLayer,
             coreLib.HighlightMode.HOVER_HIGHLIGHT
@@ -877,12 +932,42 @@ describe("ViewLayerController", () => {
         const layer = {setPartitionCoverage: vi.fn()};
         const partitions = [1, 2, 3].map(tilePartition);
         const priorityPartitions = [2, 1, 3].map(tilePartition);
-        controller.regularCoverageByLayer = new WeakMap();
+        controller.coverage = new ViewLayerCoverage(
+            (layer, level) => controller.viewState.visibleLayerTileIds(controller.viewIndex, layer.mapId, layer.layerId, level),
+            (layer, tiles, context) => controller.tileStream.discoverObjectPartitions(layer, tiles, context),
+            () => controller.scheduleReconcile()
+        );
 
-        controller.setRegularCoverage(layer, partitions, priorityPartitions);
-        controller.setRegularCoverage(layer, partitions, priorityPartitions);
+        controller.coverage.setRegularCoverage(layer, partitions, priorityPartitions);
+        controller.coverage.setRegularCoverage(layer, partitions, priorityPartitions);
 
         expect(layer.setPartitionCoverage).toHaveBeenCalledOnce();
+    });
+
+    it("retains object membership across a pan and retires it immediately on a policy change", async () => {
+        const replies: Array<(result: ObjectDiscoveryCoverage) => void> = [];
+        const visible = vi.fn(() => [101]);
+        const coverage = new ViewLayerCoverage(visible, () => new Promise(resolve => replies.push(resolve)), vi.fn());
+        const layer = {tileAssociationLevel: 13} as MapgetLayer;
+        const context = spatialPolicyHarness().spatialRequestContext();
+        const restricted = {...context, revision: "restricted"};
+        const complete = async (index: number, id: string) => {
+            replies[index]({associations: [{partition: objectPartition(id), discoveryTileId: 101}], expiresAtMs: null});
+            await Promise.resolve();
+        };
+        try {
+            expect(coverage.objectPartitionsForViewport(layer, context)).toEqual([]);
+            await complete(0, "7");
+            visible.mockReturnValue([102]);
+            expect(coverage.objectPartitionsForViewport(layer, context)).toEqual([objectPartition("7")]);
+            expect(coverage.objectPartitionsForViewport(layer, restricted)).toEqual([]);
+            await complete(1, "8");
+            expect(coverage.objectPartitionsForViewport(layer, restricted)).toEqual([]);
+            await complete(2, "9");
+            expect(coverage.objectPartitionsForViewport(layer, restricted)).toEqual([objectPartition("9")]);
+        } finally {
+            coverage.dispose();
+        }
     });
 
     it("discovers object coverage at the advertised association level", async () => {
@@ -890,7 +975,7 @@ describe("ViewLayerController", () => {
             ViewLayerController.prototype
         ) as any;
         const layer = {
-            key: "SmartMap/Road",
+            mapId: "Map", layerId: "Objects", key: "SmartMap/Road",
             tileAssociationLevel: 13
         };
         const partitions = [
@@ -899,9 +984,14 @@ describe("ViewLayerController", () => {
         ];
         controller.disposed = false;
         controller.viewIndex = 3;
-        controller.objectCoverageByLayer = new Map();
+        controller.mapInfo = spatialPolicyHarness();
+        controller.coverage = new ViewLayerCoverage(
+            (layer, level) => controller.viewState.visibleLayerTileIds(controller.viewIndex, layer.mapId, layer.layerId, level),
+            (layer, tiles, context) => controller.tileStream.discoverObjectPartitions(layer, tiles, context),
+            () => controller.scheduleReconcile()
+        );
         controller.viewState = {
-            visibleTileIdsForLevel: vi.fn(() => [101, 102])
+            visibleLayerTileIds: vi.fn(() => [101, 102])
         };
         controller.tileStream = {
             discoverObjectPartitions: vi.fn(async () => ({
@@ -914,16 +1004,16 @@ describe("ViewLayerController", () => {
         };
         controller.scheduleReconcile = vi.fn();
 
-        expect(controller.objectPartitionsForViewport(layer)).toEqual([]);
+        expect(controller.coverage.objectPartitionsForViewport(layer, controller.mapInfo.spatialRequestContext())).toEqual([]);
         await vi.waitFor(() =>
             expect(controller.scheduleReconcile).toHaveBeenCalledOnce()
         );
 
-        expect(controller.viewState.visibleTileIdsForLevel)
-            .toHaveBeenCalledWith(3, 13);
+        expect(controller.viewState.visibleLayerTileIds)
+            .toHaveBeenCalledWith(3, "Map", "Objects", 13);
         expect(controller.tileStream.discoverObjectPartitions)
-            .toHaveBeenCalledWith(layer, [101, 102]);
-        expect(controller.objectPartitionsForViewport(layer))
+            .toHaveBeenCalledWith(layer, [101, 102], spatialPolicyHarness().spatialRequestContext());
+        expect(controller.coverage.objectPartitionsForViewport(layer, controller.mapInfo.spatialRequestContext()))
             .toStrictEqual(partitions);
         expect(controller.tileStream.discoverObjectPartitions)
             .toHaveBeenCalledOnce();

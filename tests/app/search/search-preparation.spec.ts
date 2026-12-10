@@ -3,6 +3,7 @@ import "@angular/compiler";
 import {describe, expect, it, vi} from "vitest";
 import {AppModule} from "../../../app/app.module";
 import {SearchService} from "../../../app/search/search.service";
+import {SearchGradientResolver} from "../../../app/search/search-gradient.model";
 import {SearchResults} from "../../../app/search/search-results.model";
 import {SearchResultDensityIndex} from "../../../app/search/search-result-density.visualization";
 import type {FeatureSearchSession} from "../../../app/search/search-session.model";
@@ -54,6 +55,7 @@ function fixture(branches: PreparedSearchBranch[]) {
     const fields = vi.fn<() => Promise<FeatureSearchStyleFieldInventory>>();
     const state = {patchFeatureSearch: vi.fn(), addFeatureSearch: vi.fn(createFeatureSearchStateEntry)};
     Object.defineProperties(service, {
+        loggedExecutionDiagnostics: {value: new WeakMap()},
         searchRunCounter: {value: 0, writable: true},
         getInternalSession: {value: () => session}, searchScopeAnalysisSignature: {value: () => signature},
         resetSessionSearch: {value: reset}, syncSearchRequestsToMapService: {value: activate},
@@ -74,6 +76,54 @@ const warningFields: FeatureSearchStyleFieldInventory = {
 };
 
 describe("Confirmed search preparation", () => {
+    it("dispatches a manual solid feature search when optional style discovery is unavailable", async () => {
+        const f = fixture([{...classic, scope: "feature", kind: "expression"}]);
+        f.session.definition.searchStyleRules = [{geometry: ["line"], filter: [], color: {mode: "solid", color: "#abcdef"}}];
+        f.fields.mockRejectedValue(new Error("field inventory unavailable"));
+        await f.service["applySearchScopeAnalysis"](f.session.id, f.analysis);
+        expect(f.preparation.status).toBe("ready");
+        expect(f.activate).toHaveBeenCalledOnce();
+        expect(f.fields).not.toHaveBeenCalled();
+    });
+
+    it("leaves manual gradients alone and indexes a shared inventory once across Full repaints", () => {
+        const f = fixture([classic]);
+        const rows = Array.from({length: 4096}, (_, i) => ({path: "field" + i, metadata: 0, contexts: [0]}));
+        const read = vi.fn(() => rows);
+        const inventory = {...warningFields, contexts: [{mapId: classic.mapId, layerId: classic.layerId}],
+            get fields() { return read(); }};
+        f.preparation.status = "ready";
+        f.preparation.branches = [classic];
+        const session = Object.assign(f.session, {results: new SearchResults(new SearchResultDensityIndex()),
+            gradientResolver: new SearchGradientResolver(), styleInventories: {attribute: {inventory}}});
+        const rules = Array.from({length: 8}, (_, i) => ({
+            geometry: ["line" as const], filter: [],
+            color: {mode: "gradient" as const, rangeMode: "custom" as const, field: "field" + i, stops: []}
+        }));
+        f.service["projectGradientRules"](session, rules);
+        expect(read).not.toHaveBeenCalled();
+        const full = rules.map(rule => ({...rule, color: {...rule.color, rangeMode: "full" as const}}));
+        f.service["projectGradientRules"](session, full);
+        f.service["projectGradientRules"](session, full);
+        expect(read).toHaveBeenCalledOnce();
+    });
+
+    it("loads the schema once when a Full gradient is added to an already prepared search", async () => {
+        const f = fixture([classic]);
+        f.preparation.status = "ready";
+        f.preparation.branches = [classic];
+        f.fields.mockResolvedValue(warningFields);
+        const session = Object.assign(f.session, {results: new SearchResults(new SearchResultDensityIndex()),
+            gradientResolver: new SearchGradientResolver(), styleInventories: {}});
+        const rules = [{geometry: ["line" as const], filter: [],
+            color: {mode: "gradient" as const, rangeMode: "full" as const, field: "speed", stops: []}}];
+        f.service["projectGradientRules"](session, rules);
+        f.service["projectGradientRules"](session, rules);
+        await vi.waitFor(() => expect(f.activate).toHaveBeenCalledOnce());
+        expect(f.fields).toHaveBeenCalledOnce();
+        expect(f.reset).not.toHaveBeenCalled();
+        expect(session.preparation).toBe(f.preparation);
+    });
     it("requires a semantic choice even when both alternatives use attribute scope", async () => {
         const f = fixture([classic, live]);
         await f.service["applySearchScopeAnalysis"](f.session.id, f.analysis);

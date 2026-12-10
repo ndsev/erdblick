@@ -40,6 +40,9 @@ jobs:
       - name: Install UI dependencies
         run: npm ci
 
+      - name: Verify Playwright backend shutdown
+        run: node --test ci/test-playwright-backend.cjs
+
       - name: Get Playwright version
         id: playwright-version
         run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
@@ -117,10 +120,32 @@ jobs:
           ./ci/run-integration-with-venv-mapget.sh -- \
             tests/playwright/tests/viewer-actions-auth.spec.ts --project='' --workers=1
 
+      - name: Run split-view selection on two native maps
+        timeout-minutes: 10
+        env:
+          EB_APP_PORT: '9003'
+          EB_MAPGET_CONFIG: tests/playwright/fixtures/mapget-split-grid.yaml
+          EB_PLAYWRIGHT_COVERAGE_DIR: coverage/playwright-split-grid
+        run: |
+          source ./venv/bin/activate
+          EB_FIREFOX_HEADED=1 xvfb-run -a ./ci/run-integration-with-venv-mapget.sh -- \
+            tests/playwright/tests/split-selection-colors.spec.ts --workers=1
+
+      - name: Verify gradient range changes preserve the active search
+        timeout-minutes: 5
+        env:
+          EB_APP_PORT: '9004'
+          EB_MAPGET_CONFIG: tests/playwright/fixtures/mapget-integration.yaml
+          EB_MAPGET_MCP_LOCAL: '1'
+          EB_PLAYWRIGHT_COVERAGE_DIR: coverage/playwright-search-gradients
+        run: |
+          source ./venv/bin/activate
+          ./ci/run-integration-with-venv-mapget.sh -- tests/playwright/tests/map-labels-gradients.spec.ts \
+            --project='' --workers=1 --grep 'automatic numeric ranges'
+
       - name: Run Playwright integration tests (with coverage)
-        # One worker runs all three browser projects and collects coverage.
-        # Budget for the complete suite, including its coverage report.
-        timeout-minutes: 60
+        # All three browsers share one fixture server and run serially.
+        timeout-minutes: 75
         run: |
           source ./venv/bin/activate
           EB_FIREFOX_HEADED=1 xvfb-run -a $GITHUB_WORKSPACE/ci/run-integration-with-venv-mapget.sh

@@ -53,6 +53,9 @@ public:
     /** Set the world-space error allowed when simplifying plain line paths. */
     void setLineSimplificationTolerance(double toleranceMeters);
 
+    /** Apply the view preference only to line paints with no authored arrow setting. */
+    void setDigitizationDirection(bool enabled);
+
     /** Immutable input identity and admitted point-instance quota; spacing uses metres. */
     void setPointCloudPolicy(bool enabled, uint32_t maxPoints, double spacingMeters, std::string const& cacheKey);
     [[nodiscard]] double pointCloudDeliveredCount() const { return pointCloudDeliveredCount_; }
@@ -312,9 +315,9 @@ private:
         uint32_t entryOrdinal);
 
     /** Test immutable rule properties once before attempting per-feature stroke fusion. */
-    [[nodiscard]] static bool canFuseFeatureRulePair(
+    [[nodiscard]] bool canFuseFeatureRulePair(
         FeatureStyleRule const& outerRule,
-        FeatureStyleRule const& innerRule);
+        FeatureStyleRule const& innerRule) const;
 
     /** Render one attribute-validity entry without loading its host feature. */
     void renderAttribute(
@@ -322,6 +325,22 @@ private:
         uint32_t entryOrdinal,
         ChannelBinding const& binding,
         mapget::model_ptr<mapget::AttributeValidityEntry> const& entry);
+
+    /**
+     * Emit a marker and its independently projected label at an original vertex.
+     * Branches select the source geometry and share the vertex's packet pick.
+     */
+    void renderShapePoint(
+        uint32_t channelOrdinal,
+        uint32_t entryOrdinal,
+        ChannelBinding const& binding,
+        mapget::model_ptr<mapget::ShapePointEntry> const& entry,
+        float offsetAlongLinePixels = 0.0F);
+
+    /** Spread sibling tangent strokes along the projected source line. The subset
+     * groups readings by original vertex, across all matching attribute occurrences. */
+    void renderPointSeriesChannel(uint32_t channelOrdinal, ChannelBinding const& binding,
+        mapget::model_ptr<mapget::TileSubsetChannel> const& channel);
 
     /** Render one group entry and preserve its member-feature pick semantics. */
     void renderGroup(
@@ -411,16 +430,10 @@ private:
         bool selectable,
         std::function<PickResult()> const& resultFactory);
 
-    /** Allocate one tuple-addressed pick shared by this feature entry's rules. */
-    [[nodiscard]] uint32_t featurePickIndex(
+    /** Allocate one tuple-addressed pick shared by all leaves drawn for a row. */
+    [[nodiscard]] uint32_t entryPickIndex(
         uint32_t channelOrdinal,
-        uint32_t entryOrdinal,
-        bool selectable);
-
-    /** Retain one representative physical height independently of render-depth bias. */
-    void recordPickNavigationAltitude(
-        uint32_t pickIndex,
-        std::span<mapget::Point const> points);
+        uint32_t entryOrdinal);
 
     /** Build a semantic attribute/validity pick payload. */
     [[nodiscard]] static PickResult pickResult(
@@ -604,9 +617,11 @@ private:
     ProjectedGeometryCache featureProjectionCacheScratch_;
     uint32_t vertexCount_ = 0;
 
+    // Each renderer owns its resolved leaves. Static rules take the allocation-free path.
+    std::unordered_map<FeatureStyleRule const*, FeatureStyleRule> evaluatedRules_;
+    FeatureStyleRule const& drawingRule(FeatureStyleRule const&, BoundEvalFun const&);
     std::unordered_map<uint32_t, PickResult> bridgePickResults_;
     std::vector<PickRef> pickRefs_;
-    std::vector<float> pickNavigationAltitudes_;
     std::unordered_map<PickRef, uint32_t, PickRefHash> pickIndices_;
     std::vector<RuntimeIssue> runtimeIssues_;
     std::unordered_map<std::string, size_t> runtimeIssueIndices_;
@@ -649,6 +664,7 @@ private:
     uint32_t gpuIconCatalogVersion_ = 0U;
     uint32_t gpuOriginSlot_ = 0U;
     uint64_t gpuOriginKey_ = 0U;
+    FeatureStyleRule::Arrow defaultLineArrow_ = FeatureStyleRule::NoArrow;
     double lineSimplificationToleranceMeters_ = 0.0;
     bool pointCloudEnabled_ = true;
     bool hasPointCloudRules_ = false;

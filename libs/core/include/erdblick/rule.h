@@ -87,11 +87,13 @@ public:
      */
     FeatureStyleRule(FeatureStyleRule const& other, bool resetNonInheritableAttrs=false);
 
-    /** Selects whether the rule runs against whole features, relations, or attributes. */
+    /** Selects the source object supplying a rule's presentation expressions. */
     enum Scope {
         Feature,
         Relation,
-        Attribute
+        Attribute,
+        ShapePoint,
+        ShapePointAttribute
     };
 
     /** Restricts the rule to the regular render pass or one of the highlight passes. */
@@ -181,6 +183,14 @@ public:
         std::optional<std::string_view> attributeName;
         std::optional<std::string_view> attributeLayer;
         std::optional<bool> hasValidity;
+        // A shape-point row identifies exactly one original geometry. Its type
+        // and optional name participate in selecting the matching branch.
+        std::optional<mapget::GeomType> sourceGeometryType;
+        std::optional<std::string_view> sourceGeometryName;
+        /** Top-level rule that supplied the request channel's attribute-name and
+         * layer regexes. Every decoded sample passed both. Children can further
+         * restrict those samples using the projected occurrence name and layer. */
+        FeatureStyleRule const* pointSeriesChannelRule = nullptr;
     };
 
     /**
@@ -188,7 +198,7 @@ public:
      * returning whether any callback ran. FirstOf stops at the first matching
      * child; AllOf visits all. Host filters use featureEvalFun when supplied,
      * while attribute filters use entryEvalFun. Scope, highlight mode, LOD and
-     * geometry gates remain the caller's responsibility.
+     * geometry gates for geometry collections remain the caller's responsibility.
      */
     bool forEachMatchingRule(
         MatchContext const& context,
@@ -214,6 +224,9 @@ public:
     /** Return the rule's target scope. */
     [[nodiscard]] Scope scope() const;
 
+    /** Both point scopes draw at original geometry vertices and accept point-filter. */
+    [[nodiscard]] bool isShapePointScope() const { return scope_ == ShapePoint || scope_ == ShapePointAttribute; }
+
     /** Report whether this rule participates in one highlight pass. */
     [[nodiscard]] bool supportsMode(HighlightMode mode) const;
 
@@ -231,6 +244,9 @@ public:
      * Ceils and clamps the expression to 0..7; absent or invalid results use zero.
      */
     [[nodiscard]] uint8_t minimumLod(BoundEvalFun const& evalFun) const;
+
+    /** The view overlay uses the same source feature LOD gate as the geometry paint. */
+    [[nodiscard]] std::string const& minimumLodExpression() const { return minimumLodExpression_; }
 
     /** Report whether geometry emitted by this rule may be selected in the UI. */
     [[nodiscard]] bool selectable() const;
@@ -263,6 +279,27 @@ public:
      * integer RGBA expressions retain their own alpha.
      */
     [[nodiscard]] std::optional<glm::fvec4> color(BoundEvalFun const& evalFun) const;
+
+    /** Per-vertex stroke in the horizontal plane, relative to source digitization. */
+    // Values are packed into the tangent instance consumed by the vertex and fragment shaders.
+    enum class TangentMode : uint8_t { None = 0, Arrow = 1, EndArrow = 2, Bar = 3, Capped = 4 };
+    struct PointTangent {
+        TangentMode mode = TangentMode::None;
+        double angle = 0.0;
+        float length = 14.0F;
+        float thickness = 2.0F;
+        LengthUnit lengthUnit = LengthUnit::Pixel;
+        LengthUnit thicknessUnit = LengthUnit::Pixel;
+    };
+    [[nodiscard]] PointTangent const& pointTangent() const { return tangent_; }
+    [[nodiscard]] bool usesPointTangent() const { return usesPointTangent_; }
+    [[nodiscard]] bool squareOutline() const { return squareOutline_; }
+
+    /** Authoring, validation and projection planning use the same property vocabulary. */
+    static std::vector<std::string> const& drawingExpressionProperties();
+    bool hasDrawingExpressions() const { return !drawingExpressions_.empty(); }
+    /** Resolve only authored bindings into a reusable per-renderer copy of this leaf. */
+    void resolveDrawingProperties(BoundEvalFun const& eval, FeatureStyleRule& target) const;
 
     /** Report whether the rule explicitly overrides the base RGB tint. */
     [[nodiscard]] bool hasExplicitColor() const;
@@ -329,10 +366,10 @@ public:
     [[nodiscard]] int dashPattern() const;
 
     /** Resolve arrow direction, including optional expression-backed overrides. */
-    [[nodiscard]] Arrow arrow(BoundEvalFun const& evalFun) const;
+    [[nodiscard]] Arrow arrow(BoundEvalFun const& evalFun, Arrow viewDefault = NoArrow) const;
 
     /** Return a compile-time arrow mode, or no value when it depends on entry data. */
-    [[nodiscard]] std::optional<Arrow> constantArrow() const;
+    [[nodiscard]] std::optional<Arrow> constantArrow(Arrow viewDefault = NoArrow) const;
 
     /** Returns the parsed legacy outline color; label outlines use their separate label fields. */
     [[nodiscard]] glm::fvec4 const& outlineColor() const;
@@ -391,8 +428,14 @@ public:
     /** Return the original attribute-name regex transported to mapget. */
     [[nodiscard]] std::optional<std::string> const& attributeTypePattern() const;
 
-    /** Return the optional simfil filter applied inside matched attributes. */
-    [[nodiscard]] std::optional<std::string> const& attributeFilter() const;
+    /** Exact point-series output selected when an attribute declaration has several fields. */
+    [[nodiscard]] auto const& attributePointSeriesField() const { return attributePointSeriesField_; }
+
+    /** Boolean style option that moves this point rule from viewport coverage to selected hosts. */
+    [[nodiscard]] auto const& selectedFeatureOption() const { return selectedFeatureOption_; }
+
+    /** The optional predicate evaluated on an attribute occurrence or original vertex. */
+    [[nodiscard]] std::optional<std::string> const& entryFilter() const;
 
     /** Return the regex used to filter attribute layer names, if any. */
     [[nodiscard]] std::optional<std::regex> const& attributeLayerType() const;
@@ -562,6 +605,23 @@ public:
     [[nodiscard]] std::optional<Glow> const& glow() const;
 
 private:
+    struct DrawingProperty {
+        std::string key;
+        using ReadLiteral = std::function<void(FeatureStyleRule&, YAML::Node const&)>;
+        ReadLiteral readLiteral;
+        std::function<bool(FeatureStyleRule&, FeatureStyleRule const&, simfil::Value const&)> assign;
+        // A renderer accessor can consume a projection lazily (e.g. label text or
+        // a typed z-index group). The planner and YAML parser still use this table.
+        std::string FeatureStyleRule::* expressionMember = nullptr;
+    };
+    static std::optional<Arrow> parseArrowMode(std::string_view spelling);
+    static std::vector<DrawingProperty> const& drawingProperties();
+    void parseDrawingProperties(YAML::Node const& yaml);
+    std::vector<std::pair<size_t, std::string>> drawingExpressions_;
+    PointTangent tangent_;
+    bool usesPointTangent_ = false;
+    bool squareOutline_ = false;
+
     Scope scope_ = Feature;
     uint32_t highlightModesMask_ = 1U << NoHighlight;
     LodRange lodRange_{};
@@ -598,7 +658,7 @@ private:
     LengthUnit dashUnit_ = LengthUnit::Pixel;
     glm::fvec4 gapColor_{.0, .0, .0, 0.};
     int dashPattern_ = 255;
-    Arrow arrow_ = NoArrow;
+    std::optional<Arrow> arrow_;
     std::string arrowExpression_;
     glm::fvec4 outlineColor_{.0, .0, .0, .0};
     float outlineWidth_ = .0;
@@ -654,7 +714,9 @@ private:
 
     std::optional<std::regex> attributeType_;
     std::optional<std::string> attributeTypePattern_;
-    std::optional<std::string> attributeFilter_;
+    std::optional<std::string> attributePointSeriesField_;
+    std::optional<std::string> selectedFeatureOption_;
+    std::optional<std::string> entryFilter_;
     std::optional<std::regex> attributeLayerType_;
     std::optional<std::string> attributeLayerTypePattern_;
     std::optional<bool> attributeValidityGeometry_;

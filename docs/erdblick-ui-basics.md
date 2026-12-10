@@ -50,7 +50,7 @@ You can move around the map using a mix of mouse gestures, keyboard shortcuts, a
 
 In 3D mode, panning is a world-parallel translation: bearing, pitch, zoom, and the camera's Web Mercator height remain unchanged instead of orbiting around the grabbed point. `WASD` and the arrow buttons use the same screen-local motion on the ground plane. Right drag and Deck's modifier-assisted pointer rotation acquire a fresh eligible physical point—or the ground intersection—at the gesture origin and keep that point's projected pixel fixed. A valid acquired target takes precedence over the legacy centre/2D/3D rotation-pivot setting.
 
-The cyan ring and centre dot show a navigation target while it is available or active. Path anchors may snap to the source centreline, so the ring marks the acquired point rather than fabricating the raw pointer pixel. Point anchors use the feature position rather than a billboard surface, and GLTF content uses its interaction proxy. At high pitch, an empty-sky pixel may have neither a physical point nor a forward ground intersection; that mathematically undefined case uses Deck's configured fallback pivot rather than inventing a hidden focal distance.
+The cyan ring and centre dot show the navigation target. On a sloping lane or a building, the ring follows the surface under the pointer. The preview appears when the pointer rests, and a right drag grabs the surface immediately. Paths can snap to their source centreline, points can snap to their feature position, and glTF content uses its interaction proxy. At high pitch, a pointer aimed at empty sky can miss the ground and all rendered surfaces. The camera then uses its configured fallback pivot.
 
 ![Active navigation target in the Munich city view](screenshots/23-active-navigation-target.png)
 
@@ -116,29 +116,58 @@ Use the **Maps & Layers** panel to:
 
 - turn maps and layers on or off
 - filter the tree while preserving the matching map and layer hierarchy
-- focus a map or layer using the target icon
-- open map-level metadata from the **`[{}]`** button
+- focus a map or layer using the compass button
+- open **Service metadata** to inspect the available metadata layers
 - choose the loaded tile level for each feature layer
 - enable **AUTO** per layer so erdblick chooses the level automatically
 - adjust **per-layer style options** exposed by active styles; hovering one highlights all options from that style sheet, and the brush button on the first highlighted row opens that sheet in the style editor
 - copy one view’s visibility and style-option state with **Sync visualization options**
 - toggle tile borders per view
 - configure tile-grid mode, level, colour, and opacity independently from the feature-layer levels
-- control the OSM overlay and its opacity per view
+- choose background imagery, its opacity, and the solid map colour for each view
 - add the right-hand split view for side-by-side comparison
+
+The tree uses the map and layer captions published in the datasource catalog.
+Search by caption or by ID. Hover or focus the information icon to see the
+canonical ID used in shared links, inspection and requests. A caption on a map
+inside a group replaces the leaf name. Its group path stays visible.
+
+A map or collapsed layer shows its first available preset at the right. Expand a
+layer to see its preset editor and individual style options. Enable the map or
+layer to change its preset. Switching a map off preserves the branches you opened.
+
+Hover or focus a row to reach its actions. On a narrow panel, open the three-dot
+menu for coverage settings, metadata, or level controls. Drag the right edge to
+give the controls more room. The layer row shows its current level at either width.
+**Auto** follows camera height and chooses from the levels the source advertises.
+Switch Auto off to keep the current level. The plus and minus controls step between
+supported levels, including when a source skips levels.
+
+The four buttons in each view header control its **Vertices**, **Digitization
+direction**, **Background** and **Tile Grid**. Turn on **Vertices** to see
+square handles on the geometries drawn in that view. Click a square to
+[inspect its coordinates and attributes](erdblick-inspection.md#inspecting-a-vertex).
+Turn on **Digitization direction** to add forward arrows to styled lines.
+An arrow specified by the stylesheet keeps its configured direction or visibility.
+
+Open the chevron for **Map display settings**. Turn off **Show occluded vertices**
+to hide handles behind other geometry. Choose **Off**, **XYZ** or **NDS** for
+the grid. The background colour beside imagery opacity also applies when imagery
+is off. Imagery credits appear on the map. **More settings** opens General
+Preferences.
 
 On desktop, the panel grows to accommodate wider control rows and can also be resized. Its width is capped by the viewport; horizontal scrolling is retained only as the narrow-screen or exceptionally-wide-content fallback.
 
 !!! note "Map grouping is controlled by map IDs"
     Slash-separated `mapId` values create group nodes in the layer tree. For example, `NDS.Live/Europe` places `Europe` under the parent group `NDS.Live`.
 
-Filtering for a style or layer keeps its owning ancestors visible, so the
-result still has enough context to operate safely:
+The **Filter maps, layers, and options** field stays at the bottom of the panel
+while the map tree scrolls. Filtering for a style or layer keeps its owning
+ancestors visible, so the result still has enough context to operate safely:
 
 ![Maps and Layers filtered to the Grid traffic layer](screenshots/02-maps-filter-traffic.png)
 
-The tile-grid popover controls mode, automatic or manual level selection,
-colour, and opacity independently for each view:
+The **Tile Grid** section of **Map display settings** controls the mode, automatic or manual level, colour, and opacity for that view.
 
 ![Expanded tile-grid configurator](screenshots/04-tile-grid-configurator.png)
 
@@ -218,7 +247,7 @@ For the feature workflow, continue with the [Feature Inspection Guide](erdblick-
 
 ## Search, Jump, and History
 
-`Ctrl+K` focuses the search panel. It combines:
+`Ctrl+K` focuses the search panel and brings it above other panels. It combines:
 
 - jump actions for coordinates, tiles, feature IDs, and SourceData
 - feature search using Simfil expressions
@@ -237,7 +266,8 @@ hint: "Discover app.preferences channels for supported rendering, navigation, in
 
 Open **Edit -> Preferences** to access the main viewer preferences:
 
-- **Max Tiles to Load** limits how much data the current view may page in
+- **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in **Map display settings** edits the same browser preference.
+- **Max Tiles to Load** under **General** limits how much data the current view may page in
 - **Max Inspections** controls how many locked inspection panels can stay open
 - **Location Matches** controls how many place-name search results the palette requests and displays; the default is 10 and the supported range is 1 to 50. Its input, slider, and Apply control are disabled while location search is off.
 - **Enable location search** under **Inspect & Search** is on by default. Turning it off cancels location-provider queries, hides location entries (including history suggestions), and disables the boundary and match controls while retaining their values.
@@ -247,7 +277,7 @@ Open **Edit -> Preferences** to access the main viewer preferences:
 - **Tile pull compression** toggles compressed tile downloads
 - **WebGL antialiasing** controls multisample rendering when the browser/device supports it
 - **Semantic layer compositing** is a default-on diagnostic switch. Disabling it recreates the renderer without semantic ordering passes and hides semantic decorations, such as cinematic lane markings, and their picking. It is saved locally, not in shared URLs; other rendering effects remain enabled.
-- **Point clouds** under **Rendering** controls downsampling and the maximum points per object. See [Point-cloud presets and preferences](erdblick-stylesystem.md#ndslive-point-clouds) for the count, Apply workflow, and persistence.
+- **Point clouds** under **Rendering** controls downsampling and the maximum points per object. See [Point-cloud presets and preferences](erdblick-stylesystem.md#ndslive-point-clouds) for the per-object limit and how to apply it.
 - **Connection** controls automatic reconnection and its delays; see [Connection Retry](#connection-retry). It does not control datasource startup or tile freshness.
 - **Contact shading** uses final scene depth to darken nearby lower surfaces and can be disabled on slower GPUs
 - **LOD 3 Tile Threshold** controls the default visible-tile-count boundary between stylesheet LOD 2 and LOD 3; styles can override the full LOD ladder
@@ -263,7 +293,7 @@ search behavior, and rendering controls remain easy to scan:
 **Feature zoom clearance** controls the distance left around a feature when zooming to it.
 
 Under **Inspect & Search**, **Drill Pick Radius** widens the pixel area used to
-find nearby pick candidates. Under **Rendering**, **Max Tiles to Load** bounds
+find nearby pick candidates. Under **General**, **Max Tiles to Load** bounds
 the workload when exploring dense maps; it does not change the per-object
 point-cloud sampling quota.
 
@@ -271,8 +301,8 @@ If a GPU material buffer fills up, one **GPU material buffer exhausted** warning
 visible until dismissed; further warnings do not stack while it is open. Its
 **Adjust downsampling to reduce GPU load** link dismisses the warning and opens
 **Preferences → Rendering**. Enable point-cloud downsampling, lower **Maximum points
-per cloud object**, and press **Apply** to reload with fewer points. **Max Tiles to Load**
-can also reduce the total rendering load. The warning does not change settings automatically.
+per cloud object**, then click the checkmark or press Enter to reload with fewer points.
+**Max Tiles to Load** in **General** can also reduce the total rendering load. The warning does not change settings automatically.
 
 ### Connection Retry
 
@@ -320,3 +350,28 @@ Enable **Hover Labels** and choose projected fields. This Island example shows a
 
 The resulting HUD identifies the hovered feature and shows the configured
 field labels beside the coordinate readout:
+
+## Map coverage settings
+
+Open **Map configuration** on a map row. Its popover offers **Limit data to coverage**
+(on by default) and **Show coverage** (off by default). Settings belong to the map and logical
+view, persist in saved/shared state, and follow layer synchronization.
+
+The limit intersects the complete viewport with usable coverage before choosing
+priority tiles and applying tile capacity. It also applies to search, inspection,
+spatial SourceData and tile metadata. Service-wide metadata stays available.
+Unknown, invalid or incomplete coverage cannot safely exclude data. Turning the
+limit off restores unrestricted spatial requests for that map in that view.
+
+Show draws covered tile areas with borders and translucent crosshatching at each
+enabled feature layer's effective level (the association level for object layers).
+It does not require feature payloads or an active stylesheet. Disabling a map or
+its last layer hides its coverage overlay while keeping the Show preference. Click a covered area
+to fit that originating area; **Focus on map** fits all regions, including hidden
+layers. Features retain priority over coverage background clicks.
+
+Frozen searches keep their captured geographic area when the limit changes;
+paused searches remain paused. Inspections retain the view that opened them even
+when another view receives focus. A now-excluded inspection retains its identity
+and shows a message about the coverage limit until its owner's setting permits it again.
+View removal reassigns its panels to a surviving view.

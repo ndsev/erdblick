@@ -1,5 +1,7 @@
 import type {Viewport} from "../../build/libs/core/erdblick-core";
+import {computed, signal} from "@angular/core";
 import {coreLib} from "../integrations/wasm.adapter";
+import {autoTileGridLevel} from "./tile-grid-visibility.util";
 
 export const DEFAULT_VIEWPORT: Viewport = {
     south: 0,
@@ -48,7 +50,12 @@ function tileIdSetsEqual(
 /** Per-view visible coverage and canonical density inputs for stylesheet LOD. */
 export class ViewVisualizationState {
     viewport: Viewport = DEFAULT_VIEWPORT;
-    canonicalCameraAltitudeMeters: number | null = null;
+    readonly canonicalCameraAltitudeMeters = signal<number | null>(null);
+    /** Panels and request planners observe the same camera-derived NDS level. */
+    readonly automaticDataLevel = computed(() => {
+        const altitude = this.canonicalCameraAltitudeMeters();
+        return altitude === null ? null : autoTileGridLevel(altitude, "nds");
+    });
     metersPerPixel: number | null = null;
     lineSimplificationToleranceMeters = 0;
     visibleTileIds = new Set<number>();
@@ -58,6 +65,15 @@ export class ViewVisualizationState {
     searchVisibleTileIdSetsPerLevel = new Map<number, Set<number>>();
     canonicalVisibleTileCountPerLevel = new Map<number, number>();
     tileOrder = new Map<number, number>();
+    /** Layer-specific eligibility caches include camera, metadata and owner policy. */
+    layerTileSelections = new Map<string, {
+        viewport: Viewport;
+        limit: number;
+        generation: number;
+        restrict: boolean;
+        tiles: number[];
+        membership: Set<number>;
+    }>();
     coverageVersion = 0;
 
     /**

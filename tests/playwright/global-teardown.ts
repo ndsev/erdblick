@@ -1,24 +1,12 @@
-import type { FullConfig } from '@playwright/test';
+import type {FullConfig} from '@playwright/test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { createInterface } from 'node:readline';
 import v8ToIstanbul = require('v8-to-istanbul');
 import { createCoverageMap, type CoverageMap } from 'istanbul-lib-coverage';
 import { createContext } from 'istanbul-lib-report';
 import reports = require('istanbul-reports');
-
-/**
- * Global Playwright teardown.
- *
- * Summarises V8 JavaScript and CSS coverage collected during the test run into
- * `coverage/playwright/v8-coverage-summary.json` and shuts down the `mapget`
- * process that was spawned in `global-setup.ts` using the per-port pid stored
- * in `tests/playwright/.cache/global-state-<port>.json`.
- */
-
-interface GlobalState {
-    mapgetPid: number | null;
-    baseURL: string;
-}
+import {stopBackend} from './global-setup';
 
 interface CoverageStats {
     totalBytes: number;
@@ -122,48 +110,43 @@ function normalizeSourceMappedFilePath(repoRoot: string, sourcePath: string): st
     return null;
 }
 
-async function buildSourceMappedJsCoverage(
+async function mergeSourceMappedJsCoverage(
     repoRoot: string,
-    entries: V8JSCoverageEntry[]
-): Promise<CoverageMap | null> {
-    const coverageMap = createCoverageMap({});
-
-    for (const entry of entries) {
-        const scriptPath = resolveCoverageAssetPath(repoRoot, entry.url);
-        if (!scriptPath) {
-            continue;
-        }
-
-        const sourceMapPath = `${scriptPath}.map`;
-        if (!fs.existsSync(sourceMapPath)) {
-            continue;
-        }
-
-        const compiledSource = entry.source || entry.text || fs.readFileSync(scriptPath, 'utf8');
-        const sourceMap = JSON.parse(fs.readFileSync(sourceMapPath, 'utf8'));
-        const converter = v8ToIstanbul(scriptPath, 0, {
-            source: compiledSource,
-            sourceMap: { sourcemap: sourceMap }
-        });
-
-        await converter.load();
-        converter.applyCoverage(entry.functions || []);
-        const convertedCoverage = converter.toIstanbul();
-        for (const [convertedPath, fileCoverage] of Object.entries(convertedCoverage)) {
-            const normalizedPath = normalizeSourceMappedFilePath(repoRoot, convertedPath);
-            if (!normalizedPath) {
-                continue;
-            }
-            coverageMap.merge({
-                [normalizedPath]: {
-                    ...fileCoverage,
-                    path: normalizedPath
-                }
-            });
-        }
+    entry: V8JSCoverageEntry,
+    coverageMap: CoverageMap
+): Promise<void> {
+    const scriptPath = resolveCoverageAssetPath(repoRoot, entry.url);
+    if (!scriptPath) {
+        return;
     }
 
-    return coverageMap.files().length ? coverageMap : null;
+    const sourceMapPath = `${scriptPath}.map`;
+    if (!fs.existsSync(sourceMapPath)) {
+        return;
+    }
+
+    const compiledSource = entry.source || entry.text || fs.readFileSync(scriptPath, 'utf8');
+    const sourceMap = JSON.parse(fs.readFileSync(sourceMapPath, 'utf8'));
+    const converter = v8ToIstanbul(scriptPath, 0, {
+        source: compiledSource,
+        sourceMap: { sourcemap: sourceMap }
+    });
+
+    await converter.load();
+    converter.applyCoverage(entry.functions || []);
+    const convertedCoverage = converter.toIstanbul();
+    for (const [convertedPath, fileCoverage] of Object.entries(convertedCoverage)) {
+        const normalizedPath = normalizeSourceMappedFilePath(repoRoot, convertedPath);
+        if (!normalizedPath) {
+            continue;
+        }
+        coverageMap.merge({
+            [normalizedPath]: {
+                ...fileCoverage,
+                path: normalizedPath
+            }
+        });
+    }
 }
 
 function writeSourceMappedJsHtmlReport(covDir: string, coverageMap: CoverageMap): string {
@@ -429,18 +412,23 @@ function writeV8CoverageHtmlReport(summary: Summary, covDir: string): void {
  *
  * @param filePath Path to the NDJSON file.
  */
-function loadNdjson<T>(filePath: string): T[] {
+async function* readNdjson<T>(filePath: string): AsyncGenerator<T> {
     if (!fs.existsSync(filePath)) {
-        // No coverage file for this kind; treat as empty.
-        return [];
+        return;
     }
 
-    const content = fs.readFileSync(filePath, 'utf8');
-    return content
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-        .map((line) => JSON.parse(line) as T);
+    // One QHD browser suite can collect more source text than V8 permits in a
+    // single string. A line holds one script or stylesheet coverage record.
+    const input = fs.createReadStream(filePath, {encoding: 'utf8'});
+    const lines = createInterface({input, crlfDelay: Infinity});
+    try {
+        for await (const line of lines) {
+            if (line.trim()) yield JSON.parse(line) as T;
+        }
+    } finally {
+        lines.close();
+        input.destroy();
+    }
 }
 
 /**
@@ -450,17 +438,19 @@ function loadNdjson<T>(filePath: string): T[] {
  *
  * @param entries Raw V8 JS coverage entries emitted by Chromium.
  */
-function computeJsStats(entries: V8JSCoverageEntry[]): {
-    totalBytes: number;
-    usedBytes: number;
-    pct: number;
-    byScript: Record<string, CoverageStats>;
-} {
+async function collectJsCoverage(
+    entries: AsyncIterable<V8JSCoverageEntry>,
+    repoRoot: string,
+    sourceMapped: CoverageMap
+): Promise<{stats: Summary['js']; entryCount: number}> {
+    let entryCount = 0;
     let totalBytes = 0;
     let usedBytes = 0;
     const byScript: Record<string, CoverageStats> = {};
 
-    for (const entry of entries) {
+    for await (const entry of entries) {
+        entryCount++;
+        await mergeSourceMappedJsCoverage(repoRoot, entry, sourceMapped);
         // Prefer the original source text when available.
         const source = (entry && (entry.source || entry.text)) || '';
         const len = source.length;
@@ -532,24 +522,22 @@ function computeJsStats(entries: V8JSCoverageEntry[]): {
     }
 
     return {
-        totalBytes,
-        usedBytes,
-        pct: totalBytes ? (usedBytes * 100) / totalBytes : 0,
-        byScript
+        stats: {totalBytes, usedBytes, pct: totalBytes ? (usedBytes * 100) / totalBytes : 0, byScript},
+        entryCount
     };
 }
 
-function computeCssStats(entries: V8CSSCoverageEntry[]): {
-    totalBytes: number;
-    usedBytes: number;
-    pct: number;
-    byStylesheet: Record<string, CoverageStats>;
-} {
+async function collectCssCoverage(entries: AsyncIterable<V8CSSCoverageEntry>): Promise<{
+    stats: Summary['css'];
+    entryCount: number;
+}> {
+    let entryCount = 0;
     let totalBytes = 0;
     let usedBytes = 0;
     const byStylesheet: Record<string, CoverageStats> = {};
 
-    for (const entry of entries) {
+    for await (const entry of entries) {
+        entryCount++;
         // CSS coverage only exposes `text` and ranges.
         const text = (entry && entry.text) || '';
         const len = text.length;
@@ -600,10 +588,8 @@ function computeCssStats(entries: V8CSSCoverageEntry[]): {
     }
 
     return {
-        totalBytes,
-        usedBytes,
-        pct: totalBytes ? (usedBytes * 100) / totalBytes : 0,
-        byStylesheet
+        stats: {totalBytes, usedBytes, pct: totalBytes ? (usedBytes * 100) / totalBytes : 0, byStylesheet},
+        entryCount
     };
 }
 
@@ -620,20 +606,16 @@ async function writeV8CoverageSummary(): Promise<void> {
         ? path.resolve(process.env['EB_PLAYWRIGHT_COVERAGE_DIR'])
         : path.join(repoRoot, 'coverage', 'playwright');
 
-    const jsEntries = loadNdjson<V8JSCoverageEntry>(
-        path.join(covDir, 'v8-js-coverage.ndjson')
+    // Process each observation before reading its successor. A run can append
+    // gigabytes of repeated bundle source even when the final report is small.
+    const sourceMappedCoverage = createCoverageMap({});
+    const {stats: js, entryCount: jsCount} = await collectJsCoverage(
+        readNdjson<V8JSCoverageEntry>(path.join(covDir, 'v8-js-coverage.ndjson')), repoRoot, sourceMappedCoverage
     );
-    const cssEntries = loadNdjson<V8CSSCoverageEntry>(
-        path.join(covDir, 'v8-css-coverage.ndjson')
+    const {stats: css, entryCount: cssCount} = await collectCssCoverage(
+        readNdjson<V8CSSCoverageEntry>(path.join(covDir, 'v8-css-coverage.ndjson'))
     );
-
-    // If no coverage was collected at all, do not emit a summary.
-    if (!jsEntries.length && !cssEntries.length) {
-        return;
-    }
-
-    const js = computeJsStats(jsEntries);
-    const css = computeCssStats(cssEntries);
+    if (!jsCount && !cssCount) return;
 
     const combinedTotal = js.totalBytes + css.totalBytes;
     const combinedUsed = js.usedBytes + css.usedBytes;
@@ -648,8 +630,7 @@ async function writeV8CoverageSummary(): Promise<void> {
         }
     };
 
-    const sourceMappedCoverage = await buildSourceMappedJsCoverage(repoRoot, jsEntries);
-    if (sourceMappedCoverage) {
+    if (sourceMappedCoverage.files().length) {
         summary.sourceMappedJs = {
             generated: true,
             reportPath: writeSourceMappedJsHtmlReport(covDir, sourceMappedCoverage),
@@ -674,60 +655,23 @@ async function writeV8CoverageSummary(): Promise<void> {
 
 async function globalTeardown(config: FullConfig): Promise<void> {
     console.log('[playwright] Global teardown started');
-    if (process.env['EB_MAPGET_MCP_TEST_OAUTH'] === '1') {
-        const keyPath = path.join(process.cwd(), 'tests', 'playwright', '.cache',
-            `mcp-test-key-${process.env['EB_APP_PORT'] || '9000'}.pem`);
-        fs.rmSync(keyPath, {force: true});
-    }
     try {
-        // Coverage summary generation is best-effort; ignore failures so tests
-        // do not fail purely due to coverage post-processing.
-        console.log('[playwright] Writing Playwright coverage summary');
-        await writeV8CoverageSummary();
-        console.log('[playwright] Playwright coverage summary complete');
-    } catch {
-        console.warn('[playwright] Playwright coverage summary failed');
-    }
-
-    const configDir = process.cwd();
-    const port = process.env["EB_APP_PORT"] || '9000';
-    const statePath = path.join(
-        configDir,
-        'tests',
-        'playwright',
-        '.cache',
-        `global-state-${port}.json`
-    );
-
-    // If there is no state file, there is no `mapget` process to terminate.
-    if (!fs.existsSync(statePath)) {
-        console.log('[playwright] No mapget state file found; nothing to stop');
-        return;
-    }
-
-    let state: GlobalState | null;
-    try {
-        const content = fs.readFileSync(statePath, 'utf-8');
-        state = JSON.parse(content) as GlobalState;
-    } catch {
-        state = null;
-    }
-    fs.rmSync(statePath, {force: true});
-
-    if (state && state.mapgetPid) {
+        await stopBackend(config);
+    } finally {
+        if (process.env['EB_MAPGET_MCP_TEST_OAUTH'] === '1') {
+            const keyPath = path.join(process.cwd(), 'tests', 'playwright', '.cache',
+                `mcp-test-key-${process.env['EB_APP_PORT'] || '9000'}.pem`);
+            fs.rmSync(keyPath, {force: true});
+        }
         try {
-            // Best-effort termination of the `mapget` process started in setup.
-            const targetPid = process.platform === 'win32' ? state.mapgetPid : -state.mapgetPid;
-            console.log(`[playwright] Stopping mapget backend pid ${state.mapgetPid}`);
-            process.kill(targetPid, 'SIGTERM');
+            console.log('[playwright] Writing Playwright coverage summary');
+            await writeV8CoverageSummary();
+            console.log('[playwright] Playwright coverage summary complete');
         } catch {
-            try {
-                process.kill(state.mapgetPid, 'SIGTERM');
-            } catch {
-                // ignore if already exited
-            }
+            console.warn('[playwright] Playwright coverage summary failed');
         }
     }
+
     console.log('[playwright] Global teardown complete');
 }
 

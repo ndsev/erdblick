@@ -180,12 +180,8 @@ export async function openOmnibar(page: Page, query: string): Promise<Locator> {
 }
 
 export async function enableMapLayer(page: Page, mapLabel: string, layerLabel: string): Promise<void> {
-    // Open the layer dialog through the toolbar button.
-    const mapsButton = page.getByTestId('maps-toggle');
-    await mapsButton.click({ force: true });
-
+    await openLayerDialog(page);
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
-    await expect(dialog).toBeVisible();
 
     const mapNode = dialog.getByRole('treeitem').filter({
         has: page.getByRole('checkbox', {name: mapLabel, exact: true})
@@ -222,14 +218,31 @@ export async function navigateToArea(page: Page, lon: number, lat: number, level
 
 export async function openLayerDialog(page: Page): Promise<void> {
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
-    if (await dialog.isVisible()) {
-        // Dialog is already open; nothing to do.
-        return;
+    const toolbarButton = page.getByTestId('maps-toggle').getByRole('button');
+    await expect(toolbarButton).toBeVisible();
+    const openButton = page.getByRole('button', {name: 'Open maps configuration panel', exact: true});
+    if (await openButton.isVisible()) {
+        await openButton.click();
     }
-
-    const mapsButton = page.getByTestId('maps-toggle');
-    await mapsButton.click({ force: true });
     await expect(dialog).toBeVisible();
+}
+
+/** Drag the east handle to the requested width. A diagonal gesture must keep the top and bottom fixed. */
+export async function resizeMapsPanel(page: Page, width: number, verticalDelta = 0): Promise<void> {
+    const panel = page.getByTestId('map-layer-dialog').locator('.p-dialog').first();
+    const before = await panel.boundingBox();
+    const handle = await panel.locator('[data-resize-corner="e"]').boundingBox();
+    if (!before || !handle) throw new Error('Maps panel must be open before resizing');
+    const x = handle.x + handle.width / 2;
+    const y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + width - before.width, y + verticalDelta, {steps: 6});
+    await page.mouse.up();
+    await expect.poll(async () => Math.abs((await panel.boundingBox())!.width - width)).toBeLessThan(3);
+    const after = (await panel.boundingBox())!;
+    expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+    expect(Math.abs(after.height - before.height)).toBeLessThan(2);
 }
 
 export async function closeLayerDialog(page: Page): Promise<void> {

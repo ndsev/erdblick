@@ -2,7 +2,7 @@
   margin: 0;
 
   .p-dialog {
-    min-width: 44em;
+    min-width: min(44em, calc(100vw - 1rem));
     width: 46em;
     max-width: calc(100vw - 1em);
   }

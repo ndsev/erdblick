@@ -547,8 +547,26 @@ FeatureLayerStyle::FeatureLayerStyle(SharedUint8Array const& yamlArray)
         }
         try {
             // Preserve the source rule index for diagnostics and rule-scoped runtime state.
-            rules_.emplace_back(rule, sourceRuleIndex);
-            rules_.back().assignRenderRuleIndices(renderRuleIndex);
+            auto& parsed = rules_.emplace_back(rule, sourceRuleIndex);
+            if (auto const& option = parsed.selectedFeatureOption()) {
+                auto declared = std::ranges::find(options_, *option, &FeatureStyleOption::id_);
+                bool const ordinary = parsed.supportsMode(FeatureStyleRule::NoHighlight);
+                if (!ordinary || declared == options_.end() || declared->type_ != FeatureStyleOptionType::Bool) {
+                    auto& issue = validationReport_.addIssue(
+                        "error", "schema", "rule-skipped",
+                        ordinary ? "selected-feature-option must name a declared Boolean stylesheet option."
+                                 : "selected-feature-option requires ordinary drawing mode (none).",
+                        locationForNode(rule["selected-feature-option"]));
+                    issue.ruleIndex = sourceRuleIndex;
+                    issue.rulePath = rulePath;
+                    issue.property = "selected-feature-option";
+                    ++validationReport_.skippedRuleCount;
+                    rules_.pop_back();
+                    continue;
+                }
+                declared->restrictsPointRulesToSelection_ = true;
+            }
+            parsed.assignRenderRuleIndices(renderRuleIndex);
         } catch (std::exception const& e) {
             ++validationReport_.skippedRuleCount;
             auto& issue = validationReport_.addIssue(

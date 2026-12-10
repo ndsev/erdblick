@@ -45,10 +45,9 @@ bool BoundEvalFun::hasIssueReporter() const
     return reportIssueRef_ || static_cast<bool>(reportIssue_);
 }
 
-namespace
-{
 /** Parse the YAML arrow keyword into the enum used by rendering code. */
-std::optional<FeatureStyleRule::Arrow> parseArrowMode(std::string const& arrowStr) {
+std::optional<FeatureStyleRule::Arrow> FeatureStyleRule::parseArrowMode(std::string_view arrowStr)
+{
     if (arrowStr == "none") {
         return FeatureStyleRule::NoArrow;
     }
@@ -66,33 +65,8 @@ std::optional<FeatureStyleRule::Arrow> parseArrowMode(std::string const& arrowSt
     return {};
 }
 
-/** Parse the shared style length-unit aliases used by offsets and dashes. */
-FeatureStyleRule::LengthUnit parseLengthUnit(std::string unit)
+namespace
 {
-    std::ranges::transform(unit, unit.begin(), [](unsigned char value) {
-        return static_cast<char>(std::tolower(value));
-    });
-    return unit == "pixel" || unit == "pixels" || unit == "px"
-        ? FeatureStyleRule::LengthUnit::Pixel
-        : FeatureStyleRule::LengthUnit::Meter;
-}
-
-/** Expand one supported Deck box shorthand into its four-value form. */
-std::array<float, 4> parseLabelBox(
-    YAML::Node const& node,
-    bool allowScalar,
-    bool allowPair)
-{
-    if (allowScalar && node.IsScalar()) {
-        auto const value = node.as<float>();
-        return {value, value, value, value};
-    }
-    auto const values = node.as<std::vector<float>>();
-    if (allowPair && values.size() == 2U) {
-        return {values[0], values[1], values[0], values[1]};
-    }
-    return {values.at(0), values.at(1), values.at(2), values.at(3)};
-}
 
 /** Parse one geometry keyword from YAML into the corresponding mapget geometry enum. */
 std::optional<mapget::GeomType> parseGeometryEnum(std::string const& enumStr) {
@@ -314,6 +288,7 @@ FeatureStyleRule::FeatureStyleRule(const FeatureStyleRule& other, bool resetNonI
         exactType_.reset();
         type_.reset();
         filter_.clear();
+        if (isShapePointScope()) entryFilter_.reset();
         branchMode_ = BranchMode::None;
         subRules_.clear();
     }
@@ -349,6 +324,12 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         }
         else if (scopeStr == "attribute") {
             scope_ = Attribute;
+        }
+        else if (scopeStr == "shapepoint") {
+            scope_ = ShapePoint;
+        }
+        else if (scopeStr == "shapepoint-attribute") {
+            scope_ = ShapePointAttribute;
         }
         else {
             std::cout << "Unsupported scope: " << scopeStr << std::endl;
@@ -404,10 +385,6 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
             lodRange_ = {kMinimumLod, kMaximumLod};
         }
     }
-    if (yaml["min-lod-expression"].IsDefined()) {
-        minimumLodExpression_ =
-            yaml["min-lod-expression"].as<std::string>();
-    }
     if (yaml["geometry-name"].IsDefined()) {
         auto name = yaml["geometry-name"].as<std::string>();
         geometryName_ = name == "*" ? std::nullopt : std::optional<std::string>{std::move(name)};
@@ -427,21 +404,6 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
     if (yaml["filter"].IsDefined()) {
         // Parse a simfil filter expression, e.g. `properties.functionalRoadClass == 4`
         filter_ = anyWrap(yaml["filter"].as<std::string>());
-    }
-    if (yaml["selectable"].IsDefined()) {
-        // Parse the selectable flag.
-        selectable_ = yaml["selectable"].as<bool>();
-    }
-    if (yaml["color"].IsDefined()) {
-        // Parse a CSS color
-        auto colorStr = yaml["color"].as<std::string>();
-        color_ = Color(colorStr).toFVec4();
-        hasExplicitColor_ = true;
-    }
-    if (yaml["color-expression"].IsDefined()) {
-        // Set a simfil expression which returns an RGBA integer, or a parsable color.
-        colorExpression_ = yaml["color-expression"].as<std::string>();
-        hasExplicitColor_ = true;
     }
     if (yaml["color-scale"].IsDefined()) {
         auto const scaleYaml = yaml["color-scale"];
@@ -483,15 +445,7 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         colorScale_ = std::move(scale);
         hasExplicitColor_ = true;
     }
-    if (yaml["opacity"].IsDefined()) {
-        // Parse an opacity float value in range 0..1
-        color_.a = yaml["opacity"].as<float>();
-        hasExplicitOpacity_ = true;
-    }
-    if (yaml["width"].IsDefined()) {
-        // Parse a line width, defaults to pixels
-        width_ = yaml["width"].as<float>();
-    }
+    parseDrawingProperties(yaml);
     if (yaml["width-scale"].IsDefined()) {
         auto const scaleYaml = yaml["width-scale"];
         WidthScale scale;
@@ -539,29 +493,6 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         }
         glow_ = glow;
     }
-    if (yaml["depth-test"].IsDefined()) {
-        depthTest_ = yaml["depth-test"].as<bool>();
-    }
-    if (yaml["surface-shading"].IsDefined()) {
-        surfaceShading_ = yaml["surface-shading"].as<bool>();
-    }
-    if (yaml["polygon-height"].IsDefined()) {
-        polygonHeight_ = yaml["polygon-height"].as<double>();
-    }
-    if (yaml["polygon-height-expression"].IsDefined()) {
-        polygonHeightExpression_ =
-            yaml["polygon-height-expression"].as<std::string>();
-    }
-    if (yaml["z-index"].IsDefined()) {
-        zIndex_ = yaml["z-index"].as<double>();
-    }
-    if (yaml["z-index-expression"].IsDefined()) {
-        zIndexExpression_ = yaml["z-index-expression"].as<std::string>();
-    }
-    if (yaml["z-index-group-expression"].IsDefined()) {
-        zIndexGroupExpression_ =
-            yaml["z-index-group-expression"].as<std::string>();
-    }
     if (yaml["z-index-role"].IsDefined()) {
         auto const role = yaml["z-index-role"].as<std::string>();
         if (role == "support") {
@@ -578,14 +509,6 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
             throw std::invalid_argument("point-cloud-max-points must be an unsigned 32-bit integer");
         pointCloudMaxPoints_ = static_cast<uint32_t>(quota);
     }
-    if (yaml["billboard"].IsDefined()) {
-        // Parse whether the rendered primitive should face the camera.
-        billboard_ = yaml["billboard"].as<bool>();
-    }
-    if (yaml["flat"].IsDefined()) {
-        // Parse option to clamp feature to ground (ignoring height), defaults to false
-        flat_ = yaml["flat"].as<bool>();
-    }
     if (yaml["outline-color"].IsDefined()) {
         // Parse option to have a feature outline color.
         outlineColor_ = Color(yaml["outline-color"].as<std::string>()).toFVec4();
@@ -594,77 +517,23 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         // Parse option for the width of the feature outline color.
         outlineWidth_ = yaml["outline-width"].as<float>();
     }
-    if (yaml["vertical-offset"].IsDefined()) {
-        // Convenience alias for the "up" component of the local offset.
-        offset_.z = yaml["vertical-offset"].as<double>();
-    }
-    if (yaml["lateral-offset"].IsDefined()) {
-        // Convenience alias for the lateral/local-X component of the offset.
-        offset_.x = yaml["lateral-offset"].as<double>();
-    }
-    if (yaml["offset"].IsDefined() && yaml["offset"].size() >= 1) {
-        offset_.x = yaml["offset"][0].as<double>();
-        offset_.y = yaml["offset"][1].as<double>();
-        offset_.z = yaml["offset"][2].as<double>();
-    }
-    if (yaml["offset-increment"].IsDefined() && yaml["offset-increment"].size() >= 3) {
-        offsetIncrement_.x = yaml["offset-increment"][0].as<double>();
-        offsetIncrement_.y = yaml["offset-increment"][1].as<double>();
-        offsetIncrement_.z = yaml["offset-increment"][2].as<double>();
-    }
-    if (yaml["lateral-offset-unit"].IsDefined()) {
-        lateralOffsetUnit_ = parseLengthUnit(
-            yaml["lateral-offset-unit"].as<std::string>());
-    }
     if (yaml["point-merge-grid-cell"].IsDefined() && yaml["point-merge-grid-cell"].size() >= 3) {
         pointMergeGridCellSize_ = glm::dvec3();
         pointMergeGridCellSize_->x = yaml["point-merge-grid-cell"][0].as<double>();
         pointMergeGridCellSize_->y = yaml["point-merge-grid-cell"][1].as<double>();
         pointMergeGridCellSize_->z = yaml["point-merge-grid-cell"][2].as<double>();
     }
-    if (yaml["icon-url"].IsDefined()) {
-        iconUrl_ = yaml["icon-url"].as<std::string>();
-    }
-    if (yaml["icon-url-expression"].IsDefined()) {
-        iconUrlExpression_ = yaml["icon-url-expression"].as<std::string>();
-    }
 
     /////////////////////////////////////
     /// Line Style Fields
     /////////////////////////////////////
 
-    if (yaml["dashed"].IsDefined()) {
-        dashed_ = yaml["dashed"].as<bool>();
-    }
-    if (yaml["dash-length"].IsDefined()) {
-        dashLength_ = yaml["dash-length"].as<float>();
-        // Preserve the legacy one-value cadence unless a gap is authored.
-        if (!yaml["dash-gap"].IsDefined()) {
-            dashGap_ = dashLength_;
-        }
-    }
-    if (yaml["dash-gap"].IsDefined()) {
-        dashGap_ = yaml["dash-gap"].as<float>();
-    }
-    if (yaml["dash-unit"].IsDefined()) {
-        dashUnit_ = parseLengthUnit(yaml["dash-unit"].as<std::string>());
-    }
     if (yaml["gap-color"].IsDefined()) {
         auto colorStr = yaml["gap-color"].as<std::string>();
         gapColor_ = Color(colorStr).toFVec4();
     }
     if (yaml["dash-pattern"].IsDefined()) {
         dashPattern_ = yaml["dash-pattern"].as<int>();
-    }
-    if (yaml["arrow"].IsDefined()) {
-        // Parse line arrowheads
-        auto arrowStr = yaml["arrow"].as<std::string>();
-        if (auto arrowMode = parseArrowMode(arrowStr))
-            arrow_ = *arrowMode;
-    }
-    if (yaml["arrow-expression"].IsDefined()) {
-        // Set a simfil expression which returns 'forward', 'backward' or 'double'.
-        arrowExpression_ = yaml["arrow-expression"].as<std::string>();
     }
 
     /////////////////////////////////////
@@ -676,10 +545,6 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         relationTypePattern_ =
             yaml["relation-type"].as<std::string>();
         relationType_ = *relationTypePattern_;
-    }
-    if (yaml["relation-line-height-offset"].IsDefined()) {
-        // Parse vertical offset for relation line in meters.
-        relationLineHeightOffset_ = yaml["relation-line-height-offset"].as<float>();
     }
     if (yaml["relation-line-geometry"].IsDefined()) {
         auto const value = yaml["relation-line-geometry"].as<std::string>();
@@ -727,9 +592,15 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
         attributeTypePattern_ = yaml["attribute-type"].as<std::string>();
         attributeType_ = *attributeTypePattern_;
     }
-    if (yaml["attribute-filter"].IsDefined()) {
-        // Parse an attribute based on its field value, e.g. `speedLimitKmh > 100`
-        attributeFilter_ = yaml["attribute-filter"].as<std::string>();
+    if (yaml["attribute-point-series-field"].IsDefined()) {
+        attributePointSeriesField_ = yaml["attribute-point-series-field"].as<std::string>();
+    }
+    if (auto option = yaml["selected-feature-option"]) {
+        selectedFeatureOption_ = option.as<std::string>();
+    }
+    auto entryFilter = yaml[isShapePointScope() ? "point-filter" : "attribute-filter"];
+    if (entryFilter.IsDefined()) {
+        entryFilter_ = entryFilter.as<std::string>();
     }
     if (yaml["attribute-layer-type"].IsDefined()) {
         // Parse an attribute type regular expression, e.g. `Road.*Layer`
@@ -748,125 +619,6 @@ void FeatureStyleRule::parse(const YAML::Node& yaml)
             attributeValidityGeometry_ = false;
         else
             std::cout << "Unsupported validity requirement: " << reqValidityStr << std::endl;
-    }
-
-    /////////////////////////////////////
-    /// Label Rule Fields
-    /////////////////////////////////////
-
-    if (yaml["label-font-family"].IsDefined()) {
-        labelFontFamily_ = yaml["label-font-family"].as<std::string>();
-    }
-    if (yaml["label-font-weight"].IsDefined()) {
-        labelFontWeight_ = yaml["label-font-weight"].as<uint32_t>();
-    }
-    if (yaml["label-size"].IsDefined()) {
-        labelSize_ = yaml["label-size"].as<float>();
-    }
-    if (yaml["label-size-scale"].IsDefined()) {
-        labelSizeScale_ = yaml["label-size-scale"].as<float>();
-    }
-    if (yaml["label-size-units"].IsDefined()) {
-        auto const units = yaml["label-size-units"].as<std::string>();
-        if (units == "meters") {
-            labelSizeUnit_ = LabelSizeUnit::Meter;
-        }
-        else if (units == "common") {
-            labelSizeUnit_ = LabelSizeUnit::Common;
-        }
-        else {
-            labelSizeUnit_ = LabelSizeUnit::Pixel;
-        }
-    }
-    if (yaml["label-size-min-pixels"].IsDefined()) {
-        labelSizeMinPixels_ = yaml["label-size-min-pixels"].as<float>();
-    }
-    if (yaml["label-size-max-pixels"].IsDefined()) {
-        labelSizeMaxPixels_ = yaml["label-size-max-pixels"].as<float>();
-    }
-    if (yaml["label-angle"].IsDefined()) {
-        labelAngle_ = yaml["label-angle"].as<float>();
-    }
-    if (yaml["label-color"].IsDefined()) {
-        labelColor_ = Color(yaml["label-color"].as<std::string>()).toFVec4();
-    }
-    if (yaml["label-opacity"].IsDefined()) {
-        labelOpacity_ = yaml["label-opacity"].as<float>();
-    }
-    if (yaml["label-collision"].IsDefined()) {
-        labelCollision_ = yaml["label-collision"].as<bool>();
-    }
-    if (yaml["label-collision-priority"].IsDefined()) {
-        labelCollisionPriority_ =
-            yaml["label-collision-priority"].as<int32_t>();
-    }
-    if (yaml["label-outline-color"].IsDefined()) {
-        labelOutlineColor_ = Color(yaml["label-outline-color"].as<std::string>()).toFVec4();
-    }
-    if (yaml["label-outline-width"].IsDefined()) {
-        labelOutlineWidth_ = yaml["label-outline-width"].as<float>();
-    }
-    if (yaml["label-background"].IsDefined()) {
-        labelBackground_ = yaml["label-background"].as<bool>();
-    }
-    if (yaml["label-background-color"].IsDefined()) {
-        labelBackgroundColor_ = Color(yaml["label-background-color"].as<std::string>()).toFVec4();
-    }
-    if (yaml["label-border-color"].IsDefined()) {
-        labelBorderColor_ = Color(yaml["label-border-color"].as<std::string>()).toFVec4();
-    }
-    if (yaml["label-border-width"].IsDefined()) {
-        labelBorderWidth_ = yaml["label-border-width"].as<float>();
-    }
-    if (yaml["label-background-padding"].IsDefined()) {
-        labelBackgroundPadding_ = parseLabelBox(
-            yaml["label-background-padding"],
-            false,
-            true);
-    }
-    if (yaml["label-background-border-radius"].IsDefined()) {
-        labelBackgroundBorderRadius_ = parseLabelBox(
-            yaml["label-background-border-radius"],
-            true,
-            false);
-    }
-    if (yaml["label-text-anchor"].IsDefined()) {
-        auto const anchor = yaml["label-text-anchor"].as<std::string>();
-        labelTextAnchor_ = anchor == "start"
-            ? LabelTextAnchor::Start
-            : anchor == "end" ? LabelTextAnchor::End : LabelTextAnchor::Middle;
-    }
-    if (yaml["label-alignment-baseline"].IsDefined()) {
-        auto const baseline =
-            yaml["label-alignment-baseline"].as<std::string>();
-        labelAlignmentBaseline_ = baseline == "top"
-            ? LabelAlignmentBaseline::Top
-            : baseline == "bottom"
-                ? LabelAlignmentBaseline::Bottom
-                : LabelAlignmentBaseline::Center;
-    }
-    if (yaml["label-text-expression"].IsDefined()) {
-        // Parse label SIMFIL expression
-        labelTextExpression_ = yaml["label-text-expression"].as<std::string>();
-    }
-    if (yaml["label-text"].IsDefined()) {
-        // Parse label placeholder text
-        labelText_ = yaml["label-text"].as<std::string>();
-    }
-    if (yaml["label-pixel-offset"].IsDefined()) {
-        labelPixelOffset_ = yaml["label-pixel-offset"].as<std::pair<float, float>>();
-    }
-    if (yaml["label-line-height"].IsDefined()) {
-        labelLineHeight_ = yaml["label-line-height"].as<float>();
-    }
-    if (yaml["label-word-break"].IsDefined()) {
-        labelWordBreak_ = yaml["label-word-break"].as<std::string>() ==
-                "break-all"
-            ? LabelWordBreak::BreakAll
-            : LabelWordBreak::BreakWord;
-    }
-    if (yaml["label-max-width"].IsDefined()) {
-        labelMaxWidth_ = yaml["label-max-width"].as<float>();
     }
 
     /////////////////////////////////////
@@ -913,6 +665,13 @@ bool FeatureStyleRule::forEachMatchingRule(
         }
     }
 
+    // first-of selects a leaf for this original geometry. A sibling may
+    // target another named line on the same feature at identical coordinates.
+    if (branchMode_ == BranchMode::None && context.sourceGeometryType &&
+        !supports(*context.sourceGeometryType, context.sourceGeometryName)) {
+        return false;
+    }
+
     if (relationType_ && context.relationName) {
         if (!std::regex_match(
                 context.relationName->begin(),
@@ -922,25 +681,29 @@ bool FeatureStyleRule::forEachMatchingRule(
             return false;
         }
     }
-    if (attributeType_) {
-        if (!context.attributeName ||
-            !std::regex_match(
-                context.attributeName->begin(),
-                context.attributeName->end(),
-                *attributeType_))
-        {
+    // mapget has already applied the top-level point-series rule's two regexes.
+    // A child inheriting either selector can trust that match. A different child
+    // selector needs the occurrence name ($name) or its attribute layer ($layer).
+    auto const* channelRule = context.pointSeriesChannelRule;
+    auto matchesOccurrence = [&](auto const& pattern, auto const& rowName,
+                                 std::string const& projectedField, bool matchedByChannel) {
+        if (!pattern || matchedByChannel)
+            return true;
+        if (rowName)
+            return std::regex_match(rowName->begin(), rowName->end(), *pattern);
+        if (!channelRule)
             return false;
-        }
-    }
-    if (attributeLayerType_) {
-        if (!context.attributeLayer ||
-            !std::regex_match(
-                context.attributeLayer->begin(),
-                context.attributeLayer->end(),
-                *attributeLayerType_))
-        {
+        auto value = entryEvalFun.evaluate(projectedField);
+        if (!value.isa(simfil::ValueType::String))
             return false;
-        }
+        auto const text = value.stringView();
+        return std::regex_match(text.begin(), text.end(), *pattern);
+    };
+    if (!matchesOccurrence(attributeType_, context.attributeName, "$name",
+                           channelRule && attributeTypePattern_ == channelRule->attributeTypePattern_) ||
+        !matchesOccurrence(attributeLayerType_, context.attributeLayer, "$layer",
+                           channelRule && attributeLayerTypePattern_ == channelRule->attributeLayerTypePattern_)) {
+        return false;
     }
     if (attributeValidityGeometry_ &&
         (!context.hasValidity ||
@@ -966,9 +729,8 @@ bool FeatureStyleRule::forEachMatchingRule(
     };
     auto const& hostEvalFun = featureEvalFun ? *featureEvalFun : entryEvalFun;
     if (!expressionMatches(hostEvalFun, filter_) ||
-        (context.attributeName &&
-         attributeFilter_ &&
-         !expressionMatches(entryEvalFun, *attributeFilter_)))
+        ((context.attributeName || isShapePointScope()) && entryFilter_ &&
+         !expressionMatches(entryEvalFun, *entryFilter_)))
     {
         return false;
     }
@@ -1138,24 +900,27 @@ FeatureStyleRule::expressionUses() const
             result.emplace_back(std::move(property), expression);
         }
     };
-    append("filter", filter_);
-    if (attributeFilter_) {
-        append("attribute-filter", *attributeFilter_);
+    bool needsHeading = tangent_.mode != TangentMode::None;
+    for (auto const& [index, expression] : drawingExpressions_) {
+        auto const& name = drawingProperties()[index].key;
+        append(name + "-expression", expression);
+        needsHeading = needsHeading || name == "point-tangent-mode";
     }
-    append("color-expression", colorExpression_);
+    if (needsHeading) append("point-tangent-heading", "$heading");
+    append("filter", filter_);
+    if (entryFilter_) {
+        append(isShapePointScope() ? "point-filter" : "attribute-filter", *entryFilter_);
+    }
+    for (auto const& property : drawingProperties()) {
+        if (property.expressionMember)
+            append(property.key + "-expression", this->*property.expressionMember);
+    }
     if (colorScale_) {
         append("color-scale.expression", colorScale_->expression);
     }
     if (widthScale_) {
         append("width-scale.expression", widthScale_->expression);
     }
-    append("arrow-expression", arrowExpression_);
-    append("min-lod-expression", minimumLodExpression_);
-    append("polygon-height-expression", polygonHeightExpression_);
-    append("z-index-expression", zIndexExpression_);
-    append("z-index-group-expression", zIndexGroupExpression_);
-    append("icon-url-expression", iconUrlExpression_);
-    append("label-text-expression", labelTextExpression_);
     return result;
 }
 
@@ -1588,7 +1353,7 @@ int FeatureStyleRule::dashPattern() const
     return dashPattern_;
 }
 
-FeatureStyleRule::Arrow FeatureStyleRule::arrow(BoundEvalFun const& evalFun) const
+FeatureStyleRule::Arrow FeatureStyleRule::arrow(BoundEvalFun const& evalFun, Arrow viewDefault) const
 {
     if (!arrowExpression_.empty()) {
         auto arrowVal = evalFun.evaluate(arrowExpression_);
@@ -1608,13 +1373,13 @@ FeatureStyleRule::Arrow FeatureStyleRule::arrow(BoundEvalFun const& evalFun) con
         std::cout << "Invalid result for arrow expression: " << arrowExpression_
                   << ": " << arrowVal.toString() << std::endl;
     }
-    return arrow_;
+    return arrow_.value_or(viewDefault);
 }
 
-std::optional<FeatureStyleRule::Arrow> FeatureStyleRule::constantArrow() const
+std::optional<FeatureStyleRule::Arrow> FeatureStyleRule::constantArrow(Arrow viewDefault) const
 {
     return arrowExpression_.empty()
-        ? std::optional<Arrow>{arrow_}
+        ? std::optional<Arrow>{arrow_.value_or(viewDefault)}
         : std::nullopt;
 }
 
@@ -1951,9 +1716,9 @@ std::optional<std::string> const& FeatureStyleRule::attributeTypePattern() const
     return attributeTypePattern_;
 }
 
-std::optional<std::string> const& FeatureStyleRule::attributeFilter() const
+std::optional<std::string> const& FeatureStyleRule::entryFilter() const
 {
-    return attributeFilter_;
+    return entryFilter_;
 }
 
 std::optional<std::regex> const& FeatureStyleRule::attributeLayerType() const

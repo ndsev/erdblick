@@ -19,7 +19,7 @@ namespace
 constexpr uint32_t kStreamDescriptorBytes = 48U;
 constexpr uint32_t kContributionDescriptorBytes = 56U;
 constexpr uint32_t kContributionSpanBytes = 16U;
-constexpr uint32_t kPickRecordBytes = 32U;
+constexpr uint32_t kPickRecordBytes = 28U;
 constexpr uint32_t kPickMemberBytes = 8U;
 constexpr uint32_t kLabelRecordBytes = 176U;
 constexpr uint32_t kResourceRequestBytes = 24U;
@@ -33,6 +33,8 @@ constexpr uint16_t kKnownMaterialFlags =
     static_cast<uint16_t>(GpuMaterialFlag::DualStrokePath) |
     static_cast<uint16_t>(GpuMaterialFlag::SemanticSupport) |
     static_cast<uint16_t>(GpuMaterialFlag::SemanticOverlay) |
+    static_cast<uint16_t>(GpuMaterialFlag::PointSquare) |
+    static_cast<uint16_t>(GpuMaterialFlag::PointTangent) |
     static_cast<uint16_t>(GpuMaterialFlag::PointRing) |
     static_cast<uint16_t>(GpuMaterialFlag::SurfaceShading) |
     kGpuScreenLengthAnchorFlags;
@@ -245,8 +247,8 @@ private:
         (flags & static_cast<uint16_t>(GpuMaterialFlag::SimplePath)) != 0U;
     auto const dualStrokePath =
         (flags & static_cast<uint16_t>(GpuMaterialFlag::DualStrokePath)) != 0U;
-    auto const pointRing =
-        (flags & static_cast<uint16_t>(GpuMaterialFlag::PointRing)) != 0U;
+    auto const pointShapes = flags & (static_cast<uint16_t>(GpuMaterialFlag::PointRing) |
+        static_cast<uint16_t>(GpuMaterialFlag::PointSquare) | static_cast<uint16_t>(GpuMaterialFlag::PointTangent));
     auto const surfaceShading =
         (flags & static_cast<uint16_t>(GpuMaterialFlag::SurfaceShading)) != 0U;
     auto const screenLengthAnchor = static_cast<uint16_t>(
@@ -260,7 +262,7 @@ private:
     if ((compactPath && simplePath) ||
         (dualStrokePath && !compactPath && !simplePath) ||
         (semanticRoles != 0U && !std::has_single_bit(semanticRoles)) ||
-        (pointRing && kind != GpuPrimitiveKind::Point) ||
+        (pointShapes && (kind != GpuPrimitiveKind::Point || !std::has_single_bit(uint16_t(pointShapes)))) ||
         (surfaceShading && kind != GpuPrimitiveKind::SurfaceTriangle) ||
         ((compactPath || simplePath) &&
             kind != GpuPrimitiveKind::PathSegment) ||
@@ -273,7 +275,7 @@ private:
         return 0U;
     }
     switch (kind) {
-    case GpuPrimitiveKind::Point: return kGpuPointRecordBytes;
+    case GpuPrimitiveKind::Point: return (flags & static_cast<uint16_t>(GpuMaterialFlag::PointTangent)) ? kGpuTangentRecordBytes : kGpuPointRecordBytes;
     case GpuPrimitiveKind::PathSegment:
         return simplePath
             ? dualStrokePath
@@ -745,9 +747,9 @@ std::vector<std::byte> GpuRenderPacketCodec::encode(
         writer.put(offset + 8U, pick.channelOrdinal);
         writer.put(offset + 12U, pick.entryOrdinal);
         writer.put(offset + 16U, pick.endpointRole);
-        writer.put(offset + 20U, pick.navigationAltitude);
-        writer.put(offset + 24U, pick.presentationZIndexSlot);
-        writer.put(offset + 28U, pick.presentationPrimitiveOrder);
+        writer.put(offset + 20U, pick.presentationZIndexSlot);
+        writer.put(offset + 24U, pick.presentationPrimitiveOrder);
+        writer.put(offset + 25U, static_cast<uint8_t>(pick.hasNonVectorPresentation));
     }
 
     for (uint32_t index = 0U; index < packet.labels.size(); ++index) {
@@ -1164,9 +1166,9 @@ GpuRenderPacketInfo GpuRenderPacketCodec::validate(
                 (firstPick + ordinal) * kPickRecordBytes;
             auto const localPick = reader.get<uint32_t>(pick + 4U);
             auto const presentationZIndexSlot =
-                reader.get<uint32_t>(pick + 24U);
+                reader.get<uint32_t>(pick + 20U);
             auto const presentationPrimitiveOrder =
-                reader.get<uint32_t>(pick + 28U);
+                reader.get<uint8_t>(pick + 24U);
             auto const hasPresentation =
                 presentationZIndexSlot !=
                     std::numeric_limits<uint32_t>::max();
@@ -1270,10 +1272,9 @@ GpuRenderPacketInfo GpuRenderPacketCodec::validate(
 
     for (uint32_t index = 0U; index < picks.second; ++index) {
         auto const pick = picks.first + index * kPickRecordBytes;
-        auto const navigationAltitude = reader.get<float>(pick + 20U);
-        if (std::isinf(navigationAltitude)) {
+        if (reader.get<uint8_t>(pick + 25U) > 1U) {
             throw std::invalid_argument(
-                "GpuRenderPacket pick navigation altitude is infinite.");
+                "GpuRenderPacket non-vector pick flag is invalid.");
         }
         if (reader.get<uint32_t>(pick) >= contributions.second) {
             throw std::invalid_argument(

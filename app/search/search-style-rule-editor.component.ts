@@ -1,3 +1,4 @@
+import type {SearchGradientProjection} from "./search-gradient.model";
 import {
     ChangeDetectionStrategy,
     Component,
@@ -307,6 +308,7 @@ import type {SearchStyleProjectionWarning} from "./search-style-sheet.converter"
                                         [completionZIndex]="completionZIndex"
                                         [colorPickerOverlayOptions]="colorPickerOverlayOptions"
                                         [dataSummary]="valueSummary(rule.color.field)"
+                                        [gradientProjection]="gradientProjections?.[drafts.indexOf(rule)]"
                                         [dataSummaryStatus]="dataSummaryStatus"
                                         [canUpdateFromData]="canRefreshValueSummaries"
                                         (updateFromDataRequested)="updateFromDataRequested.emit()"
@@ -365,6 +367,7 @@ export class SearchStyleRuleEditorComponent implements OnChanges {
     @Input() completionZIndex = 30050;
     @Input() completionOwnerPrefix = "search-style-rule";
     @Input() colorPickerOverlayOptions?: OverlayOptions;
+    @Input() gradientProjections?: Array<SearchGradientProjection | undefined>;
     @Input() dataSummaryStatus: SearchValueSummariesState["status"] = "idle";
     @Input() valueSummaryForExpression?: (expression: string) => SearchValueSummary | undefined;
     @Input() showAddButton = true;

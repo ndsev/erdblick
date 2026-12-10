@@ -1,3 +1,4 @@
+import type {SpatialExtentSettings} from "./spatial-extent.model";
 import {
     type ConnectionRetryPolicy,
     connectionRetryPolicySchema,
@@ -61,7 +62,8 @@ export class MapDataState {
             this.layerZoomLevelState,
             this.layerAutoZoomLevelState,
             this.layerPresetSelectionState,
-            this.mapPresetSelectionState
+            this.mapPresetSelectionState,
+            this.spatialExtentSettingsState
         ] as Array<PerViewState<unknown>>;
     }
 
@@ -94,6 +96,27 @@ export class MapDataState {
         },
         () => this.viewSettings.viewIds
     );
+
+    /** Sparse per-map overrides use the generic JSON URL/state codec. */
+    readonly spatialExtentSettingsState = this.persistence.registerPerViewState<Record<string, SpatialExtentSettings>>(
+        {name: "spatialExtentSettings", urlParamName: "extent", defaultValue: {},
+            schema: z.record(z.string(), z.object({limitToSpatialExtent: Boolish, showSpatialExtent: Boolish}))},
+        () => this.viewSettings.viewIds
+    );
+
+    /** Read defaults without materializing catalog-dependent entries in saved state. */
+    spatialExtentSettings(viewIndex: number, mapId: string): SpatialExtentSettings {
+        const settings = this.spatialExtentSettingsState.getValue(viewIndex);
+        return settings?.[mapId] ?? {limitToSpatialExtent: true, showSpatialExtent: false};
+    }
+
+    /** Store non-default preferences while leaving unknown/reloading map identities intact. */
+    setSpatialExtentSettings(viewIndex: number, mapId: string, value: SpatialExtentSettings): void {
+        const values = {...this.spatialExtentSettingsState.getValue(viewIndex)};
+        if (value.limitToSpatialExtent && !value.showSpatialExtent) delete values[mapId];
+        else values[mapId] = {...value};
+        this.spatialExtentSettingsState.next(viewIndex, values);
+    }
 
     readonly layerNamesState = this.persistence.registerState<Array<string>>({
         name: "layerNames",

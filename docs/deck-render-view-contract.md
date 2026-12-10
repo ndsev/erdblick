@@ -37,6 +37,12 @@ their contribution removes those aliases. Navigation remains synchronous and
 uses local identities or already located references. Click and hover consumers
 recheck their current intent after the asynchronous lookup.
 
+The GPU chooses the visible fragment using the style's drawing order. For a
+3D pick it returns the physical depth of that fragment before drawing-order
+bias. A semantic overlay returns the depth of its supporting surface. Hover
+reads identities while the pointer moves and resolves mesh depth once it rests.
+Starting a camera gesture samples the surface immediately.
+
 ### UI integration
 - `getCanvasClientRect(): DOMRect`
 - `onTick(cb: () => void): void`

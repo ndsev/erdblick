@@ -130,6 +130,34 @@ describe("feature search native style compilation", () => {
 
     beforeAll(async () => { await initializeLibrary(); });
 
+    it("recolors a completed Present gradient without changing any native request channel", () => {
+        const parser = new coreLib.TileLayerParser() as TileLayerParser;
+        try {
+            uint8ArrayToWasmOrThrow(buffer => parser.setDataSourceInfo(buffer),
+                new TextEncoder().encode(JSON.stringify(metadata)));
+            const search = createFeatureSearchStateEntry({query: "laneId >= 0"});
+            const channels = (stops: {value: number; color: string}[]) => {
+                const compiled = compileFeatureSearchStyle({
+                    ...search, concreteScope: "feature", backendQuery: search.query, resultFields: ["laneId"],
+                    searchStyleRules: [{geometry: ["line"], filter: [], color: {
+                        mode: "gradient", rangeMode: "present", field: "laneId", stops, fallbackColor: "#888888"
+                    }}]
+                }, {mapId: "Map", layerId: "Lane", key: "Map/Lane"}, parser, ["Lane"]);
+                try {
+                    expect(compiled.filterPlan.valid).toBe(true);
+                    return compiled.filterPlan.channels;
+                } finally {
+                    compiled.style.featureLayerStyle?.delete();
+                }
+            };
+            const waiting = channels([]);
+            expect(waiting).toHaveLength(2);
+            expect(channels([{value: 20, color: "#0000ff"}, {value: 90, color: "#ff0000"}])).toEqual(waiting);
+        } finally {
+            parser.delete();
+        }
+    });
+
     it("recovers from a failed schema build without poisoning the next import", () => {
         const parser = new coreLib.TileLayerParser();
         const invalid = structuredClone(metadata);

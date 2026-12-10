@@ -47,7 +47,7 @@ declare let window: DebugWindow;
         @if (!environment.visualizationOnly) {
             <datasources></datasources>
             <advanced-preferences></advanced-preferences>
-            <map-panel></map-panel>
+            <map-panel (generalPreferencesRequested)="preferences.openTab('general')"></map-panel>
             @if (layout.isDialogOpen(cacheResetDialogLayoutId)) {
                 <cache-reset-dialog></cache-reset-dialog>
             }
@@ -93,11 +93,11 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     protected readonly diagnosticsExportDialogLayoutId = DIAGNOSTICS_EXPORT_DIALOG_LAYOUT_ID;
     protected readonly featureSearchExportDialogLayoutId = FEATURE_SEARCH_EXPORT_DIALOG_LAYOUT_ID;
 
-    @ViewChild('preferences') private preferences?: Pick<PreferencesComponent, 'openRendering'>;
+    @ViewChild('preferences') private preferences?: Pick<PreferencesComponent, 'openTab'>;
     protected readonly notificationActions: InfoMessageActions = {
         [GPU_BUFFER_RENDERING_ACTION]: () => {
             if (!this.preferences) throw new Error('Rendering preferences are unavailable.');
-            this.preferences.openRendering();
+            this.preferences.openTab("rendering");
         }
     };
     private readonly configurationNotices: InfoMessageRef[] = [];
@@ -186,9 +186,9 @@ export class AppComponent implements AfterViewInit, OnDestroy {
         this.detachDialogDragEndListener?.();
     }
 
-    /** Keeps dialogs and the omnibar wrapper in a deterministic z-order based on focus clicks. */
+    /** Keeps mouse and keyboard activation in the same dialog/omnibar stacking order. */
     private bindDialogFocusStacking() {
-        const handler = (event: MouseEvent) => {
+        const handler = (event: Event) => {
             const target = event.target as HTMLElement | null;
             if (!target) {
                 return;
@@ -218,8 +218,10 @@ export class AppComponent implements AfterViewInit, OnDestroy {
             }
         };
         document.addEventListener('mousedown', handler, true);
+        document.addEventListener('focusin', handler, true);
         this.detachDialogFocusListener = () => {
             document.removeEventListener('mousedown', handler, true);
+            document.removeEventListener('focusin', handler, true);
         };
     }
 

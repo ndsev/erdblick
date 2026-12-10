@@ -123,7 +123,8 @@ describe("viewer action shared contract fixtures", () => {
         expect(catalog.channels.filter(channel => channel.writable).map(channel => channel.name))
             .toEqual(Object.entries(applicationControls).filter(([, channel]) => channel.writable).map(([name]) => name));
         expect(catalog.actions).toHaveLength(33);
-        expect(catalog.channels).toHaveLength(21);
+        expect(catalog.channels).toHaveLength(22);
+        expect(catalog.channels).toContainEqual(expect.objectContaining({name: "view.geometryDisplay", writable: true}));
         expect(catalog.actions.some(action => String(action.name) === "viewer_list_sessions")).toBe(false);
     });
 

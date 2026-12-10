@@ -2,19 +2,13 @@ import "@angular/compiler";
 import { describe, expect, it, vi } from "vitest";
 import { DeckMapView } from "../../../../app/mapview/deck/deck-view.controller";
 
-interface LocationCameraHarness {
-    altitudeToZoom(altitude: number, latitude: number): number;
-    zoomToAltitude(zoom: number, latitude: number): number;
-}
+import {altitudeToZoom, zoomToAltitude} from "../../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter";
 
 describe("DeckMapView", () => {
 
     it("roundtrips negative location zoom through persisted altitude", () => {
-        const view: LocationCameraHarness = Object.assign(Object.create(DeckMapView.prototype), {
-            getViewportHeightPixels: () => 600
-        });
         for (const zoom of [-8, -2, -0.541, 0, 12]) {
-            expect(view.altitudeToZoom(view.zoomToAltitude(zoom, 48), 48)).toBeCloseTo(zoom, 8);
+            expect(altitudeToZoom(zoomToAltitude(zoom, 48, 600), 48, 600)).toBeCloseTo(zoom, 8);
         }
     });
 

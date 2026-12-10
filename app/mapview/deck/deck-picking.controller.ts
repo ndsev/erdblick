@@ -11,11 +11,13 @@ import {
     type WebMercatorViewport
 } from "@deck.gl/core";
 import { BehaviorSubject } from "rxjs";
-import { TileFeatureId } from "../../inspection/inspection.model";
+import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.model";
 import type { FeaturePickTarget } from "../../inspection/feature-identity.model";
-import { featureSetsEqual } from "../../mapdata/feature-inspection.adapter";
+import { hoverTargetsEqual } from "../../mapdata/feature-inspection.adapter";
 import { RenderedFeaturePickResult, RenderNavigationTarget } from "../render-view.model";
+import { DeckGltfNodeLayer, DeckGltfPickProxyLayer } from "./deck-gltf-node.layer";
 import { ErdblickVectorLayer } from "./erdblick-vector.layer";
+import {VIEW_VERTEX_STYLE_ORDER} from "./tile-subset-interaction.model";
 import { GpuScene } from "./gpu-scene.visualization";
 import { GpuTextLayerHost } from "./gpu-text-layer.host";
 import {
@@ -35,7 +37,7 @@ export type DeckPickingSurface = Pick<DeckGlDeck<DeckMercatorView | DeckFirstPer
 /** Live renderer resources are read lazily so replacement invalidates pending samples. */
 export interface DeckPickingContext {
     deck(): DeckPickingSurface | null;
-    scene(): Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick"> | null;
+    scene(): Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick" | "showOccludedVertices"> | null;
     viewport(): WebMercatorViewport | null;
     cachedFeaturePicks(targets: FeaturePickTarget[]): TileFeatureId[];
     resolveFeaturePicks(targets: FeaturePickTarget[]): Promise<TileFeatureId[]>;
@@ -60,9 +62,15 @@ export interface DeckClickResult {
     markerPosition: NavigationAnchor | null;
 }
 
+/** Hover and the drill menu identify models by their bounds. A primary click
+ * inside overlapping model bounds must identify the visible mesh. */
+interface DeckDrillPickResult extends RenderedFeaturePickResult {
+    topIsGltfProxy?: boolean;
+}
+
 /** Owns one canvas's pick decoding, bounded hover queue, and stale-readback cancellation. */
 export class DeckPicking {
-    readonly hoveredFeatureIds = new BehaviorSubject<TileFeatureId[]>([]);
+    readonly hoveredFeatureIds = new BehaviorSubject<HoveredFeature[]>([]);
     private isCameraInteracting = false;
     private destroyed = false;
 
@@ -95,6 +103,7 @@ export class DeckPicking {
     /** Invalidates samples before the gesture recognizer starts a camera interaction. */
     pointerDown(): void {
         this.hoverPickGeneration += 1;
+        this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
         this.pendingHoverDetailPosition = null;
         this.cancelHoverPickScheduling();
@@ -146,17 +155,40 @@ export class DeckPicking {
         const options = this.options();
         const useDesktopDrillPick = this.desktopDrillPickingEnabled
             && (!pointerType || pointerType === "mouse");
-        let featureIds = useDesktopDrillPick
-            ? (await this.drillPickFeatures(screenPosition, options.radius, options.maxObjects)).topFeatureIds
-            : (await this.featurePickResultFromPickingInfos([info])).topFeatureIds;
-        if (!featureIds.length && !useDesktopDrillPick) {
-            featureIds = (await this.drillPickFeatures(screenPosition, options.radius, 1)).topFeatureIds;
+        let picked = useDesktopDrillPick
+            ? await this.drillPickFeatures(screenPosition, options.radius, options.maxObjects)
+            : await this.featurePickResultFromPickingInfos([info]);
+        if (!picked.topFeatureIds.length && !useDesktopDrillPick) {
+            picked = await this.drillPickFeatures(screenPosition, options.radius, 1);
+        }
+        if (picked.topIsGltfProxy) {
+            const mesh = await this.pickVisibleGltfMesh(screenPosition, options.radius);
+            if (mesh) return mesh;
         }
         // Grouped points retain every semantic member; lower objects are context-menu results.
+        const featureIds = picked.topFeatureIds;
         const markerPosition = featureIds.length
             ? this.markerPositionForFeature(info, screenPosition, featureIds[0], options.radius, options.maxObjects)
             : null;
         return {featureIds, markerPosition};
+    }
+
+    /**
+     * A model can have a courtyard, or its box can rise above a neighbouring
+     * roof. Read the front surface once and take both identity and elevation
+     * from that fragment before opening the inspection panel.
+     */
+    private async pickVisibleGltfMesh(
+        screenPosition: {x: number; y: number}, radius: number
+    ): Promise<DeckClickResult | null> {
+        const layerIds = this.eligiblePickLayerIds("markerAnchorEligible");
+        if (!this.deck || !layerIds.length) return null;
+        const hit = await this.deck.pickObjectAsync({...screenPosition, radius, layerIds, unproject3D: true});
+        if (!(hit?.layer instanceof DeckGltfNodeLayer)) return null;
+        const markerPosition = markerAnchorFromPickingInfo(hit);
+        if (!markerPosition) return null;
+        const featureIds = await this.resolvePickedFeatures(this.featureIdsFromPickingInfo(hit));
+        return featureIds.length ? {featureIds, markerPosition} : null;
     }
 
     private static readonly UNSELECTABLE_FEATURE_INDEX = 0xffffffff;
@@ -184,6 +216,9 @@ export class DeckPicking {
     private hoverPickInFlight = false;
 
     private hoverPickGeneration = 0;
+
+    /** A moving pointer identified a surface whose height requires a depth readback. */
+    private hoverNeedsSurfaceDepth = false;
 
     private topHoverFeatureIds: TileFeatureId[] = [];
 
@@ -299,21 +334,54 @@ export class DeckPicking {
         screenPos: { x: number; y: number },
         radius: number,
         maxObjects: number
-    ): Promise<RenderedFeaturePickResult> {
-        if (!this.deck) {
+    ): Promise<DeckDrillPickResult> {
+        const deck = this.deck;
+        if (!deck) {
             return { topFeatureIds: [], featureIds: [] };
         }
-        const pickedObjects = this.deck.pickMultipleObjects({
+        const layerIds = this.drillPickLayerIds();
+        const pickedObjects = deck.pickMultipleObjects({
             x: screenPos.x,
             y: screenPos.y,
             radius,
             depth: maxObjects,
-            layerIds: this.drillPickLayerIds(),
+            layerIds,
             unproject3D: false
         });
-        return this.featurePickResultFromPickingInfos(
-            pickedObjects,
-            maxObjects);
+        const scene = this.gpuScene;
+        if (scene?.showOccludedVertices === false) {
+            // A later drill pass can reveal either a vertex under the bridge or
+            // a second exposed handle beside the pointer. The original, unpeeled
+            // pixels in the click radius distinguish them.
+            const hidden = new Set(pickedObjects.slice(1).filter(pick =>
+                this.renderedPickOrder(pick)?.styleOrder === VIEW_VERTEX_STYLE_ORDER));
+            if (hidden.size) {
+                if (radius > 0) {
+                    const exposed = await this.visiblePicksNear(deck, screenPos, radius, layerIds);
+                    if (deck !== this.deck || scene !== this.gpuScene) return {topFeatureIds: [], featureIds: []};
+                    const exposedVertices = new Set(exposed.filter(pick =>
+                        this.renderedPickOrder(pick)?.styleOrder === VIEW_VERTEX_STYLE_ORDER).map(pick => pick.index));
+                    for (const pick of hidden) if (exposedVertices.has(pick.index)) hidden.delete(pick);
+                }
+                // Keep the actual front surface as the primary hit. The remaining
+                // exposed handles are still available in the drill-pick menu.
+                return this.featurePickResultFromPickingInfos(pickedObjects.filter(pick => !hidden.has(pick)), maxObjects, true);
+            }
+        }
+        return this.featurePickResultFromPickingInfos(pickedObjects, maxObjects);
+    }
+
+    /** Read the visible objects in a canvas-clipped area without peeling away the front surface. */
+    private visiblePicksNear(deck: DeckPickingSurface, position: {x: number; y: number}, radius: number,
+                             layerIds: string[], maxObjects?: number): Promise<PickingInfo[]> {
+        const canvas = deck.getCanvas();
+        const x = Math.max(0, position.x - radius);
+        const y = Math.max(0, position.y - radius);
+        const right = Math.min(canvas?.clientWidth ?? Infinity, position.x + radius + 1);
+        const bottom = Math.min(canvas?.clientHeight ?? Infinity, position.y + radius + 1);
+        return layerIds.length && right > x && bottom > y
+            ? deck.pickObjectsAsync({x, y, width: right - x, height: bottom - y, layerIds, maxObjects})
+            : Promise.resolve([]);
     }
 
     /** Returns the current top-level layer ids explicitly marked as ordinary feature representations. */
@@ -328,7 +396,7 @@ export class DeckPicking {
 
     /** Collects stable top-level layer ids carrying one explicit interaction capability. */
     private eligiblePickLayerIds(
-        capability: "drillPickEligible" | "navigationAnchorEligible"
+        capability: "drillPickEligible" | "navigationAnchorEligible" | "markerAnchorEligible" | "hoverIdentityEligible"
     ): string[] {
         if (!this.deck) {
             return [];
@@ -344,7 +412,9 @@ export class DeckPicking {
                 return;
             }
             const layer = entry as { id?: unknown; props?: DeckFeaturePickLayerProps };
-            if (layer.props?.[capability] !== true || typeof layer.id !== "string" || seen.has(layer.id)) {
+            const eligible = layer.props?.[capability] ??
+                (capability === "hoverIdentityEligible" && layer.props?.navigationAnchorEligible);
+            if (!eligible || typeof layer.id !== "string" || seen.has(layer.id)) {
                 return;
             }
             seen.add(layer.id);
@@ -357,15 +427,15 @@ export class DeckPicking {
     /** Orders picks, preserving the first render object's atomic feature group while flattening all hits. */
     private async featurePickResultFromPickingInfos(
         pickedObjects: PickingInfo[],
-        maxFeatures = Number.POSITIVE_INFINITY
-    ): Promise<RenderedFeaturePickResult> {
-        let topFeatureIds: TileFeatureId[] = [];
-        const featureIds: TileFeatureId[] = [];
+        maxFeatures = Number.POSITIVE_INFINITY,
+        keepFrontSurface = false
+    ): Promise<DeckDrillPickResult> {
+        const result: DeckDrillPickResult = {topFeatureIds: [], featureIds: []};
         const seen = new Set<string>();
         const candidates = pickedObjects.map((picked, index) => ({
             picked,
             index,
-            order: this.renderedPickOrder(picked)
+            order: keepFrontSurface && index === 0 ? undefined : this.renderedPickOrder(picked)
         }));
         const orderedVectorPicks = candidates
             .filter(candidate => candidate.order !== undefined)
@@ -390,11 +460,12 @@ export class DeckPicking {
             if (!groupFeatureIds.length) {
                 continue;
             }
-            if (!topFeatureIds.length) {
+            if (!result.topFeatureIds.length) {
                 // One rendered point can represent several server-grouped
                 // features. Preserve that atomic membership independently of
                 // the flat, bounded context-menu result.
-                topFeatureIds = groupFeatureIds;
+                result.topFeatureIds = groupFeatureIds;
+                if (picked.layer instanceof DeckGltfPickProxyLayer) result.topIsGltfProxy = true;
             }
             for (const featureId of groupFeatureIds) {
                 const identity = `${featureId.mapTileKey}\u0000${featureId.featureId}`;
@@ -402,19 +473,19 @@ export class DeckPicking {
                     continue;
                 }
                 seen.add(identity);
-                featureIds.push(featureId);
-                if (featureIds.length >= maxFeatures) {
-                    return { topFeatureIds, featureIds };
+                result.featureIds.push(featureId);
+                if (result.featureIds.length >= maxFeatures) {
+                    return result;
                 }
             }
         }
-        return { topFeatureIds, featureIds };
+        return result;
     }
 
     /** Resolve ordering metadata for one GPU vector picking result. */
     private renderedPickOrder(
         picked: PickingInfo
-    ): { zIndex: number; primitiveOrder: number } | undefined {
+    ): ReturnType<GpuScene["pickOrder"]> {
         const globalPickIndex = Number(
             (picked.object as { globalPickIndex?: unknown } | undefined)
                 ?.globalPickIndex ?? picked.index
@@ -430,6 +501,9 @@ export class DeckPicking {
 
     /** Resolves feature ids from metadata already returned by a deck picking operation. */
     private featureIdsFromPickingInfo(picked: PickingInfo): FeaturePickTarget[] {
+        if (picked.layer instanceof DeckGltfNodeLayer) {
+            return picked.layer.resolveSurfaceFeatures(picked.index);
+        }
         const globalPickIndex = Number(
             (picked.object as { globalPickIndex?: unknown } | undefined)
                 ?.globalPickIndex ?? picked.index
@@ -515,6 +589,7 @@ export class DeckPicking {
     /** Clears hover work and highlights that belong to the previously installed deck view. */
     clearHoverPickingState(updateInspection = true): void {
         this.hoverPickGeneration += 1;
+        this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
         this.pendingHoverDetailPosition = null;
         this.latestHoverPosition = null;
@@ -582,7 +657,7 @@ export class DeckPicking {
         }
         const generation = this.hoverPickGeneration;
         const radius = Math.max(0, Math.trunc(this.options().radius));
-        const navigationLayerIds = this.navigationPickLayerIds();
+        const navigationLayerIds = this.eligiblePickLayerIds("hoverIdentityEligible");
         this.hoverPickInFlight = true;
         try {
             const topPick = navigationLayerIds.length
@@ -612,6 +687,8 @@ export class DeckPicking {
             // drill stack while the cursor still covers one of its objects.
             const settledFeatureIds = this.hoveredFeatureIds.getValue();
             const remainsInSettledStack = topFeatureIds.length > 0 &&
+                topFeatureIds[0].featureId === settledFeatureIds[0]?.featureId &&
+                topFeatureIds[0].mapTileKey === settledFeatureIds[0]?.mapTileKey &&
                 topFeatureIds.every(topFeature =>
                     settledFeatureIds.some(settledFeature =>
                         settledFeature.mapTileKey === topFeature.mapTileKey &&
@@ -622,15 +699,13 @@ export class DeckPicking {
             if (!this.allowPitchAndBearing) {
                 return;
             }
-            this.publishNavigationTarget(
-                (topPick
-                    ? navigationTargetFromPickingInfo({
-                        ...topPick,
-                        x: position.x,
-                        y: position.y
-                    }, radius)
-                    : null) ?? this.groundNavigationTarget(position)
-            );
+            const target = topPick
+                ? navigationTargetFromPickingInfo(topPick, radius)
+                : this.groundNavigationTarget(position);
+            // Point and path snap coordinates are available immediately. A mesh
+            // needs a depth sample, which the idle pass takes once motion stops.
+            this.hoverNeedsSurfaceDepth = Boolean(topPick && !target);
+            this.publishNavigationTarget(target);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover anchor picking failed.", error);
@@ -676,26 +751,10 @@ export class DeckPicking {
         }
         const generation = this.hoverPickGeneration;
         const radius = Math.max(0, Math.trunc(this.options().radius));
-        const canvas = deck.getCanvas();
-        const left = Math.max(0, position.x - radius);
-        const top = Math.max(0, position.y - radius);
-        const right = Math.min(canvas?.clientWidth ?? position.x + radius + 1,
-            position.x + radius + 1);
-        const bottom = Math.min(canvas?.clientHeight ?? position.y + radius + 1,
-            position.y + radius + 1);
         const drillLayerIds = this.drillPickLayerIds();
         this.hoverPickInFlight = true;
         try {
-            const picked = drillLayerIds.length && right > left && bottom > top
-                ? await deck.pickObjectsAsync({
-                    x: left,
-                    y: top,
-                    width: right - left,
-                    height: bottom - top,
-                    layerIds: drillLayerIds,
-                    maxObjects: DeckPicking.HOVER_PICK_MAX_OBJECTS
-                })
-                : [];
+            const picked = await this.visiblePicksNear(deck, position, radius, drillLayerIds, DeckPicking.HOVER_PICK_MAX_OBJECTS);
             if (deck !== this.deck || generation !== this.hoverPickGeneration ||
                 !this.deckCanvasPointerInside || this.isCameraInteracting ||
                 !this.isHoverSampleLocal(position, radius)) {
@@ -711,19 +770,24 @@ export class DeckPicking {
             const topFeatureIds = generation === this.topHoverFeatureGeneration
                 ? this.topHoverFeatureIds
                 : [];
-            if (this.allowPitchAndBearing && featureIds.length) {
-                for (const item of picked) {
-                    const target = navigationTargetFromPickingInfo(
-                        { ...item, x: position.x, y: position.y },
-                        radius
-                    );
-                    if (target) {
-                        this.publishNavigationTarget(target);
-                        break;
-                    }
+            this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
+            if (this.allowPitchAndBearing && this.hoverNeedsSurfaceDepth) {
+                // A rectangular identity query has no per-pixel depth. Read the
+                // same top surface a gesture would acquire, at the cursor.
+                const surface = await deck.pickObjectAsync({
+                    x: position.x,
+                    y: position.y,
+                    radius,
+                    layerIds: this.navigationPickLayerIds(),
+                    unproject3D: true
+                });
+                if (deck === this.deck && generation === this.hoverPickGeneration &&
+                    this.deckCanvasPointerInside && !this.isCameraInteracting &&
+                    this.isHoverSampleLocal(position, radius)) {
+                    const target = surface && navigationTargetFromPickingInfo(surface, radius, true);
+                    this.publishNavigationTarget(target ?? this.groundNavigationTarget(position));
                 }
             }
-            this.publishHoveredFeatures(featureIds.length ? featureIds : topFeatureIds);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover detail picking failed.", error);
@@ -756,9 +820,9 @@ export class DeckPicking {
     }
 
     /** Updates hover consumers only when the logical feature stack actually changed. */
-    private publishHoveredFeatures(featureIds: TileFeatureId[]): void {
+    private publishHoveredFeatures(featureIds: HoveredFeature[]): void {
         const current = this.hoveredFeatureIds.getValue();
-        const unchanged = featureSetsEqual(current, featureIds);
+        const unchanged = hoverTargetsEqual(current, featureIds);
         this.setFeatureHoverState(featureIds.length > 0);
         if (unchanged) {
             return;
@@ -800,7 +864,7 @@ export class DeckPicking {
             y: screenPosition.y,
             radius,
             depth: maxObjects,
-            layerIds: this.drillPickLayerIds(),
+            layerIds: this.eligiblePickLayerIds("markerAnchorEligible"),
             unproject3D: true
         });
         for (const picked of pickedObjects) {

@@ -78,6 +78,7 @@ export interface TileSubsetLayerRenderRequest {
     highlightModeValue: number;
     lod: number;
     lineSimplificationToleranceMeters: number;
+    digitizationDirection?: boolean;
     pointCloud?: PointCloudRenderPolicy;
 }
 
@@ -640,7 +641,6 @@ export class TileSubsetLayerRenderService {
                     pending.dispatch = undefined;
                 } catch (error) {
                     this.failDispatch(workerIndex, pending, error);
-                    void this.pump();
                 }
             };
             if (!needsCatalog) {
@@ -797,7 +797,6 @@ export class TileSubsetLayerRenderService {
         }
         if (message.error) {
             this.failDispatch(workerIndex, pending, new Error(message.error));
-            void this.pump();
             return;
         }
         pending.dispatch();
@@ -993,7 +992,7 @@ export class TileSubsetLayerRenderService {
         return true;
     }
 
-    /** Release one worker only after its transferred packet is admitted or rejected. */
+    /** Reuse the freed slot for queued work, then wake views that still have tiles to submit. */
     private releaseWorker(workerIndex: number, taskId: string): void {
         const pending = this.inFlight.get(taskId);
         this.inFlight.delete(taskId);
@@ -1074,17 +1073,13 @@ export class TileSubsetLayerRenderService {
         pending: PendingRender,
         reason: unknown
     ): void {
-        this.inFlight.delete(pending.task.taskId);
-        this.runningTaskIdByWorker[workerIndex] = null;
         if (reason instanceof StaleSubsetRenderError) {
             this.staleTaskCount += 1;
         } else {
             this.failedTaskCount += 1;
         }
         pending.reject(reason instanceof Error ? reason : new Error(String(reason)));
-        if (this.workers[workerIndex]) {
-            this.idleWorkers.push(workerIndex);
-        }
+        this.releaseWorker(workerIndex, pending.task.taskId);
     }
 
     /** Rejects one task whose worker initialization failed before dispatch. */

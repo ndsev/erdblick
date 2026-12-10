@@ -1,0 +1,321 @@
+<p-treeTable #tt class="inspection-tree-table" scrollHeight="flex" filterMode="strict"
+             [value]="data"
+             [autoLayout]="true"
+             [scrollable]="true"
+             [resizableColumns]="true"
+             [rowHover]="true"
+             [virtualScroll]="true"
+             [virtualScrollItemSize]="rowHeightPx"
+             [tableStyle]="{'min-height': '1px', 'padding': '0px'}"
+             [globalFilterFields]="filterFields">
+    <ng-template pTemplate="caption">
+        @if (showFilter() || toggleableColumns().length) {
+            <div class="filter-container">
+                @if (showFilter()) {
+                    <p-iconfield class="input-container">
+                        @if (filterOptions()) {
+                            <p-inputicon (click)="filterPanel.toggle($event)" styleClass="pi pi-filter"
+                                         style="cursor: pointer"/>
+                        }
+                        <input class="filter-input" type="text" pInputText placeholder="Filter inspection tree"
+                               [(ngModel)]="filterString"
+                               (ngModelChange)="onFilterInput($event)"
+                               (input)="onFilterInput($any($event.target).value)"/>
+                        @if (filterString) {
+                            <i (click)="clearFilter()" class="pi pi-times clear-icon" style="cursor: pointer"></i>
+                        }
+                    </p-iconfield>
+                }
+                @if (toggleableColumns().length) {
+                    <p-buttonGroup class="inspection-column-visibility-buttons">
+                        @for (col of toggleableColumns(); track col.key) {
+                            <p-button class="inspection-column-visibility-button"
+                                      [severity]="isColumnVisible(col) ? 'primary' : 'secondary'"
+                                      [outlined]="!isColumnVisible(col)"
+                                      (click)="toggleColumnVisibility($event, col)"
+                                      [pTooltip]="(isColumnVisible(col) ? 'Hide ' : 'Show ') + col.header + ' column'"
+                                      [tooltipOptions]="{appendTo: 'body'}"
+                                      tooltipPosition="bottom"
+                                      [attr.aria-pressed]="isColumnVisible(col)"
+                                      [attr.aria-label]="(isColumnVisible(col) ? 'Hide ' : 'Show ') + col.header + ' column'">
+                                <span class="material-symbols-outlined">
+                                    {{ col.toggleIcon || 'view_column' }}
+                                </span>
+                            </p-button>
+                        }
+                    </p-buttonGroup>
+                }
+            </div>
+        }
+    </ng-template>
+
+    <ng-template pTemplate="colgroup">
+        <colgroup>
+            @for (col of visibleColumns(); track col.key) {
+                <col [style.width]="col.width"/>
+            }
+        </colgroup>
+    </ng-template>
+
+    <ng-template pTemplate="header">
+        <tr>
+            @for (col of visibleColumns(); track col.key) {
+                <th ttResizableColumn>
+                    <div class="inspection-header-content">
+                        <span class="inspection-header-label">{{ col.header }}</span>
+                        @if (col.key === "key") {
+                            <p-buttonGroup class="table-header-buttons"
+                                           (mousedown)="$event.stopPropagation()">
+                                <p-button class="table-header-button"
+                                          severity="secondary"
+                                          (click)="toggleFullExpansion($event)"
+                                          [disabled]="fullCollapseActive"
+                                          [pTooltip]="fullExpansionActive ? 'Restore expanded state' : 'Expand all nodes'"
+                                          [tooltipOptions]="{appendTo: 'body'}"
+                                          tooltipPosition="bottom"
+                                          [attr.aria-label]="fullExpansionActive ? 'Restore expanded state' : 'Expand all nodes'">
+                                    <span class="material-symbols-outlined">
+                                        {{ fullExpansionActive ? 'settings_backup_restore' : 'unfold_more' }}
+                                    </span>
+                                </p-button>
+                                <p-button class="table-header-button"
+                                          severity="secondary"
+                                          (click)="toggleFullCollapse($event)"
+                                          [disabled]="fullExpansionActive"
+                                          [pTooltip]="fullCollapseActive ? 'Restore collapsed state' : 'Collapse all nodes'"
+                                          [tooltipOptions]="{appendTo: 'body'}"
+                                          tooltipPosition="bottom"
+                                    [attr.aria-label]="fullCollapseActive ? 'Restore collapsed state' : 'Collapse all nodes'">
+                                    <span class="material-symbols-outlined">
+                                        {{ fullCollapseActive ? 'settings_backup_restore' : 'unfold_less' }}
+                                    </span>
+                                </p-button>
+                            </p-buttonGroup>
+                        }
+                    </div>
+                </th>
+            }
+        </tr>
+    </ng-template>
+
+    <ng-template pTemplate="body" let-rowNode let-rowData="rowData">
+        @if (rowData) {
+            <tr [ttRow]="rowNode"
+                [attr.data-inspection-node-id]="rowData['nodeId']"
+                [attr.aria-current]="rowData['pointSelected'] ? 'true' : null"
+                (click)="onRowClick($event, rowNode)"
+                (mouseenter)="onRowHover(rowData)"
+                (mouseleave)="onRowHoverExit(rowData)"
+                [ngClass]="getRowClasses(rowData)">
+                @for (col of visibleColumns(); track $index) {
+                    <td [class]="getStyleClassByType(rowData) + ' inspection-tree-cell'"
+                        [pTooltip]="valueCellUsesBubblePopover(rowNode, rowData, col.key) ? '' : cellTooltip(rowNode, rowData, col.key)"
+                        tooltipPosition="left"
+                        [tooltipOptions]="tooltipOptions"
+                        (mouseenter)="onValueCellMouseEnter($event, rowNode, rowData, col.key)"
+                        (mouseleave)="onValueCellMouseLeave(col.key)">
+                        <div [class.inspection-first-cell-content]="$index === 0"
+                             [class.inspection-value-cell-content]="col.key === 'value'"
+                             class="inspection-cell-content">
+                            @if ($index === 0) {
+                                @if (shouldShowRowActions(rowNode, rowData)) {
+                                    <button type="button"
+                                            class="inspection-row-actions"
+                                            (click)="onRowActionsClick($event, rowNode, rowData)"
+                                            pTooltip="Row actions"
+                                            tooltipPosition="top">...</button>
+                                }
+                                <span class="inspection-row-toggle" (click)="$event.stopPropagation()">
+                                    <p-treeTableToggler [rowNode]="rowNode"/>
+                                </span>
+                            }
+                            @if (col.key === "key" && rowData["incomingLoading"]) {
+                                <i class="pi pi-spinner pi-spin" role="status" aria-label="Loading incoming relations"></i>
+                            }
+                            @if (col.key === "value" && rowData["pointRange"]; as range) {
+                                <span (click)="$event.stopPropagation()">
+                                    <input #vertex type="number" aria-label="Vertex index" placeholder="Vertex index"
+                                           min="0" [max]="range.count - 1" step="1" style="width: 8em"
+                                           (keydown.enter)="inspectVertexIndex($event, rowData, vertex)"/>
+                                    <button type="button" (click)="inspectVertexIndex($event, rowData, vertex)">Inspect</button>
+                                </span>
+                            }
+                            @if (col.key === "value" && rowData["sourceNodeId"]) {
+                                <button type="button" class="inspection-value-action" aria-label="Open source record"
+                                        title="Open source record"
+                                        (click)="onValueBubbleClick($event, {targetNodeId: rowData['sourceNodeId']})">
+                                    <i class="pi pi-arrow-up-right"></i></button>
+                            }
+                            @if (col.key === "value" && rowData["reopenPointTarget"]; as target) {
+                                <button type="button" (click)="inspectPointRow($event, target)">Open current feature</button>
+                            }
+                            @if (col.key === "key" && rowData["retryIncoming"]) {
+                                <button type="button" aria-label="Reload incoming relations"
+                                        (click)="$event.stopPropagation(); rowData['retryIncoming']()">Retry</button>
+                            }
+                            @if (shouldShowValueCopyButton(rowNode, rowData, col.key)) {
+                                <p-button class="inspection-value-copy-button"
+                                          severity="secondary"
+                                          (click)="copyNodeValue($event, rowData)"
+                                          pTooltip="Copy"
+                                          [tooltipOptions]="{appendTo: 'body'}"
+                                          tooltipPosition="left">
+                                    <span class="material-symbols-outlined">content_copy</span>
+                                </p-button>
+                            }
+                            @if (col.key === "value" && shouldShowValueBubbles(rowNode, rowData)) {
+                                <span class="inspection-value-bubbles">
+                                    @for (bubble of rowData["valueBubbles"]; track bubble.targetNodeId + ':' + bubble.label + ':' + $index) {
+                                        @if (hasBubbleChildren(bubble)) {
+                                            <span class="inspection-value-bubble-group">
+                                                @for (child of bubble.children; track child.targetNodeId + ':' + child.label + ':' + $index) {
+                                                    <span class="inspection-value-bubble-frame"
+                                                          (mouseenter)="onValueBubbleHover(child, rowData)"
+                                                          (mouseleave)="onValueBubbleHoverExit(child, rowData)">
+                                                        <button type="button"
+                                                                class="inspection-value-bubble"
+                                                                [ngClass]="valueBubbleClasses(child)"
+                                                                (click)="onValueBubbleClick($event, child)">
+                                                            {{ valueBubbleDisplayText(child) }}
+                                                        </button>
+                                                        <button type="button"
+                                                                class="inspection-value-bubble-copy"
+                                                                (click)="copyValueBubble($event, child)">
+                                                            <span class="material-symbols-outlined">content_copy</span>
+                                                        </button>
+                                                    </span>
+                                                }
+                                            </span>
+                                        } @else {
+                                            <span class="inspection-value-bubble-frame"
+                                                  (mouseenter)="onValueBubbleHover(bubble, rowData)"
+                                                  (mouseleave)="onValueBubbleHoverExit(bubble, rowData)">
+                                                <button type="button"
+                                                        class="inspection-value-bubble"
+                                                        [ngClass]="valueBubbleClasses(bubble)"
+                                                        [attr.aria-label]="rowData['pointTarget'] && bubble.kind !== 'overflow' ? bubble.colorKey + ' ' + bubble.label : null"
+                                                        (click)="onValueBubbleClick($event, bubble)">
+                                                    {{ valueBubbleDisplayText(bubble) }}
+                                                </button>
+                                                <button type="button"
+                                                        class="inspection-value-bubble-copy"
+                                                        (click)="copyValueBubble($event, bubble)">
+                                                    <span class="material-symbols-outlined">content_copy</span>
+                                                </button>
+                                            </span>
+                                        }
+                                    }
+                                </span>
+                            } @else if (col.key === "key" && rowData["pointTarget"] && !rowData["pointSelected"]) {
+                                <button type="button" class="inspection-cell-primary-value inspection-vertex-index"
+                                        [attr.aria-label]="'Select vertex ' + rowData['key']"
+                                        (click)="inspectPointRow($event, rowData)"
+                                        [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
+                                </button>
+                            } @else if (col.key === "value" && isFeatureIdValueRow(rowData)) {
+                                <a href=""
+                                   class="inspection-cell-primary-value"
+                                   (click)="onFeatureIdLinkClick($event, rowData)"
+                                   (mouseenter)="onNodeValueHover(rowData, col.key)"
+                                   (mouseleave)="onNodeValueHoverExit(rowData, col.key)"
+                                   style="cursor: pointer"
+                                   [class.inspection-feature-id-pill]="isHoveredFeatureIdValue(rowData, col.key)"
+                                   [style.overflow]="filterFields.indexOf(col.key) !== -1 ? 'hidden' : null"
+                                   [style.white-space]="filterFields.indexOf(col.key) !== -1 ? 'nowrap' : null"
+                                   [style.text-overflow]="filterFields.indexOf(col.key) !== -1 ? 'ellipsis' : null"
+                                   [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
+                                </a>
+                            } @else if (col.key === "value" && rowData["displayValue"]) {
+                                <span class="inspection-cell-primary-value">{{ rowData["displayValue"] }}</span>
+                            } @else if (col.key !== "value" || !rowData["pointTarget"]) {
+                                <span class="inspection-cell-primary-value"
+                                      (click)="onNodeClick($event, rowData, col.key)"
+                                      (mouseenter)="onNodeValueHover(rowData, col.key)"
+                                      (mouseleave)="onNodeValueHoverExit(rowData, col.key)"
+                                      style="cursor: pointer"
+                                      [class.inspection-feature-id-pill]="isHoveredFeatureIdValue(rowData, col.key)"
+                                      [style.overflow]="filterFields.indexOf(col.key) !== -1 ? 'hidden' : null"
+                                      [style.white-space]="filterFields.indexOf(col.key) !== -1 ? 'nowrap' : null"
+                                      [style.text-overflow]="filterFields.indexOf(col.key) !== -1 ? 'ellipsis' : null"
+                                      [innerHTML]="filterFields.indexOf(col.key) !== -1 ? (col.transform(col.key, rowData) | highlight: filterString) : col.transform(col.key, rowData)">
+                                </span>
+                            }
+                            @if (col.key === "key" && hasKeyBubbles(rowData)) {
+                                <span class="inspection-key-bubbles">
+                                    @for (bubble of rowData["keyBubbles"]; track bubble.kind + ':' + bubble.label + ':' + $index) {
+                                        <span class="inspection-key-bubble"
+                                              [ngClass]="keyBubbleClasses(bubble)"
+                                              [pTooltip]="keyBubbleTooltip(bubble)"
+                                              tooltipPosition="top">
+                                            {{ bubble.label }}
+                                        </span>
+                                    }
+                                </span>
+                            }
+                            @if (rowData.hasOwnProperty("geometryNameBubble") && $index === 0) {
+                                <span class="inspection-geometry-name-badge">{{rowData["geometryNameBubble"]}}</span>
+                            }
+                            @if (rowData.hasOwnProperty("valueCount") && $index === 0) {
+                                <p-tag class="inspection-node-count-tag"
+                                       severity="info"
+                                       [rounded]="true"
+                                       [value]="rowData['valueCount']"
+                                       [pTooltip]="'Value count: ' + rowData['valueCount']"
+                                       tooltipPosition="top"/>
+                            }
+                            @if (rowData.hasOwnProperty("info") && $index !== 0) {
+                                <span>
+                                    <i class="pi pi-info-circle" pTooltip="{{rowData['info']}}" tooltipPosition="top"></i>
+                                </span>
+                            }
+                            @if (enableSourceDataNavigation() &&
+                            rowData.hasOwnProperty("sourceDataReferences") &&
+                            rowData["sourceDataReferences"].length > 0 &&
+                            $index === 0) {
+                                <p-buttonGroup class="source-data-ref-container">
+                                    @for (item of rowData["sourceDataReferences"]; track $index) {
+                                        <p-button class="source-data-button"
+                                                  (click)="showSourceData($event, item)"
+                                                  severity="secondary"
+                                                  [label]="sourceDataReferenceLabel(item)"
+                                                  [pTooltip]="sourceDataReferenceTooltip(item)"
+                                                  [tooltipOptions]="{appendTo: 'body'}"
+                                                  tooltipPosition="bottom" />
+                                    }
+                                </p-buttonGroup>
+                            }
+                        </div>
+                    </td>
+                }
+            </tr>
+        }
+    </ng-template>
+
+    <ng-template pTemplate="emptymessage">
+        <tr>
+            <td [attr.colspan]="visibleColumns().length">No entries found.</td>
+        </tr>
+    </ng-template>
+</p-treeTable>
+<p-menu #geoJsonMenu [popup]="true" [model]="geoJsonMenuItems" appendTo="body" [baseZIndex]="30000"></p-menu>
+<p-menu #inspectionMenu [model]="inspectionMenuItems" [popup]="true" [baseZIndex]="30000" appendTo="body"
+        [style]="{'font-size': '0.9em'}"></p-menu>
+<p-popover *ngIf="filterOptions() !== undefined" #filterPanel class="filter-panel">
+    <div class="font-bold white-space-nowrap"
+         style="display: flex; justify-items: flex-start; gap: 0.5em; flex-direction: column">
+        <p-checkbox [(ngModel)]="filterOptions()!.filterByKeys" (ngModelChange)="filterTree(filterString)"
+                    inputId="fbk" [binary]="true"/>
+        <label for="fbk" style="margin-left: 0.5em; cursor: pointer">Filter by Keys</label>
+        <p-checkbox [(ngModel)]="filterOptions()!.filterByValues" (ngModelChange)="filterTree(filterString)"
+                    inputId="fbv" [binary]="true"/>
+        <label for="fbv" style="margin-left: 0.5em; cursor: pointer">Filter by Values</label>
+        <p-checkbox [(ngModel)]="filterOptions()!.filterOnlyFeatureIds"
+                    (ngModelChange)="filterTree(filterString)"
+                    inputId="fofids" [binary]="true"/>
+        <label for="fofids" style="margin-left: 0.5em; cursor: pointer">Filter only FeatureIDs</label>
+        <p-checkbox [(ngModel)]="filterOptions()!.filterGeometryEntries"
+                    (ngModelChange)="filterTree(filterString)"
+                    inputId="ige" [binary]="true"/>
+        <label for="ige" style="margin-left: 0.5em; cursor: pointer">Include Geometry Entries</label>
+    </div>
+</p-popover>

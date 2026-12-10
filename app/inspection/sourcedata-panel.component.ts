@@ -1,3 +1,4 @@
+import {OutsideSpatialExtentError} from "../mapdata/spatial-extent.model";
 import {
     ChangeDetectorRef,
     Component,
@@ -223,7 +224,8 @@ export class SourceDataPanelComponent implements OnDestroy, RetainedTileExpiryOw
                 this.tileStream.updateRetainedTileExpiry(
                     this, partitionKey(partition), this.valueEpoch, error.expiresAtMs);
             }
-            const message = `${error}`;
+            const message = error instanceof Error ? error.message : String(error);
+            console.error("Could not load source-data inspection.", error);
             if (renewal && this.treeData.length) {
                 this.staleErrorMessage = message;
                 this.error.emit(message);
@@ -246,6 +248,9 @@ export class SourceDataPanelComponent implements OnDestroy, RetainedTileExpiryOw
             coreLib,
             mapTileKey
         );
+        const context = this.mapService.spatialRequestContextForViewId(this.panel().requestViewId);
+        if (partition.kind === "tile" && !this.mapService.permitsSpatialTile(mapId, layerId, partition.id, context.policy))
+            throw new OutsideSpatialExtentError();
         await this.mapService.waitForMapLayersReady([{mapId, layerId}], signal);
         signal?.throwIfAborted();
         const requests = [{

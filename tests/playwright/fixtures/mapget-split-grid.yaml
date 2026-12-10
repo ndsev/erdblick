@@ -1,0 +1,22 @@
+# Two native maps share feature IDs and geometry, but have independent view visibility.
+sources:
+  - type: GridDataSource
+    mapId: TestMap
+    collisionGridSize: 100.0
+    layers:
+      - name: WayLayer
+        featureType: DevSrc-Road
+        geometry: {type: line, density: 0.01}
+      - name: Intersections
+        featureType: DevSrc-Intersection
+        geometry: {type: point}
+  - type: GridDataSource
+    mapId: TestMapRight
+    collisionGridSize: 100.0
+    layers:
+      - name: WayLayer
+        featureType: DevSrc-Road
+        geometry: {type: line, density: 0.01}
+      - name: Intersections
+        featureType: DevSrc-Intersection
+        geometry: {type: point}
