@@ -1835,7 +1835,7 @@ export class MapTileStreamService implements OnDestroy {
             subscription.generation !== Number(status.generation)) {
             return;
         }
-        subscription.acceptStatus(status);
+        subscription.acceptStatus(status, (key, token) => this.viewportWindow.contains(subscription, key, token));
         this.filterStatusReceived.next(status);
     }
 

@@ -635,21 +635,32 @@ export class FilterSubscriptionRef {
         this.owner.updateFilterSubscription(this, true);
     }
 
-    /** Internal generation-aware status boundary. */
-    acceptStatus(status: MapTileStreamFilterStatusPayload): void {
+    /** A spatial exclusion completes a pending output without a subset. Its window must still own that demand. */
+    acceptStatus(status: MapTileStreamFilterStatusPayload,
+                 ownsOutput?: (key: string, token: number) => boolean): void {
         if (this.releasedValue || this.suspendedValue ||
             status.generation !== this.generationValue) {
             return;
         }
-        const excluded = (status.excludedPartitions ?? []).map(parsePartition);
-        for (const partition of excluded) {
+        if (!status.excludedPartitions?.length) {
+            this.callbacks.onStatus?.(status);
+            return;
+        }
+        const excluded: PartitionId[] = [];
+        for (const value of status.excludedPartitions) {
+            const partition = parsePartition(value);
             const key = partitionKey(partition);
+            const token = this.pendingToken(key);
+            if (token === undefined || (ownsOutput && !ownsOutput(key, token))) continue;
             this.pendingPartitionKeys.delete(key);
+            this.pendingPriority.delete(key);
+            this.expiredHandoffs.delete(key);
             this.acceptedValueVersionsByPartition.delete(key);
             this.expiredWhileSuspended.delete(key);
+            excluded.push(partition);
         }
         if (excluded.length) this.owner.cancelFilterPartitionExpiries?.(this, excluded);
-        this.callbacks.onStatus?.(status);
+        this.callbacks.onStatus?.({...status, excludedPartitions: excluded.map(partitionJson)});
         if (excluded.length) this.owner.updateFilterSubscription(this, false);
     }
 

@@ -364,6 +364,42 @@ function windowHarness(maxPartitions = 3, {manual = true, groupBytes = 16_384} =
 }
 
 describe("interactive viewport admission", () => {
+    it("releases only the current admitted demand when spatial coverage excludes an output", async () => {
+        const h = windowHarness(1);
+        const {ref, onTile} = h.add("roads", [1, 2]);
+        const exclude = (ids: number[], generation = ref.generation) =>
+            h.service["acceptFilterStatus"]({type: "mapget.filter.status", mapId: "M", layerId: "L",
+                filterId: "roads", generation, state: "Success", outputTilesEmitted: 0,
+                excludedPartitions: ids.map(tilePartition)});
+        try {
+            await h.update();
+            h.ack(1);
+            exclude([2]);
+            exclude([1], ref.generation - 1);
+            expect(ref.pendingPartitionCount).toBe(2);
+
+            ref.setCoverage({partitions: [tilePartition(2)]});
+            ref.setCoverage({partitions: [tilePartition(1), tilePartition(2)]});
+            exclude([1]); // The previous window still owns the withdrawn token.
+            expect(ref.pendingPartitionCount).toBe(2);
+            await h.update();
+            h.ack(2);
+            const first = h.sent[1].groups[0].partitions[0];
+            exclude([first.id, first.id]);
+            expect(h.service.getBackendRequestProgress()).toMatchObject({done: 1, total: 2, allDone: false});
+
+            await h.update();
+            const last = h.sent[2].groups[0].partitions[0];
+            expect(last).not.toEqual(first);
+            exclude([last.id]); // A status can arrive before the window acknowledgment.
+            expect([...ref.pendingOutputs()]).toEqual([]);
+            expect(h.service.getBackendRequestProgress()).toMatchObject({done: 2, total: 2, allDone: true});
+            expect(onTile).not.toHaveBeenCalled();
+        } finally {
+            h.service.ngOnDestroy();
+        }
+    });
+
     it("holds the slot through server allDone and advances on an actual installed subset, including an empty one", async () => {
         const h = windowHarness(2);
         const a = h.add("roads", [1, 2, 3, 4]);

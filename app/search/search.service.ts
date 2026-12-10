@@ -2512,8 +2512,9 @@ export class SearchService implements AppActionContributor {
             terminal
         });
         // A filter generation spans many windows. Keep the latest backend counters
-        // for diagnostics. Installed subsets own the viewport totals and result counts.
-        this.progress.next(session);
+        // for diagnostics. An excluded output completes without a subset or an ingress event.
+        if (status.excludedPartitions?.length) this.applySearchCoverageSnapshot(session.id);
+        else this.progress.next(session);
     }
 
     /** Integrates one streamed mapget search-result tile into the matching session. */

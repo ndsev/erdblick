@@ -478,17 +478,15 @@ export class StyledMapgetLayer {
         }
     }
 
-    /** Publish generation-wide diagnostics. Terminal per-partition status arrives separately. */
+    /** Settle explicitly excluded outputs and publish the window's diagnostic counters. */
     private acceptStatus(status: MapTileStreamFilterStatusPayload): void {
         this.latestStatus = status;
         for (const value of status.excludedPartitions ?? []) {
             const partition = parsePartition(value);
             const state = this.tileStates.get(partitionKey(partition));
-            if (state) state.fail(this.generation, "Outside spatial extent");
+            if (state) state.fail(this.generation, "Outside spatial extent", true);
         }
         this.events.next({type: "status", status});
-        // Filter progress spans replacement windows. Only a tagged group disposition
-        // or an actual subset can mark particular pending tile states as failed.
         if (status.error) this.events.next({type: "error", message: status.error});
     }
 
