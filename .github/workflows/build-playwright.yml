@@ -40,6 +40,9 @@ jobs:
       - name: Install UI dependencies
         run: npm ci
 
+      - name: Verify Playwright backend shutdown
+        run: node --test ci/test-playwright-backend.cjs
+
       - name: Get Playwright version
         id: playwright-version
         run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
