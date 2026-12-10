@@ -31,7 +31,6 @@ const char *__asan_default_options() {
 #include "buffer.h"
 #include "interop/js-object.h"
 #include "mapget/model/info.h"
-#include "mapget/model/display-labels.h"
 #include "mapget/model/point.h"
 #include "mapget/model/sourcedatalayer.h"
 #include "mapget/model/simfilutil.h"
@@ -537,7 +536,6 @@ uint16_t tileLayerStreamProtocolMinor()
 
 EMSCRIPTEN_BINDINGS(erdblick)
 {
-    em::function("resolveDisplayLabels", &mapget::resolveDisplayLabels);
     em::function("styleAuthoringSchemaJson", &styleAuthoringSchemaJson);
     // Activate this to see a lot more output from the WASM lib.
     // mapget::log().set_level(spdlog::level::debug);

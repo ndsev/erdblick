@@ -8,12 +8,10 @@ import {
     CoverageRectItem,
     LayerInfoItem,
     MapInfoItem,
-    dataSourceCatalogStatus,
     isDataSourceCatalogEntryReady,
     dataSourceProgressPercent,
     sortDataSourceCatalogEntries
 } from "./source-catalog.model";
-import {resolveDisplayLabels} from "./display-labels.adapter";
 import { Subject, Subscription } from "rxjs";
 import { filter, take } from "rxjs/operators";
 import {
@@ -471,7 +469,7 @@ export interface ResolvedMapPresetComponent {
 export class MapLayerTree {
     nodes: (GroupTreeNode | MapTreeNode)[] = [];
 
-    /** Announces completed changes to labels and configured style option rows. */
+    /** Announces changes to this tree’s configured style options. */
     readonly presentationChanged = new Subject<void>();
     private mapsForMapIds: Map<string, MapTreeNode> = new Map();
     private sizeOfTree: number = 0;
@@ -486,7 +484,6 @@ export class MapLayerTree {
         public readonly viewSettings: MapViewState,
         public readonly layerState: MapDataState) {
         this.initializeMapGroups(mapInfo);
-        this.subscriptions.add(this.layerState.mapLayerLabelOverrides.subscribe(() => this.refreshLabels()));
         this.subscriptions.add(
             this.stateService.ready.pipe(filter(ready => ready), take(1))
                 .subscribe(() => this.refreshStyleOptions())
@@ -499,23 +496,6 @@ export class MapLayerTree {
         this.subscriptions.add(this.viewSettings.viewIdsState.subscribe(() => {
             this.configureTreeParameters();
         }));
-    }
-
-    /** Updates only captions; map, layer, filter, selection and native identities stay intact. */
-    private refreshLabels(): void {
-        const nodes = [...this.maps.values()]
-            .filter(map => dataSourceCatalogStatus(map.info) === "ready")
-            .flatMap(map => [map, ...map.layers.values()]);
-        const resolution = resolveDisplayLabels(this.layerState.mapLayerLabelOverrides.getValue(),
-            nodes.map(node => node instanceof MapTreeNode
-                ? {mapId: node.id} : {mapId: node.mapId, layerId: node.id}));
-        nodes.forEach((node, index) => {
-            const label = resolution.labels[index] || (node instanceof MapTreeNode
-                ? node.info.mapLabel : node.info.layerLabel)?.trim();
-            node.labelIsSet = !!label;
-            node.displayLabel = label || (node instanceof MapTreeNode ? removeGroupPrefix(node.id) : node.id);
-        });
-        this.presentationChanged.next();
     }
 
     /** Releases state and style subscriptions when the datasource catalog replaces this tree. */

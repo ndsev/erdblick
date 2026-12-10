@@ -497,12 +497,13 @@ describe("MapDataService incremental catalog startup", () => {
             expect(resets).not.toHaveBeenCalled();
             expect(service.maps.maps.get(first.mapId)?.displayLabel).toBe("Friendly map");
             expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road network");
-            service.state.mapLayerLabelOverrides.next([{mapId: first.mapId, layerId: "Road", layerLabel: "Personal"}]);
-            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Personal");
+            delete first.mapLabel;
+            delete first.layers["Road"].layerLabel;
+            await reload([first]);
+            expect(service.maps.maps.get(first.mapId)?.displayLabel).toBe("First");
+            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road");
             expect(service.mapgetLayer(first.mapId, "Road")).toBe(layer);
             expect(resets).not.toHaveBeenCalled();
-            service.state.mapLayerLabelOverrides.next([]);
-            expect(service.maps.maps.get(first.mapId)?.layers.get("Road")?.displayLabel).toBe("Road network");
         } finally { dispose(); }
     });
 

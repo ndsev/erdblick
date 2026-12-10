@@ -1,56 +1,41 @@
 import {expect, test} from '../fixtures/test';
 import {mcpClient} from '../utils/mcp-client';
 import {requireTestMapSource} from '../utils/backend-helpers';
-import {closeLayerDialog, enableMapLayer, openLayerDialog, openPreferencesDialog, waitForAppReady} from '../utils/ui-helpers';
+import {closeLayerDialog, enableMapLayer, openLayerDialog, waitForAppReady} from '../utils/ui-helpers';
 import {TEST_LAYER_NAMES, TEST_MAP_NAMES} from '../utils/test-params';
 
 test.use({stateSnapshot: null});
 
-/** Personal rules exercise the real native matcher and AppState persistence through the UI. */
-test('personal map labels preserve IDs and survive reload', async ({page, request}) => {
+test('catalog captions follow a reload and retain canonical map and layer IDs', async ({page, request}) => {
     await requireTestMapSource(request);
+    const [mapId] = TEST_MAP_NAMES, [layerId] = TEST_LAYER_NAMES;
+    // A profile saved by an earlier release may still have the retired preference.
+    await page.addInitScript(id => localStorage.setItem('mapLayerLabelOverrides',
+        JSON.stringify([{mapId: id, mapLabel: 'Obsolete personal caption'}])), mapId);
+    await page.route(/\/sources(?:\?.*)?$/, async route => {
+        const response = await route.fetch();
+        const sources = await response.json();
+        const source = sources.find((entry: {mapId: string}) => entry.mapId === mapId);
+        source.mapLabel = 'Regional catalog';
+        source.layers[layerId].layerLabel = 'Readable ways';
+        const headers = response.headers();
+        delete headers['content-length'];
+        delete headers['content-encoding'];
+        await route.fulfill({response, headers, json: sources});
+    });
     await page.goto('/?v2=1&vid=0&n=1&f=0&lon=11&lat=48&alt=1000&bg=~0&l=');
     await waitForAppReady(page);
-    const preferences = await openPreferencesDialog(page);
-    await preferences.getByRole('tab', {name: 'Map & Layer Labels', exact: true}).click();
-    const editor = preferences.locator('map-layer-labels-preferences');
-    await editor.getByRole('button', {name: /Add mapping$/}).click();
-    await editor.getByRole('textbox', {name: 'Map ID or pattern', exact: true}).fill(TEST_MAP_NAMES[0]);
-    await editor.getByRole('textbox', {name: 'Display label', exact: true}).fill('Readable test map');
-    await expect(editor.locator('.match-count')).toHaveText('1 matches');
-    await editor.getByRole('button', {name: /Add mapping$/}).click();
-    const layerRow = editor.locator('.label-row').last();
-    await layerRow.getByRole('combobox', {name: 'Label target type'}).click();
-    await page.getByRole('option', {name: 'Layer', exact: true}).click();
-    await layerRow.getByRole('textbox', {name: 'Layer ID or pattern'}).fill('Way*');
-    await layerRow.getByRole('textbox', {name: 'Display label'}).fill('Readable ways');
-    await expect(editor.locator('.match-count')).toHaveText(['1 matches', '1 matches']);
-    await editor.getByRole('button', {name: /Apply$/}).click();
-    await preferences.getByRole('button', {name: /Close$/}).last().click();
-    await openLayerDialog(page);
-    const tree = page.getByTestId('map-layer-dialog');
-    await expect(tree.getByText('Readable test map', {exact: true})).toBeVisible();
-    const icon = tree.locator('.pi-info-circle').and(page.locator(`[aria-label="${TEST_MAP_NAMES[0]}"]`));
-    await expect(icon).toBeVisible();
-    await icon.hover();
-    await expect(page.locator('.p-tooltip-text').filter({hasText: TEST_MAP_NAMES[0]})).toBeVisible();
-    const sources = await (await request.get('/sources')).json();
-    expect(sources.some((source: {mapId: string}) => source.mapId === TEST_MAP_NAMES[0])).toBe(true);
-    expect(page.url()).not.toContain('Readable');
+    await enableMapLayer(page, 'Regional catalog', 'Readable ways');
     await page.reload();
     await waitForAppReady(page);
     await openLayerDialog(page);
-    await expect(page.getByTestId('map-layer-dialog').getByText('Readable test map', {exact: true})).toBeVisible();
-    await closeLayerDialog(page);
-    await enableMapLayer(page, 'Readable test map', 'Readable ways');
-    const reopened = await openPreferencesDialog(page);
-    await reopened.getByRole('tab', {name: 'Map & Layer Labels', exact: true}).click();
-    await reopened.getByRole('button', {name: 'Delete label mapping'}).first().click();
-    await reopened.getByRole('button', {name: /Apply$/}).click();
-    await reopened.getByRole('button', {name: /Close$/}).last().click();
-    await openLayerDialog(page);
-    await expect(page.getByTestId('map-layer-dialog').getByRole('checkbox', {name: TEST_MAP_NAMES[0], exact: true})).toBeVisible();
-    await expect(page.getByTestId('map-layer-dialog').getByRole('checkbox', {name: 'Readable ways', exact: true})).toBeChecked();
+    const tree = page.getByTestId('map-tree-0');
+    await expect(tree.getByRole('checkbox', {name: 'Regional catalog', exact: true})).toBeChecked();
+    await expect(tree.getByRole('checkbox', {name: 'Readable ways', exact: true})).toBeChecked();
+    await expect(tree.getByText('Obsolete personal caption', {exact: true})).toHaveCount(0);
+    const url = new URL(page.url());
+    expect(url.searchParams.getAll('map')).toContain(mapId);
+    expect(url.searchParams.getAll('l').some(value => value.includes(layerId))).toBe(true);
 });
 
 /** Full and Present share delivered result channels; changing palettes must retain search progress. */
