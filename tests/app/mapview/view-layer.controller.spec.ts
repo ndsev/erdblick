@@ -57,6 +57,7 @@ describe("ViewLayerController", () => {
                 return [];
             }},
             destroyOwnedLayer: destroy, styleService: {styles: new Map()},
+            viewState: {state: {verticesState: {getValue: () => false}}},
             hoverDetails: {reconcileView: vi.fn()}, reconcileSearchLayers: vi.fn(),
             interactionReconcileRequired: false, lastInteractionViewportSignature: "same",
             interactionViewportSignature: () => "same", diagnostics: {notifyChanged: vi.fn()},
