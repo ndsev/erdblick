@@ -374,7 +374,8 @@ export class SearchStyleColorComponent implements OnChanges {
         const stops = this.gradientProjection?.stops.map(stop => ({id: ++id, value: Number(stop.value), color: stop.color}))
             ?? (this.viewDraft.rangeMode === "full" ? gradientStopsForNumericRange(
                 fullSearchGradientRange(this.selectedFieldOption() ? [this.selectedFieldOption()!] : []), () => ++id,
-                this.selectedFieldOption()?.schemaType?.numeric, this.viewDraft.paletteId, this.viewDraft.reverse) : []);
+                this.selectedFieldOption()?.schemaType?.numeric, this.viewDraft.paletteId, this.viewDraft.reverse,
+                this.selectedFieldOption()?.valueKind === "integer") : []);
         return {...this.viewDraft, gradientStops: stops};
     }
 
@@ -401,6 +402,10 @@ export class SearchStyleColorComponent implements OnChanges {
 
     /** Changes automatic intent without discarding manual stops or exceptional colors. */
     protected setRangeMode(mode: SearchGradientRangeMode): void {
+        if (mode === "custom" && this.isAutomatic && !this.viewDraft.gradientStops.length) {
+            this.editAutomaticStops();
+            return;
+        }
         this.viewDraft = {...this.viewDraft, rangeMode: mode};
         this.emitChange();
     }

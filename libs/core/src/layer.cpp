@@ -197,6 +197,7 @@ struct ValueSummary
     uint64_t unknown = 0;
     uint64_t specials = 0;
     uint64_t numericCount = 0;
+    bool ordinaryNumericIncomplete = false;
     uint64_t histogramDropped = 0;
     bool distinctLimitReached = false;
     double numericMin = std::numeric_limits<double>::infinity();
@@ -207,9 +208,6 @@ struct ValueSummary
 
 void addNumeric(ValueSummary& summary, double value)
 {
-    if (!std::isfinite(value)) {
-        return;
-    }
     ++summary.numericCount;
     summary.numericSum += value;
     summary.numericMin = std::min(summary.numericMin, value);
@@ -305,7 +303,7 @@ void summarizeNode(
     }
     if (special)
         ++summary.specials;
-    auto addOrdinaryNumeric = [&](double raw)
+    auto addOrdinaryNumeric = [&](auto raw)
     {
         if (special)
             return;
@@ -316,19 +314,31 @@ void summarizeNode(
                     numeric->ordinaryRanges,
                     [&](auto const& range)
                     {
-                        auto low = std::visit(
-                            [](auto bound) { return static_cast<long double>(bound); },
-                            range.min);
-                        auto high = std::visit(
-                            [](auto bound) { return static_cast<long double>(bound); },
-                            range.max);
-                        return raw >= low && raw <= high;
+                        const auto lessEqual = [](auto a, auto b) {
+                            if constexpr (std::is_integral_v<decltype(a)> && std::is_integral_v<decltype(b)>)
+                                return std::cmp_less_equal(a, b);
+                            else
+                                return static_cast<long double>(a) <= static_cast<long double>(b);
+                        };
+                        return std::visit([&](auto bound) { return lessEqual(bound, raw); }, range.min)
+                            && std::visit([&](auto bound) { return lessEqual(raw, bound); }, range.max);
                     });
                 if (!ordinary)
                     return;
             }
         }
-        addNumeric(summary, raw);
+        // The histogram retains the exact integer spelling. A partial set of
+        // JS-representable values cannot establish the range of this field.
+        if constexpr (std::is_integral_v<decltype(raw)>) {
+            if (raw < -9007199254740991LL || raw > 9007199254740991LL) {
+                summary.ordinaryNumericIncomplete = true;
+                return;
+            }
+        } else if (!std::isfinite(raw)) {
+            summary.ordinaryNumericIncomplete = true;
+            return;
+        }
+        addNumeric(summary, static_cast<double>(raw));
     };
     switch (node->type()) {
     case simfil::ValueType::Undef:
@@ -343,10 +353,7 @@ void summarizeNode(
     case simfil::ValueType::Int: {
         ++summary.integers;
         auto const value = std::get<int64_t>(node->value());
-        // Raw histograms remain exact for large integers. JS numeric summaries
-        // are limited to values representable without integer precision loss.
-        if (value >= -9007199254740991LL && value <= 9007199254740991LL)
-            addOrdinaryNumeric(static_cast<double>(value));
+        addOrdinaryNumeric(value);
         addHistogram(summary, std::to_string(value), distinctLimit);
         break;
     }
@@ -428,6 +435,8 @@ auto summaryToJsValue(
         {"otherCount", JsValue(static_cast<double>(summary.histogramDropped))},
         {"distinctLimitReached", JsValue(summary.distinctLimitReached)},
     });
+    if (summary.ordinaryNumericIncomplete)
+        result.set("ordinaryNumericIncomplete", JsValue(true));
     if (summary.schemaType)
         result.set("schemaType", JsValue::fromSchema(summary.schemaType));
     if (summary.numericCount > 0) {

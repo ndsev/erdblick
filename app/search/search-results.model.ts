@@ -558,6 +558,7 @@ export class SearchResults {
             missing: SearchResults.nonNegativeNumber(record?.["missing"], 0),
             nulls: SearchResults.nonNegativeNumber(record?.["nulls"], 0),
             specials: SearchResults.nonNegativeNumber(record?.["specials"], 0),
+            ...(record?.["ordinaryNumericIncomplete"] === true ? {ordinaryNumericIncomplete: true} : {}),
             kinds: this.normalizeKindCounts(kindsRecord),
             histogram: histogramValue
                 .map(item => this.normalizeHistogramBucket(item))
@@ -679,6 +680,7 @@ export class SearchResults {
         target.missing += source.missing;
         target.nulls += source.nulls;
         target.specials += source.specials;
+        if (source.ordinaryNumericIncomplete) target.ordinaryNumericIncomplete = true;
         target.kinds.integer += source.kinds.integer;
         target.kinds.number += source.kinds.number;
         target.kinds.boolean += source.kinds.boolean;

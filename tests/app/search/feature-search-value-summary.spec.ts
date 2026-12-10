@@ -56,6 +56,18 @@ describe("Search observed category values", () => {
         }
     });
 
+    it("retains incomplete ordinary extrema across native decoding and tile aggregation", () => {
+        const results = new SearchResults(new SearchResultDensityIndex());
+        const fields = new Map<string, SearchResultFieldValueSummary>();
+        const traces = new Map<string, SearchTraceValueSummary>();
+        for (const incomplete of [false, true, false]) {
+            const incoming = results.normalizeTileValueSummaries({resultFields: [{index: 0, expression: "value",
+                summary: {count: 1, kinds: {integer: 1}, ordinaryNumericIncomplete: incomplete}}]});
+            results.mergeTileValueSummaries(fields, traces, incoming);
+        }
+        expect([...fields.values()][0].summary).toMatchObject({count: 3, ordinaryNumericIncomplete: true});
+    });
+
     it("merges only identical native types for both projected values and traces", () => {
         const service = Object.create(SearchService.prototype) as SearchService;
         const results = new SearchResults(new SearchResultDensityIndex());

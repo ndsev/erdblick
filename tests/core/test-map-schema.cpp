@@ -990,7 +990,8 @@ TEST_CASE(
         fixture.number(0, fixture.classicSpeed),
         fixture.number(120, fixture.classicSpeed),
         fixture.number(255, fixture.classicSpeed),
-        simfil::Value(int64_t{255}),
+        simfil::Value(int64_t{42}),
+        simfil::Value(int64_t{9007199254740993LL}),
         simfil::Value(simfil::Bitmask{
             UINT64_C(0x8000000000000001),
             fixture.owner->schemaType(fixture.flags)})};
@@ -1019,6 +1020,7 @@ TEST_CASE(
     auto const& live = result["resultFields"][0]["summary"];
     CHECK(live["count"] == 4);
     CHECK(live["specials"] == 3);
+    CHECK_FALSE(live.contains("ordinaryNumericIncomplete"));
     CHECK(live["numeric"]["count"] == 1);
     CHECK(live["numeric"]["min"] == 50);
     CHECK(live["numeric"]["max"] == 50);
@@ -1028,7 +1030,14 @@ TEST_CASE(
     CHECK(classic["numeric"]["average"] == 60);
     auto const& calculated = result["resultFields"][2]["summary"];
     CHECK_FALSE(calculated.contains("schemaType"));
-    CHECK(calculated["numeric"]["min"] == 255);
+    CHECK(calculated["numeric"]["min"] == 42);
+    CHECK(calculated["numeric"]["max"] == 42);
+    CHECK(calculated["numeric"]["count"] == 1);
+    CHECK(calculated["kinds"]["integer"] == 2);
+    CHECK(calculated["ordinaryNumericIncomplete"] == true);
+    CHECK(std::ranges::any_of(calculated["histogram"], [](auto const& bucket) {
+        return bucket.at("value") == "9007199254740993";
+    }));
     auto const& masks = result["resultFields"][3]["summary"];
     CHECK(masks["kinds"]["bitmask"] == 1);
     CHECK(masks["histogram"][0]["value"] == "0x8000000000000001");

@@ -113,7 +113,12 @@ export function searchStyleColorProperties(
         ? normalizedLinearStyleStops(color.stops, fallback)
         : normalizedCategoricalStyleStops(color.stops, fallback);
     if (stops.length === 0) {
-        return {"color": fallback};
+        if (color.mode !== "gradient" || !color.rangeMode || color.rangeMode === "custom") {
+            return {"color": fallback};
+        }
+        // Keep the expression projected while automatic bounds are pending.
+        // Replacing this single paint stop later reuses the delivered rows.
+        stops.push([0, fallback]);
     }
     return {
         "color-scale": {
@@ -481,50 +486,60 @@ export function safeSearchGradientRange(range: SearchStyleNumericRange): boolean
         && (!Number.isInteger(value) || Number.isSafeInteger(value)));
 }
 
-/**
- * Choose round steps in presentation units, then store the corresponding raw
- * thresholds. Endpoints remain exact and the source values are never converted.
- * For example, a 0.1 m encoding gets round metre labels with raw integer stops.
- */
+/** Map the palette's essential colors to the range. Round interior labels in
+ * display units at a precision that keeps neighboring colors distinct. */
 export function gradientStopsForNumericRange(
     range: SearchStyleNumericRange | undefined,
     nextId: () => number,
     numeric?: SchemaScalarType["numeric"],
     paletteId = DEFAULT_SEARCH_PALETTE,
-    reverse = false
+    reverse = false,
+    integerValues = false
 ): SearchStyleGradientStopDraft[] {
     if (!range || !Number.isFinite(range.min) || !Number.isFinite(range.max) || range.min > range.max) return [];
     const palette = searchPalette(paletteId);
-    if (!palette) return [];
+    if (!palette?.anchors?.length) return [];
     if (range.min === range.max) return [{id: nextId(), value: range.min, color: paletteColorAt(palette, 0.5, reverse)}];
     const scale = numeric?.scale ?? 1;
     const offset = numeric?.offset ?? 0;
-    if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(offset)) return [];
-    const minimum = range.min * scale + offset;
-    const maximum = range.max * scale + offset;
-    const span = maximum - minimum;
-    if (!Number.isFinite(span) || span <= 0) return [];
-    const magnitude = 10 ** Math.floor(Math.log10(span / 6));
-    const step = [1, 2, 5, 10].find(factor => factor * magnitude >= span / 6)! * magnitude;
-    if (!Number.isFinite(step) || step <= 0) return [];
-    const values = [range.min];
-    const first = Math.floor(minimum / step) + 1;
-    // A fixed upper bound also protects this loop from floating-point steps
-    // that stop advancing at extreme magnitudes.
-    for (let index = 0; index < 8; ++index) {
-        const measured = (first + index) * step;
-        if (measured >= maximum) break;
-        const raw = Number(((measured - offset) / scale).toPrecision(14));
-        if (raw > values[values.length - 1] && raw < range.max) values.push(raw);
+    const span = range.max - range.min;
+    const measuredSpan = span * scale;
+    if (!Number.isFinite(measuredSpan) || measuredSpan <= 0 || !Number.isFinite(offset)) return [];
+    const last = palette.colors.length - 1;
+    const anchors = reverse ? [...palette.anchors].reverse() : palette.anchors;
+    if (integerValues && Number.isSafeInteger(range.min) && Number.isSafeInteger(range.max)
+        && span + 1 < anchors.length) {
+        // Only these codes can occur. A two-code speed range needs two editable colors.
+        return Array.from({length: span + 1}, (_, i) => ({
+            id: nextId(), value: range.min + i, color: paletteColorAt(palette, i / span, reverse)
+        }));
     }
-    values.push(range.max);
-    // Include every palette anchor, so round threshold labels never skip color transitions.
-    for (let index = 1; index < palette.colors.length - 1; ++index)
-        values.push(range.min + (range.max - range.min) * index / (palette.colors.length - 1));
-    return [...new Set(values)].sort((a, b) => a - b).map(value => ({
-        id: nextId(), value,
-        color: paletteColorAt(palette, (value - range.min) / (range.max - range.min), reverse)
-    }));
+    const stops: SearchStyleGradientStopDraft[] = [];
+    let previous = -Infinity;
+    for (const [index, anchor] of anchors.entries()) {
+        let value = range.min;
+        if (index === anchors.length - 1) {
+            value = range.max;
+        } else if (index > 0) {
+            const position = (reverse ? last - anchor : anchor) / last;
+            const raw = range.min + position * span;
+            const gap = Math.min(Math.abs(anchor - anchors[index - 1]), Math.abs(anchor - anchors[index + 1]));
+            const spacing = measuredSpan * gap / last;
+            // Keep at least one significant digit of the local spacing.
+            // Whole-unit steps suit ordinary road speeds; small slopes need decimals.
+            const quantum = spacing >= 1
+                ? Math.max(Math.min(scale, 1), 10 ** Math.floor(Math.log10(spacing / 100)))
+                : 10 ** Math.floor(Math.log10(spacing / 4));
+            const measured = raw * scale + offset;
+            const rounded = Number(((Math.round(measured / quantum) * quantum - offset) / scale).toPrecision(15));
+            value = Math.abs(rounded - raw) < gap * span / last / 2 ? rounded : raw;
+            // Near the numeric precision limit two colors can share one raw threshold.
+            if (value <= previous || value >= range.max) continue;
+        }
+        stops.push({id: nextId(), value, color: palette.colors[anchor]});
+        previous = value;
+    }
+    return stops;
 }
 
 /** Named sentinel defaults are editable presentation choices, separate from ordinary stops. */
@@ -611,7 +626,7 @@ export function autoInitializeSearchStyleColorDraft(
     }
 
     const gradientStops = gradientStopsForNumericRange(fieldOption.numericRange, nextId, fieldOption.schemaType?.numeric,
-        draft.paletteId, draft.reverse);
+        draft.paletteId, draft.reverse, fieldOption.valueKind === "integer");
     if (gradientStops.length === 0) {
         return {
             draft: cloneSearchStyleColorDraft({...draft, gradientStops: []}),

@@ -1,10 +1,16 @@
 import {SEARCH_PALETTE_DATA} from "./search-palettes.model";
 
 /** Bundled palette contract, with numeric and categorical families kept distinct. */
-export interface SearchPalette { id: string; group: string; colors: readonly string[]; }
+export interface SearchPalette {
+    id: string;
+    group: string;
+    colors: readonly string[];
+    /** Indices of the colors needed for a linear gradient; categorical palettes only have swatches. */
+    anchors?: readonly number[];
+}
 export const DEFAULT_SEARCH_PALETTE = "blue-yellow-red";
 export const SEARCH_PALETTES: readonly SearchPalette[] = [
-    {id: DEFAULT_SEARCH_PALETTE, group: "Default", colors: ["#2149ff", "#d9ff32", "#ff1726"]},
+    {id: DEFAULT_SEARCH_PALETTE, group: "Default", colors: ["#2149ff", "#d9ff32", "#ff1726"], anchors: [0, 1, 2]},
     ...SEARCH_PALETTE_DATA
 ];
 

@@ -1,5 +1,6 @@
 import {paletteSupportsMode, searchPalette} from "./search-palette.model";
 import {schemaScalarMeaning} from "../mapdata/schema-type.model";
+import type {SchemaScalarType} from "../mapdata/schema-type.model";
 import type {FeatureSearchColorMode, FeatureSearchColorStop, SearchGradientRangeMode} from "./search-definition.model";
 import type {SearchValueSummary} from "./search.model";
 import {fullSearchGradientRange, safeSearchGradientRange, gradientStopsForNumericRange, type SearchStyleFieldOption, type SearchStyleNumericRange} from "./search-style-color.util";
@@ -21,6 +22,7 @@ export interface SearchGradientContext {
     summaries: SearchValueSummary[];
     complete: boolean;
     error?: string;
+    schemaError?: string;
 }
 
 /** Aggregates ordinary extrema only across equivalent, consistently numeric value streams. */
@@ -28,7 +30,8 @@ export function presentSearchGradientRange(summaries: readonly SearchValueSummar
     const values = summaries.filter(summary => summary.count > summary.missing + summary.nulls);
     if (!values.length) return undefined;
     const meaning = values[0].schemaType ? schemaScalarMeaning(values[0].schemaType) : "untyped";
-    if (values.some(summary => (summary.schemaType ? schemaScalarMeaning(summary.schemaType) : "untyped") !== meaning
+    if (values.some(summary => summary.ordinaryNumericIncomplete
+        || (summary.schemaType ? schemaScalarMeaning(summary.schemaType) : "untyped") !== meaning
         || Object.entries(summary.kinds).some(([kind, count]) => !["integer", "number"].includes(kind) && count > 0))) return undefined;
     const numeric = values.flatMap(summary => summary.numeric?.count ? [summary.numeric] : []);
     if (!numeric.length) return undefined;
@@ -39,7 +42,9 @@ export function presentSearchGradientRange(summaries: readonly SearchValueSummar
 
 /** Keeps only the last successful Present bounds for each current rule context. */
 export class SearchGradientResolver {
-    private readonly previous = new Map<number, {signature: string; range: SearchStyleNumericRange}>();
+    private readonly previous = new Map<number, {
+        signature: string; range: SearchStyleNumericRange; numeric?: SchemaScalarType["numeric"]; integerValues: boolean
+    }>();
 
     /** A palette/range-mode change projects colors without changing authored manual stops. */
     resolve(index: number, color: FeatureSearchColorMode, context: SearchGradientContext): SearchGradientProjection | undefined {
@@ -51,14 +56,21 @@ export class SearchGradientResolver {
         if (!palette || !paletteSupportsMode(palette, "gradient")) return {mode, status: "unavailable",
             reason: `Palette '${color.paletteId}' is unavailable for numeric gradients. Choose a numeric palette or Custom.`, stops: [], fullRange};
         let range = fullRange;
+        let numeric = context.fields[0]?.schemaType?.numeric ?? context.summaries.find(s => s.numeric)?.schemaType?.numeric;
+        let integerValues = context.fields[0]?.valueKind === "integer";
         let status: SearchGradientProjection["status"] = "ready";
         let reason = "";
         if (mode === "present") {
             const previous = this.previous.get(index);
             range = context.complete && !context.error ? presentSearchGradientRange(context.summaries) : undefined;
-            if (context.complete && range && !context.error) this.previous.set(index, {signature: context.signature, range});
+            if (context.complete && range && !context.error) {
+                integerValues = context.summaries.every(summary => !summary.kinds.number);
+                this.previous.set(index, {signature: context.signature, range, numeric, integerValues});
+            }
             if (!context.complete && !context.error) {
-                range = previous?.signature === context.signature ? previous.range : undefined;
+                if (previous?.signature === context.signature) {
+                    ({range, numeric, integerValues} = previous);
+                }
                 status = range ? "updating" : "unavailable";
                 reason = "Waiting for a completed, unpaused search. The range uses all applicable search matches.";
             } else if (!range) {
@@ -67,11 +79,11 @@ export class SearchGradientResolver {
             }
         } else if (!range) {
             status = "unavailable";
-            reason = "Full range requires one compatible, complete schema type with safe, bounded ordinary values.";
+            reason = context.schemaError ?? "Full range requires one compatible, complete schema type with safe, bounded ordinary values.";
         }
         let id = 0;
-        const stops = gradientStopsForNumericRange(range, () => ++id, context.fields[0]?.schemaType?.numeric,
-            color.paletteId, color.reverse).flatMap(stop => stop.value === null ? [] : [{value: stop.value, color: stop.color}]);
+        const stops = gradientStopsForNumericRange(range, () => ++id, numeric,
+            color.paletteId, color.reverse, integerValues).flatMap(stop => stop.value === null ? [] : [{value: stop.value, color: stop.color}]);
         if (!stops.length) {
             status = "unavailable";
             reason ||= "The numeric range or its unit transform cannot produce safe finite stops.";

@@ -1,9 +1,10 @@
 import {SearchGradientResolver} from "./search-gradient.model";
-import {searchStyleFieldCandidates, type FeatureSearchStyleFieldInventory} from "./search.model";
+import type {SearchStyleFieldOption} from "./search-style-color.util";
+import {searchStyleFieldTypesAt, type FeatureSearchStyleFieldInventory} from "./search.model";
 import {searchStyleRuleAppliesTo} from "./search-definition.model";
 import type {SpatialRequestContext} from "../mapdata/spatial-extent.model";
 import type {Viewport} from "../../build/libs/core/erdblick-core";
-import type {SearchPreparation, SearchInterpretation} from "./search-preparation.model";
+import type {PreparedSearchBranch, SearchPreparation, SearchInterpretation} from "./search-preparation.model";
 import {combinePreparedSearchAutoStyles, preparedSearchAutoStyleRules} from "./feature-search-auto-style.util";
 import { Injectable } from "@angular/core";
 import { BehaviorSubject, Subject, take } from "rxjs";
@@ -108,7 +109,7 @@ interface SearchSubsetIngestionTask {
 interface RuntimeSearchSession extends FeatureSearchSession {
     readonly results: SearchResults;
     readonly gradientResolver: SearchGradientResolver;
-    styleInventories: Partial<Record<"feature" | "attribute", FeatureSearchStyleFieldInventory>>;
+    styleInventories: Partial<Record<PreparedSearchBranch["scope"], {inventory?: FeatureSearchStyleFieldInventory; error?: string}>>;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -347,24 +348,24 @@ export class SearchService implements AppActionContributor {
         const complete = !session.paused && results.canSummarizeSessionValues() && summaryReady;
         session.gradientResolver.retain(rules.length);
         session.gradientProjections = rules.map((rule, index) => {
-            if (rule.color.mode !== "gradient") return undefined;
-            const expression = rule.color.field.trim();
+            const color = rule.color;
+            if (color.mode !== "gradient") return undefined;
+            if ((color.rangeMode ?? "custom") === "custom") {
+                return {mode: "custom", status: "ready", reason: "", stops: color.stops} as const;
+            }
+            const expression = color.field.trim();
             const branches = (session.preparation?.branches ?? []).filter(branch => searchStyleRuleAppliesTo(rule, branch));
-            const fields = Object.entries(session.styleInventories).flatMap(([scope, inventory]) =>
-                searchStyleFieldCandidates(inventory!).filter(field => field.path === expression && field.contexts.some(context =>
-                    branches.some(branch => branch.scope === scope && branch.mapId === context.mapId && branch.layerId === context.layerId
-                        && (!session.definition.selectedFeatureTypes.length || !context.featureType
-                            || session.definition.selectedFeatureTypes.includes(context.featureType)))))
-                    .map(field => ({...field, label: field.path, value: field.path})));
-            const summaries = rule.color.rangeMode === "present" && complete
+            const schema = color.rangeMode === "full" && !color.customField
+                ? this.fullGradientFields(session, branches, expression) : {fields: []};
+            const summaries = color.rangeMode === "present" && complete
                 ? [...results.searchResultTilesBySourceKey.values()].flatMap(contribution =>
                 branches.some(branch => branch.mapId === contribution.sourceMapId && branch.layerId === contribution.sourceLayerId
                     && branch.scope === contribution.scope)
                     ? (contribution.valueSummary?.resultFields ?? []).filter(field => field.expression.trim() === expression).map(field => field.summary)
                     : []) : [];
-            return session.gradientResolver.resolve(index, rule.color, {
-                signature: JSON.stringify([session.schemaAnalysis.signature, expression, rule.applicability, branches]),
-                fields, summaries, complete,
+            return session.gradientResolver.resolve(index, color, {
+                signature: JSON.stringify([session.schemaAnalysis.signature, session.preparation?.selectedIds, expression, rule.applicability]),
+                ...schema, summaries, complete,
                 error: results.valueSummaries.error || (results.errors.size ? "The search contains errors; a complete Present range is unavailable." : undefined)
             });
         });
@@ -373,6 +374,43 @@ export class SearchService implements AppActionContributor {
             return projection && projection.mode !== "custom"
                 ? {...rule, color: {...rule.color, stops: projection.stops}} : rule;
         });
+    }
+
+    /** A Full range must cover the selected owners in each applicable scope. */
+    private fullGradientFields(session: RuntimeSearchSession, branches: PreparedSearchBranch[], expression: string) {
+        const scopes = [...new Set(branches.map(branch => branch.scope))];
+        const slots = scopes.map(scope => ({scope, slot: this.gradientInventory(session, scope)}));
+        const types = session.definition.selectedFeatureTypes;
+        const fields: SearchStyleFieldOption[] = [];
+        for (const {scope, slot} of slots) {
+            if (!slot?.inventory) return {fields: [], schemaError: slot?.error};
+            const owners = branches.filter(branch => branch.scope === scope);
+            const metadata = searchStyleFieldTypesAt(slot.inventory, expression, context =>
+                (!types.length || !context.featureType || types.includes(context.featureType))
+                && owners.some(branch => branch.mapId === context.mapId && branch.layerId === context.layerId)
+            );
+            for (const type of metadata) fields.push({...type, value: expression, label: expression});
+        }
+        return {fields};
+    }
+
+    /** A Full gradient can be added after search preparation. Load its scope
+     * once, then repaint the current session when the schema arrives. */
+    private gradientInventory(session: RuntimeSearchSession, scope: PreparedSearchBranch["scope"]) {
+        const inventories = session.styleInventories;
+        if (inventories[scope] || !session.preparation) return inventories[scope];
+        const slot: NonNullable<typeof inventories[typeof scope]> = {};
+        inventories[scope] = slot;
+        const preparation = session.preparation;
+        const branches = preparation.branches.filter(branch => branch.scope === scope);
+        void this.searchSchema.requestPreparedSearchStyleFields(branches, {recursive: true, values: "scalar"})
+            .then(inventory => { slot.inventory = inventory; }, error => { slot.error = String(error); })
+            .then(() => {
+                if (session.preparation !== preparation || this.getInternalSession(session.id) !== session) return;
+                this.syncSearchRequestsToMapService();
+                this.progress.next(session);
+            });
+        return slot;
     }
 
     /** Requests the existing summary pipeline only for an active Present-range consumer. */
@@ -1867,13 +1905,11 @@ export class SearchService implements AppActionContributor {
             const automatic = !session.definition.searchStyleRules.some(rule => !rule.autoGenerated);
             const branchStyles: FeatureSearchStyleRule[][] = [];
             const inventories: RuntimeSearchSession["styleInventories"] = {};
-            await Promise.all((["feature", "attribute"] as const).map(async scope => {
-                const branches = preparation.branches.filter(branch => branch.scope === scope);
-                if (branches.length) inventories[scope] = await this.searchSchema.requestPreparedSearchStyleFields(
-                    branches, {recursive: true, values: "scalar"});
-            }));
             if (automatic) {
-                const inventory = inventories.attribute;
+                const attributeBranches = preparation.branches.filter(branch => branch.scope === "attribute");
+                const inventory = attributeBranches.length ? await this.searchSchema.requestPreparedSearchStyleFields(
+                    attributeBranches, {recursive: true, values: "scalar"}) : undefined;
+                if (inventory) inventories.attribute = {inventory};
                 for (const branch of preparation.branches) {
                     const attributeScopes = branch.attributeScopes;
                     const branchAnalysis = {

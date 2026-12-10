@@ -30,7 +30,7 @@ describe("Automatic gradient projection", () => {
         const context = {signature: "speed", fields: [field()], summaries: [values(30, 90)], complete: true};
         const full = resolver.resolve(0, color, context)!;
         expect(full.range).toEqual({min: 0, max: 253});
-        expect(full.stops.length).toBeGreaterThanOrEqual(33);
+        expect(full.stops.length).toBe(7);
         const present = resolver.resolve(0, {...color, rangeMode: "present"}, context)!;
         expect(present.range).toEqual({min: 30, max: 90});
         expect(resolver.resolve(0, {...color, rangeMode: "custom"}, context)?.stops).toEqual(color.stops);
@@ -58,6 +58,9 @@ describe("Automatic gradient projection", () => {
         expect(presentSearchGradientRange([a, b])).toBeUndefined();
         expect(presentSearchGradientRange([{...a, kinds: {...a.kinds, string: 1}}])).toBeUndefined();
         expect(presentSearchGradientRange([values(0, Number.MAX_SAFE_INTEGER + 1)])).toBeUndefined();
+        const partial = {...values(42, 42), ordinaryNumericIncomplete: true};
+        expect(presentSearchGradientRange([a, partial])).toBeUndefined();
+        expect(presentSearchGradientRange([{...values(42, 42), specials: 1}])).toEqual({min: 42, max: 42});
         const incomplete = field(); incomplete.schemaType!.numeric!.complete = false;
         expect(fullSearchGradientRange([incomplete])).toBeUndefined();
         expect(fullSearchGradientRange([{...field(), numericRange: undefined}])).toBeUndefined();

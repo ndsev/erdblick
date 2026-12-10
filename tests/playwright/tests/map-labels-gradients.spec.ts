@@ -42,6 +42,17 @@ test('catalog captions follow a reload and retain canonical map and layer IDs', 
 test('automatic numeric ranges are reversible and retain search results', async ({page, request}) => {
     test.skip(process.env['EB_MAPGET_MCP_LOCAL'] !== '1', 'Uses the real MCP/browser connection');
     await requireTestMapSource(request);
+    const filterGenerations = new Set<string>();
+    page.on('websocket', socket => {
+        if (!new URL(socket.url()).pathname.endsWith('/interactive')) return;
+        socket.on('framesent', frame => {
+            if (typeof frame.payload !== 'string') return;
+            const groups = JSON.parse(frame.payload).requests ?? [];
+            for (const {filterId, generation} of groups) {
+                if (filterId?.includes('/search/')) filterGenerations.add(JSON.stringify([filterId, generation]));
+            }
+        });
+    });
     await page.goto('/?v2=1&vid=0&n=1&f=0&lon=11&lat=48&alt=1000&bg=~0&l=');
     await waitForAppReady(page);
     await enableMapLayer(page, TEST_MAP_NAMES[0], TEST_LAYER_NAMES[0]);
@@ -69,11 +80,14 @@ test('automatic numeric ranges are reversible and retain search results', async 
     state = await read();
     let count = state.status.resultCount;
     let runId = state.status.runId;
+    await expect.poll(() => filterGenerations.size).toBeGreaterThan(0);
+    let activeGenerations = new Set(filterGenerations);
     const assertRetainedRun = async () => {
         const current = await read();
         expect(current.status.resultCount).toBe(count);
         expect(current.status.runId).toBe(runId);
         expect(current.searchComplete).toBe(true);
+        expect(filterGenerations).toEqual(activeGenerations);
     };
     expect(count).toBeGreaterThan(0);
     expect(state.settings.searchStyleRules[0].color.rangeMode).toBe('full');
@@ -102,6 +116,7 @@ test('automatic numeric ranges are reversible and retain search results', async 
     state = await read();
     runId = state.status.runId;
     count = state.status.resultCount;
+    activeGenerations = new Set(filterGenerations);
     expect(count).toBeGreaterThan(0);
     expect(state.settings.searchStyleRules[0].color.rangeMode).toBe('present');
     if (!(await color.isVisible())) await panel.locator('.p-accordionheader').press('Enter');
@@ -113,5 +128,6 @@ test('automatic numeric ranges are reversible and retain search results', async 
     await color.getByRole('button', {name: /Edit stops$/}).click();
     await expect.poll(async () => (await read()).settings.searchStyleRules[0].color.rangeMode).toBe('custom');
     await expect(color.locator('.search-style-color-value-input').first()).toHaveValue('0');
+    await expect(color.locator('.search-style-color-value-input')).toHaveCount(7);
     await assertRetainedRun();
 });

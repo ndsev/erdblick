@@ -45,6 +45,8 @@ export interface SearchValueSummary {
     /** Named sentinels remain in raw histograms but are excluded from numeric aggregates. */
     specials: number;
     kinds: SearchValueKindCounts;
+    /** An ordinary reading could not contribute a finite, exactly representable numeric bound. */
+    ordinaryNumericIncomplete?: boolean;
     numeric?: SearchValueNumericSummary;
     histogram: SearchValueHistogramBucket[];
     otherCount: number;
@@ -286,6 +288,28 @@ export const featureSearchStyleFieldInventorySchema = z.object({
 
 /** Compact worker result; complete refers to the requested semantic scope, never to loaded data. */
 export type FeatureSearchStyleFieldInventory = z.infer<typeof featureSearchStyleFieldInventorySchema>;
+
+const fieldsByPath = new WeakMap<FeatureSearchStyleFieldInventory, Map<string, FeatureSearchStyleFieldInventory["fields"]>>();
+
+/** Repeated gradient updates inspect only the rows for their expression. Catalog
+ * metadata and context IDs remain shared for the lifetime of this inventory. */
+export function searchStyleFieldTypesAt(
+    inventory: FeatureSearchStyleFieldInventory, path: string, accepts: (context: FeatureSearchStyleFieldContext) => boolean
+): FeatureSearchStyleFieldMetadata[] {
+    let index = fieldsByPath.get(inventory);
+    if (!index) {
+        index = new Map();
+        for (const field of inventory.fields) {
+            const rows = index.get(field.path);
+            if (rows) rows.push(field);
+            else index.set(field.path, [field]);
+        }
+        fieldsByPath.set(inventory, index);
+    }
+    return (index.get(path) ?? [])
+        .filter(row => row.contexts.some(id => accepts(inventory.contexts[id])))
+        .map(row => inventory.types[row.metadata]);
+}
 
 /** Resolve table references without cloning shared type metadata or expanding one row per owner. */
 export function searchStyleFieldCandidates(inventory: FeatureSearchStyleFieldInventory): FeatureSearchStyleFieldCandidate[] {

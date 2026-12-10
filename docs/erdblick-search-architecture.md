@@ -174,18 +174,24 @@ replacement cannot leave the session waiting for chunks from an obsolete filter.
 
 `SearchGradientResolver` projects Full/Present ordinary stops from authored
 `rangeMode`, `paletteId` and `reverse` settings. Authored `stops` remain the Custom
-scale. `SearchService` supplies prepared schema inventories and native summaries
-from the result-only channel, qualified by source and concrete branch scope.
+scale. Automatic attribute styling loads its schema inventory during preparation.
+A Full gradient can request that inventory later. Each inventory is indexed by
+field path, so repainting a rule visits only its field and applicable owners.
+Present bounds come from the result-only channel, qualified by source and branch.
 Present modes request the existing lazy summary pipeline on successful unpaused
 completion. Summary revisions reject stale async work; errors prevent publication
-of a partial range. Runtime projections are shared by rendering, the editor and
+of a partial range. Native summaries also flag ordinary numbers that cannot
+contribute an exact finite bound. While bounds are pending, a fallback-colored
+scale keeps the expression in the same filter channel. Runtime projections are shared by rendering, the editor and
 ordinary-style export, and never write per-result stops back into AppState.
 
 `tools/generate-search-palettes.py` pins Matplotlib 3.10.8 and bundles the
-non-grayscale catalog. Smooth maps start with 33 anchors (32 intervals); the
+non-grayscale catalog. Smooth maps start with 33 samples (32 intervals); the
 generator increases only palettes whose maximum RGB-channel interpolation error
-exceeds 12/255 on a fixed 256-point source grid, up to 256 anchors. This is a
-bounded approximation check, not a perceptual-error guarantee between samples.
+exceeds 12/255 on a fixed 256-point source grid, up to 256 samples. The generator
+then finds the shortest sequence of linear segments within that budget and within
+6/255 of each catalog sample. These segment endpoints become the editable gradient
+stops. The original samples remain available for palette lookup and previews.
 Qualitative palettes retain their exact discrete colors. The shared palette
 helper owns interpolation, reversal, family eligibility and typed category hashing.
 

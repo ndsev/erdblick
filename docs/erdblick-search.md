@@ -296,8 +296,9 @@ Numeric gradients offer three **Value range** choices:
   search, including viewport changes when search Auto Update is enabled. Extra
   rendering-rule filters and high-fidelity visibility do not narrow this range.
   It is a min/max scale, not a histogram equalization or quantile scale.
-- **Custom** retains manually edited stops. Switching to Full or Present keeps
-  those stops; **Edit stops** copies the displayed automatic scale into Custom.
+- **Custom** restores manually edited stops. The first time you choose Custom
+  for an empty scale, it copies the current automatic colors. **Edit stops**
+  copies the displayed scale even when you already have manual stops.
   Previously saved scales and imported ordinary styles open as Custom.
 
 While the same search context updates, the previous Present scale remains visible
@@ -311,8 +312,10 @@ freezes the current concrete colors and thresholds and requires a resolved scale
 plus the existing blue-yellow-red default. **Reverse** changes their direction.
 Numeric gradients use continuous palettes; categories use qualitative palettes.
 The catalog is pinned to Matplotlib 3.10.8 and needs no network access at runtime.
-Presets approximate continuous maps with sampled color anchors, shared by preview,
-rendering and export. Density heatmaps have separate controls.
+The default gradient needs three editable stops. For a speed range of 0–255 they
+fall at 0, 128 and 255. Curved palettes such as viridis need more stops to preserve
+their colors. The preview, map and exported style use the same thresholds.
+Density heatmaps have their own controls.
 
 Schema enums and booleans initialize categories immediately. **Use present
 categories** reads the existing Diagnostics/Values summaries after results arrive;
