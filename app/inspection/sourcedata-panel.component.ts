@@ -1,4 +1,3 @@
-import {MAP_TILE_STREAM_TYPE_STATUS, MAP_TILE_STREAM_HEADER_SIZE} from "../mapdata/map-tile-stream.protocol";
 import {OutsideSpatialExtentError} from "../mapdata/spatial-extent.model";
 import {
     ChangeDetectorRef,
@@ -257,19 +256,12 @@ export class SourceDataPanelComponent implements OnDestroy, RetainedTileExpiryOw
         const requests = [{
             mapId: mapId,
             layerId: layerId,
-            partitions: [partitionJson(partition)],
-            spatialExtentPolicy: context.policy
+            partitions: [partitionJson(partition)]
         }];
 
         let layer: TileSourceDataLayer | null = null;
         let expiresAtMs: number | null = null;
         const transport = new MapTileStreamClientTiles("/tiles");
-        transport.onFrame = (frame, type) => {
-            if (type !== MAP_TILE_STREAM_TYPE_STATUS) return;
-            const status = JSON.parse(new TextDecoder().decode(frame.subarray(MAP_TILE_STREAM_HEADER_SIZE)));
-            if (status.type === "mapget.spatialExtent.status" && status.excludedPartitions?.length)
-                throw new OutsideSpatialExtentError();
-        };
 
         transport.withSourceDataCallback((payload) => {
             const metadata = uint8ArrayToWasm((wasmBlob) =>

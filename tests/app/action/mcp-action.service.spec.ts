@@ -62,7 +62,7 @@ function setup() {
         maps: { maps: new Map() }, isMapReady: vi.fn(() => true), isMapLayerReady: vi.fn(() => true),
         stateService: state, viewSettings: owners.viewSettings, state: owners.layerState
     };
-    const maps = Object.create(MapDataService.prototype) as MapDataService;
+    const maps = Object.create(owners.data) as MapDataService;
     Object.defineProperties(maps, Object.fromEntries(Object.entries(mapRuntime).map(([key, value]) => [key, { value, configurable: true, writable: true }])));
     const config = owners.configService;
     const views = new MapViewService(state, maps, owners.viewSettings, config);

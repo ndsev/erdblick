@@ -1,4 +1,3 @@
-import {MAP_TILE_STREAM_TYPE_STATUS, MAP_TILE_STREAM_HEADER_SIZE} from "./map-tile-stream.protocol";
 import {OutsideSpatialExtentError, type SpatialRequestContext} from "./spatial-extent.model";
 import type {InfoMessageRef} from "../diagnostics/info-message.model";
 import type {ConnectionDiagnostics} from "../diagnostics/diagnostics.model";
@@ -88,7 +87,6 @@ export interface ObjectDiscoveryCoverage {
 }
 
 interface ObjectDiscoveryTileValue {
-    readonly excluded?: boolean;
     readonly objects: ReadonlyArray<{
         partition: ObjectPartitionId;
         bounds?: readonly [number, number, number, number];
@@ -97,7 +95,6 @@ interface ObjectDiscoveryTileValue {
 }
 
 interface ObjectDiscoveryCacheEntry {
-    policyRevision?: string;
     value?: ObjectDiscoveryTileValue;
     pending?: Promise<ObjectDiscoveryTileValue>;
 }
@@ -471,21 +468,19 @@ export class MapTileStreamService implements OnDestroy {
         const now = Date.now();
         const missing = uniqueTiles.filter(tileId => {
             const entry = cache!.get(tileId);
-            return entry?.policyRevision !== context?.revision || (!entry?.pending && (!entry?.value ||
-                (entry.value.expiresAtMs !== null &&
-                    now >= entry.value.expiresAtMs)));
+            return !entry?.pending && (!entry?.value ||
+                (entry.value.expiresAtMs !== null && now >= entry.value.expiresAtMs));
         });
         for (let offset = 0; offset < missing.length; offset += 256) {
             const tileIds = missing.slice(offset, offset + 256);
-            const batch = this.fetchObjectDiscoveryBatch(layer, tileIds, context);
+            const batch = this.fetchObjectDiscoveryBatch(layer, tileIds);
             tileIds.forEach((tileId, index) => {
                 const pending = batch.then(values => values[index]);
-                const entry: ObjectDiscoveryCacheEntry = { pending, policyRevision: context?.revision };
+                const entry: ObjectDiscoveryCacheEntry = { pending };
                 cache!.set(tileId, entry);
                 pending.then(value => {
                     if (cache!.get(tileId) === entry) {
-                        if (value.excluded) cache!.delete(tileId);
-                        else cache!.set(tileId, { value, policyRevision: context?.revision });
+                        cache!.set(tileId, { value });
                     }
                 }).catch(() => {
                     if (cache!.get(tileId) === entry) {
@@ -553,8 +548,7 @@ export class MapTileStreamService implements OnDestroy {
     /** Load one server-limited discovery batch and validate every response slot. */
     private async fetchObjectDiscoveryBatch(
         layer: MapgetLayer,
-        tileIds: readonly number[],
-        context?: SpatialRequestContext
+        tileIds: readonly number[]
     ): Promise<ObjectDiscoveryTileValue[]> {
         const response = await fetch("/objects/discover", {
             method: "POST",
@@ -564,8 +558,7 @@ export class MapTileStreamService implements OnDestroy {
                     mapId: layer.mapId,
                     layerId: layer.layerId,
                     ...(layer.sourceId ? { sourceId: layer.sourceId } : {}),
-                    tileIds,
-                    ...(context ? {spatialExtentPolicy: context.policy} : {})
+                    tileIds
                 }]
             })
         });
@@ -606,10 +599,6 @@ export class MapTileStreamService implements OnDestroy {
                     `Object discovery for '${layer.key}' returned an ` +
                     "unexpected identity."
                 );
-            }
-            if (item.status === "outsideSpatialExtent") {
-                byTile.set(tileId, {objects: [], expiresAtMs: null, excluded: true});
-                continue;
             }
             if (item.status === "failed") {
                 throw new Error(
@@ -981,12 +970,6 @@ export class MapTileStreamService implements OnDestroy {
         );
         transport.onFields = () =>
             this.mapInfo.invalidateFieldDictBlobCache();
-        transport.onFrame = (frame, type) => {
-            if (type !== MAP_TILE_STREAM_TYPE_STATUS) return;
-            const status = JSON.parse(new TextDecoder().decode(frame.subarray(MAP_TILE_STREAM_HEADER_SIZE)));
-            if (status.type === "mapget.spatialExtent.status" && status.excludedPartitions?.length)
-                throw new OutsideSpatialExtentError();
-        };
         const tiles = new Map<string, InspectionFeatureTile[]>();
         transport.onFeatures = blob => {
             const tile = new InspectionFeatureTile(
@@ -1002,7 +985,6 @@ export class MapTileStreamService implements OnDestroy {
             }
         };
         const requests = [...groups.values()].map(group => ({
-            spatialExtentPolicy: context.policy,
             mapId: group.mapId,
             layerId: group.layerId,
             ...(group.sourceId ? {sourceId: group.sourceId} : {}),
@@ -1090,7 +1072,6 @@ export class MapTileStreamService implements OnDestroy {
             const parsed = this.parseMapPartitionKeySafe(feature.mapTileKey);
             return parsed
                 ? {
-                    spatialExtentPolicy: context.policy,
                     mapId: parsed[0],
                     layerId: parsed[1],
                     partition: partitionJson(parsed[2]),
@@ -1115,7 +1096,6 @@ export class MapTileStreamService implements OnDestroy {
                 );
             }
             const payload = await response.json() as {
-                spatialExtentExclusions?: string[][];
                 responses?: Array<Array<{
                     tileId?: string;
                     partitionKey?: string;
@@ -1129,16 +1109,7 @@ export class MapTileStreamService implements OnDestroy {
                 }
                 const responseIndex = nextResponseIndex++;
                 const matches = payload.responses?.[responseIndex] ?? [];
-                if (!matches.length && payload.spatialExtentExclusions?.[responseIndex]?.length)
-                    throw new OutsideSpatialExtentError();
-                const candidates = matches
-                    .filter(candidate =>
-                        typeof (candidate.partitionKey ?? candidate.tileId) ===
-                        "string" &&
-                        this.parseMapPartitionKeySafe(
-                            candidate.partitionKey ?? candidate.tileId!
-                        ) !== null && this.permitsFeatureKey(candidate.partitionKey ?? candidate.tileId!, context)
-                    )
+                const candidates = this.locatedFeaturesInCoverage(matches, context)
                     .sort((left, right) =>
                         String(left.partitionKey ?? left.tileId).localeCompare(
                             String(right.partitionKey ?? right.tileId)
@@ -1172,7 +1143,7 @@ export class MapTileStreamService implements OnDestroy {
         context = this.mapInfo.spatialRequestContextForViewId()): Promise<TileFeatureId[]> {
         const canonicalId = stripFeatureInspectionTarget(featureId);
         return this.locateFeatureRequest(JSON.stringify({ requests: [{
-            mapId, ...(layerId ? {layerId} : {}), featureId: canonicalId, spatialExtentPolicy: context.policy
+            mapId, ...(layerId ? {layerId} : {}), featureId: canonicalId
         }] }), canonicalId, signal, context);
     }
 
@@ -1184,7 +1155,7 @@ export class MapTileStreamService implements OnDestroy {
         const key = context.revision + "\n" + this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson;
         const cached = this.locatedFeatureReferences.get(key);
         if (cached) return cached.filter(target => this.permitsFeatureKey(target.mapTileKey, context));
-        const located = await this.locateFeatureRequest(`{"requests":[${referenceJson.slice(0, -1)},"spatialExtentPolicy":${JSON.stringify(context.policy)}}]}`, undefined, signal, context);
+        const located = await this.locateFeatureRequest(`{"requests":[${referenceJson}]}`, undefined, signal, context);
         if (key !== context.revision + "\n" + this.mapInfo.schemaScopeSignature([reference.mapId]) + "\n" + referenceJson)
             throw new Error("Target datasource changed while locating the reference. Please retry.");
         if (located.length) {
@@ -1255,16 +1226,33 @@ export class MapTileStreamService implements OnDestroy {
         const content = await response.text();
         signal?.throwIfAborted();
         if (content.length > 256 * 1024) throw new Error("Feature locate response exceeds the bound");
-        const payload: { spatialExtentExclusions?: string[][]; responses?: Array<Array<{ partitionKey?: string; tileId?: string; canonicalFeatureId?: string }>> } = JSON.parse(content);
-        const candidates = payload.responses?.[0] ?? [];
-        if (!candidates.length && payload.spatialExtentExclusions?.[0]?.length) throw new OutsideSpatialExtentError();
+        const payload: { responses?: Array<Array<{ partitionKey?: string; tileId?: string; canonicalFeatureId?: string }>> } = JSON.parse(content);
+        const candidates = this.locatedFeaturesInCoverage(payload.responses?.[0] ?? [], context);
         if (candidates.length > 100) throw new Error("Feature locate is ambiguous; provide a layer or partition");
         return candidates.flatMap(candidate => {
             const mapTileKey = candidate.partitionKey ?? candidate.tileId;
             const featureId = candidate.canonicalFeatureId ?? fallbackId;
-            return mapTileKey && typeof featureId === "string" && featureId && this.parseMapPartitionKeySafe(mapTileKey) && this.permitsFeatureKey(mapTileKey, context)
+            return mapTileKey && typeof featureId === "string" && featureId
                 ? [{ mapTileKey, featureId }] : [];
         });
+    }
+
+    /** A located feature can belong to a different layer or map from the requested identity. */
+    private locatedFeaturesInCoverage<T extends {partitionKey?: string; tileId?: string}>(
+        candidates: T[], context: SpatialRequestContext
+    ): T[] {
+        let excluded = false;
+        const admitted = candidates.filter(candidate => {
+            const key = candidate.partitionKey ?? candidate.tileId;
+            const parsed = typeof key === "string" ? this.parseMapPartitionKeySafe(key) : null;
+            if (!parsed) return false;
+            const [mapId, layerId, partition] = parsed;
+            if (partition.kind !== "tile" || this.mapInfo.permitsSpatialTile(mapId, layerId, partition.id, context.policy)) return true;
+            excluded = true;
+            return false;
+        });
+        if (excluded && !admitted.length) throw new OutsideSpatialExtentError();
+        return admitted;
     }
 
     /** Apply the captured policy on both cached identities and outgoing payload requests. */
@@ -1890,7 +1878,6 @@ export class MapTileStreamService implements OnDestroy {
         if (request.partition.kind === "tile" && !this.mapInfo.permitsSpatialTile(request.mapId, request.layerId, request.partition.id, context.policy))
             throw new OutsideSpatialExtentError();
         const query = new URLSearchParams({
-            spatialExtentPolicy: JSON.stringify(context.policy),
             mapId: request.mapId,
             layerId: request.layerId,
             partition: JSON.stringify(partitionJson(request.partition)),

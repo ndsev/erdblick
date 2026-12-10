@@ -13,6 +13,7 @@ import { MapTileStreamService } from "../../../app/mapdata/map-tile-stream.servi
 import type {SourceCatalogRefreshResult} from "../../../app/mapdata/source-catalog.model";
 import { TileDeliveryError } from "../../../app/mapdata/tile-diagnostics.model";
 import { MapgetLayer } from "../../../app/mapdata/mapget-layer.model";
+import { OutsideSpatialExtentError } from "../../../app/mapdata/spatial-extent.model";
 import { objectPartition, tilePartition } from "../../../app/mapdata/partition.model";
 import {
     MapTileStreamClientInteractive,
@@ -223,11 +224,35 @@ describe("MapTileStreamService request failures", () => {
             const matches = await service.locateFeature("Map", "Road.1:attribute#2", "Layer", controller.signal);
             expect(matches).toHaveLength(2);
             expect(matches[0]).toEqual({ mapTileKey: "Features:Map:Layer:object/18446744073709551615", featureId: "Road.9" });
-            expect(JSON.parse(fetchSpy.mock.calls[0][1]!.body as string)).toEqual({ requests: [{ mapId: "Map", layerId: "Layer", featureId: "Road.1", spatialExtentPolicy: {defaultLimit: true, maps: {}} }] });
+            expect(JSON.parse(fetchSpy.mock.calls[0][1]!.body as string)).toEqual({ requests: [{ mapId: "Map", layerId: "Layer", featureId: "Road.1" }] });
             controller.abort(new Error("cancelled"));
             await expect(service.locateFeature("Map", "Road.1", undefined, controller.signal)).rejects.toThrow("cancelled");
             expect(fetchSpy).toHaveBeenCalledOnce();
         } finally { fetchSpy.mockRestore(); }
+    });
+
+    it("checks each located tile against its destination map and preserves exact object results", async () => {
+        const permitsSpatialTile = vi.fn((mapId: string) => mapId === "Inside");
+        const service = serviceHarness({permitsSpatialTile});
+        const tile = String(coreLib.getTileIdFromPosition(10, 48, 13));
+        const outside = coreLib.createMapTileKey("Features", "Outside", "Road", tile);
+        const inside = coreLib.createMapTileKey("Features", "Inside", "Road", tile);
+        const object = "Features:Outside:Road:object/42";
+        const response = (keys: string[]) => new Response(JSON.stringify({
+            responses: [keys.map(partitionKey => ({partitionKey, canonicalFeatureId: "Road.1"}))]
+        }));
+        const fetchSpy = vi.spyOn(globalThis, "fetch")
+            .mockResolvedValueOnce(response([outside, inside, object]))
+            .mockResolvedValueOnce(response([outside]));
+        try {
+            const matches = await service.locateFeature("Origin", "Road.1");
+            expect(matches.map(target => target.mapTileKey)).toEqual([inside, object]);
+            expect(permitsSpatialTile.mock.calls.map(([mapId]) => mapId)).toEqual(["Outside", "Inside"]);
+            await expect(service.locateFeature("Origin", "Road.1")).rejects.toBeInstanceOf(OutsideSpatialExtentError);
+        } finally {
+            fetchSpy.mockRestore();
+            service.ngOnDestroy();
+        }
     });
 
     it("keeps the original inspection target when an invalid partition is omitted from a locate batch", async () => {

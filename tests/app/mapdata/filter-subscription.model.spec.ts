@@ -505,7 +505,7 @@ describe("spatial exclusion status", () => {
     it("settles exclusions without a payload or TTL and ignores predecessor generations", () => {
         const cancelFilterPartitionExpiries = vi.fn();
         const ref = new FilterSubscriptionRef({updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn(),
-            cancelFilterPartitionExpiries}, "extent", {...definition(), spatialExtentPolicy: {defaultLimit: true, maps: {}}},
+            cancelFilterPartitionExpiries}, "extent", definition(),
             {partitions: [tile(1), tile(2)]}, {onTile: acceptedInstall()});
         ref.acceptStatus({type:"mapget.filter.status",mapId:"Map",layerId:"Layer",filterId:"extent",generation:0,state:"Success",excludedPartitions:[{kind:"tile",id:1}]});
         expect(ref.isPending(tile(1))).toBe(true);

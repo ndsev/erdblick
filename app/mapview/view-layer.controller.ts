@@ -517,9 +517,8 @@ export class ViewLayerController {
     /** Reconcile desired regular/search/interaction owners without rebuilding the view. */
     private reconcile(): void {
         const context = this.mapInfo.spatialRequestContext(this.viewIndex);
-        const policyRevision = context.revision;
         for (const [slot, fallback] of this.retiringRegularLayers) {
-            if (fallback.owned.layer.spatialRequestRevision === policyRevision) continue;
+            if (fallback.owned.layer.usesSameMapCoverage(context)) continue;
             this.retiringRegularLayers.delete(slot);
             this.destroyOwnedLayer(fallback.owned);
         }
@@ -679,7 +678,7 @@ export class ViewLayerController {
             );
             if (owned.layer.style !== this.geometryDisplayStyle && replacementSlot && replacement &&
                 replacement[0] !== key && !samplingChanged &&
-                owned.layer.spatialRequestRevision === policyRevision) {
+                owned.layer.usesSameMapCoverage(context)) {
                 this.retainAsRegularFallback(
                     replacementSlot,
                     key,

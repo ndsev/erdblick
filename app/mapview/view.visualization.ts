@@ -59,7 +59,14 @@ export class ViewVisualizationState {
     canonicalVisibleTileCountPerLevel = new Map<number, number>();
     tileOrder = new Map<number, number>();
     /** Layer-specific eligibility caches include camera, metadata and owner policy. */
-    layerTileSelections = new Map<string, {signature: string; tiles: number[]; membership: Set<number>}>();
+    layerTileSelections = new Map<string, {
+        viewport: Viewport;
+        limit: number;
+        generation: number;
+        restrict: boolean;
+        tiles: number[];
+        membership: Set<number>;
+    }>();
     coverageVersion = 0;
 
     /**

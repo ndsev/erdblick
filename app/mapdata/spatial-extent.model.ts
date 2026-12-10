@@ -4,7 +4,7 @@ export interface SpatialExtentSettings {
     showSpatialExtent: boolean;
 }
 
-/** Request policy understood by mapget, including destination maps of relations. */
+/** The view's coverage choice for each map an operation may visit. */
 export interface SpatialExtentPolicy {
     defaultLimit: boolean;
     maps: Record<string, boolean>;

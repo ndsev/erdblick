@@ -3,7 +3,6 @@
  * These contracts describe a presentation subscription independently of its
  * network client; the transport service supplies delivery and release callbacks.
  */
-import type {SpatialExtentPolicy} from "./spatial-extent.model";
 import { jsonBytes, outputIdentityBytes, type MapTileStreamFilterStatusPayload } from "./map-tile-stream.protocol";
 import {
     parsePartition,
@@ -51,7 +50,6 @@ export interface FilterSubscriptionDefinition {
     sourceId?: string;
     channels: FilterChannelDefinition[];
     bindings?: Record<string, FilterBindingValue>;
-    spatialExtentPolicy?: SpatialExtentPolicy;
 }
 
 /** Mutable output demand for one filter definition. Order is significant. */
@@ -150,7 +148,6 @@ function cloneDefinition(definition: FilterSubscriptionDefinition): FilterSubscr
         layerId: definition.layerId,
         ...(definition.sourceId ? {sourceId: definition.sourceId} : {}),
         channels: structuredClone(definition.channels),
-        ...(definition.spatialExtentPolicy ? {spatialExtentPolicy: structuredClone(definition.spatialExtentPolicy)} : {}),
         bindings: {...(definition.bindings ?? {})}
     };
 }
