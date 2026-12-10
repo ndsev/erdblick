@@ -436,15 +436,19 @@ describe("ViewLayerController", () => {
             }]])
         };
 
-        controller.discardPendingTile(owned, tileKey(7));
+        try {
+            controller.discardPendingTile(owned, tileKey(7));
 
-        expect(owned.pendingPartitions.size).toBe(0);
-        expect(retireContribution).toHaveBeenCalledWith(
-            controller.sceneHandle,
-            "retained-contribution"
-        );
-        expect(controller.scheduleInteractionPresenceReconcile)
-            .toHaveBeenCalledWith(owned.layer, tileKey(7));
+            expect(owned.pendingPartitions.size).toBe(0);
+            expect(retireContribution).toHaveBeenCalledWith(
+                controller.sceneHandle,
+                "retained-contribution"
+            );
+            expect(controller.scheduleInteractionPresenceReconcile)
+                .toHaveBeenCalledWith(owned.layer, tileKey(7));
+        } finally {
+            retireContribution.mockRestore();
+        }
     });
 
     it("keeps inherited contribution ownership across pending state updates", () => {
@@ -646,29 +650,96 @@ describe("ViewLayerController", () => {
         }
     });
 
-    it("reconciles authored fallback demand after local geometry is removed", () => {
+    it("retires batched tiles and pending successors while preserving siblings and reconciling presence", () => {
         const controller = Object.create(
             ViewLayerController.prototype
         ) as any;
-        const visualization = {destroy: vi.fn()};
-        const owned = {
-            layer: {identity: {presentationKind: "regular"}},
-            pendingPartitions: new Map(),
-            visualizations: new Map([["tile-7", visualization]]),
-            visualizationKeyByPartition: new Map([[tileKey(7), "tile-7"]])
+        const layer = {
+            ownerId: "owner",
+            identity: {presentationKind: "regular"},
+            filterPlan: {channels: []},
+            retainTileState: vi.fn(),
+            releaseTileState: vi.fn()
         };
-        controller.sceneHandle = {scene: {}};
-        controller.pendingVisualizationRenders = new Set([visualization]);
-        controller.localInteractionVisualizationsWithOverlays =
-            new Set([visualization]);
+        const renderer = {cancel: vi.fn(), unregisterPointCloud: vi.fn()};
+        const tile = (id: number) => {
+            const state = {partition: tilePartition(id), partitionKey: tileKey(id), mapTileKey: `tile-${id}`};
+            const visualization = new TileSubsetLayerVisualization(layer as never, state as never,
+                `tile-${id}`, null, renderer as never, {} as never, 13, 0, 0, vi.fn()) as any;
+            const gltf = {destroy: vi.fn()};
+            const picks = {delete: vi.fn()};
+            visualization.gltfPresentation = gltf;
+            visualization.pickSubset = picks;
+            return {state, visualization, gltf, picks, identity: [...visualization.contributionIdentities][0]};
+        };
+        const removed = tile(7), sibling = tile(8);
+        const pending = {partitionKey: tileKey(9)};
+        const installed = new Set([removed.identity, sibling.identity, "pending-9"]);
+        const removeContributions = vi.fn((identities: string[]) => {
+            identities.forEach(identity => installed.delete(identity));
+        });
+        const removeMask = vi.fn();
+        const registry = {};
+        const owned = {
+            layer,
+            pendingPartitions: new Map([[tileKey(9), {preservedContributionIdentity: "pending-9"}]]),
+            visualizations: new Map([["tile-7", removed.visualization], ["tile-8", sibling.visualization]]),
+            visualizationKeyByPartition: new Map([[tileKey(7), "tile-7"], [tileKey(8), "tile-8"]])
+        };
+        controller.sceneHandle = {scene: {
+            gpuScene: {removeContributions}, gpuMaskController: {removeOwner: removeMask}, layerRegistry: registry
+        }};
+        controller.styledLayers = new Map([["style", owned]]);
+        controller.pendingVisualizationRenders = new Set([removed.visualization, sibling.visualization]);
+        controller.localInteractionVisualizationsWithOverlays = new Set(controller.pendingVisualizationRenders);
         controller.scheduleInteractionPresenceReconcile = vi.fn();
+        controller.occupancyChanged = {next: vi.fn()};
+        controller.diagnostics = {notifyChanged: vi.fn()};
 
-        controller.removeTileVisualization(owned, tileKey(7));
+        controller.handleStyledLayerEvent(layer, {type: "tiles-removed", states: [removed.state, pending]});
 
-        expect(visualization.destroy)
-            .toHaveBeenCalledWith(controller.sceneHandle);
+        expect(owned.pendingPartitions.size).toBe(0);
+        expect([...owned.visualizationKeyByPartition]).toEqual([[tileKey(8), "tile-8"]]);
+        expect([...owned.visualizations.values()]).toEqual([sibling.visualization]);
+        expect([...controller.pendingVisualizationRenders]).toEqual([sibling.visualization]);
+        expect([...controller.localInteractionVisualizationsWithOverlays]).toEqual([sibling.visualization]);
+        expect(removeContributions.mock.calls).toEqual([[["pending-9"]], [[removed.identity]]]);
+        expect([...installed]).toEqual([sibling.identity]);
+        expect(removeMask.mock.calls).toEqual([
+            [`interaction-mask\u0000pending-9`], [`interaction-mask\u0000${removed.identity}`]
+        ]);
+        expect(removed.gltf.destroy).toHaveBeenCalledExactlyOnceWith(registry);
+        expect(removed.picks.delete).toHaveBeenCalledOnce();
+        expect(renderer.cancel).toHaveBeenCalledExactlyOnceWith(removed.visualization.visualizationId);
+        expect(renderer.unregisterPointCloud).toHaveBeenCalledExactlyOnceWith(removed.visualization.visualizationId);
+        expect(layer.releaseTileState).toHaveBeenCalledExactlyOnceWith(removed.state);
+        expect(sibling.gltf.destroy).not.toHaveBeenCalled();
+        expect(sibling.picks.delete).not.toHaveBeenCalled();
         expect(controller.scheduleInteractionPresenceReconcile)
-            .toHaveBeenCalledWith(owned.layer, tileKey(7));
+            .toHaveBeenCalledWith(layer, tileKey(9));
+        expect(controller.scheduleInteractionPresenceReconcile).toHaveBeenLastCalledWith(layer);
+
+        // Retiring the last local geometry must also refresh authored fallback demand.
+        controller.scheduleInteractionPresenceReconcile.mockClear();
+        controller.handleStyledLayerEvent(layer, {type: "tiles-removed", states: [sibling.state]});
+        expect(owned.visualizations.size).toBe(0);
+        expect(owned.visualizationKeyByPartition.size).toBe(0);
+        expect(controller.pendingVisualizationRenders.size).toBe(0);
+        expect(controller.localInteractionVisualizationsWithOverlays.size).toBe(0);
+        expect(installed.size).toBe(0);
+        expect(sibling.gltf.destroy).toHaveBeenCalledExactlyOnceWith(registry);
+        expect(sibling.picks.delete).toHaveBeenCalledOnce();
+        expect(controller.scheduleInteractionPresenceReconcile).toHaveBeenCalledExactlyOnceWith(layer);
+
+        controller.scheduleInteractionPresenceReconcile.mockClear();
+        for (const states of [[], [removed.state, pending]]) {
+            controller.handleStyledLayerEvent(layer, {type: "tiles-removed", states});
+        }
+        expect(layer.releaseTileState).toHaveBeenCalledTimes(2);
+        expect(removeMask).toHaveBeenCalledTimes(3);
+        expect(controller.scheduleInteractionPresenceReconcile).not.toHaveBeenCalled();
+        expect(controller.occupancyChanged.next).toHaveBeenCalledTimes(4);
+        expect(controller.diagnostics.notifyChanged).toHaveBeenCalledTimes(4);
     });
 
     it("reconciles presence only for interaction targets in the changed tile", () => {

@@ -6,7 +6,6 @@ import type { FeatureSearchRenderStrategy } from "./search-definition.model";
 import type { FeatureSearchMapLayerRef, FeatureSearchScope, FeatureSearchStateEntry } from "./search-definition.model";
 import type {
     SearchResultDensity,
-    SearchResultPoint,
     SearchResultPointBucket,
     SearchResultsSnapshot
 } from "./search-results.model";
@@ -22,10 +21,6 @@ export interface FeatureSearchOverlayLayer {
     styleRuleCount: number;
     pointBuckets: SearchResultPointBucket[];
     densityIndex: Pick<SearchResultDensity, "isEmpty" | "materialize">;
-}
-
-export interface FeatureSearchResultLayer extends FeatureSearchOverlayLayer {
-    points: SearchResultPoint[];
 }
 
 export interface CompletionOwnerState {

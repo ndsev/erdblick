@@ -6,6 +6,39 @@ function order(value: number, tieBreaker = 0, semanticGroup = 0) {
 }
 
 describe("shared GPU drawing orders", () => {
+  it("keeps close authored values distinct when their Float32 source values would collapse", () => {
+    const values = [65535, 65535.0001, 65535.0002];
+    expect(new Set(new Float32Array(values)).size).toBe(1);
+    const scene = new GpuSceneOrder();
+    scene.add(0, values.map(value => order(value)));
+    const {addresses, ranks} = scene.takeUpdates();
+    const depths = Array.from(addresses[0].values, slot => ranks.get(slot)![0]);
+    expect(depths[1]).toBeGreaterThan(depths[0]);
+    expect(depths[2]).toBeGreaterThan(depths[1]);
+    for (const depth of depths) {
+      expect(Number.isFinite(depth)).toBe(true);
+      expect(depth).toBeGreaterThanOrEqual(0);
+      expect(depth).toBeLessThan(0.001);
+    }
+  });
+
+  it("keeps authored order and stable ties independent of contribution arrival order", () => {
+    const entries = [order(-5), order(20, 1), order(20, 2), order(30)];
+    const depths = (values: typeof entries) => {
+      const scene = new GpuSceneOrder();
+      values.forEach((value, index) => scene.add(index, [value]));
+      const {addresses, ranks} = scene.takeUpdates();
+      return addresses.map(address => ranks.get(address.values[0])![0]);
+    };
+    const forward = depths(entries);
+    expect(depths([...entries].reverse()).reverse()).toEqual(forward);
+    expect(forward[1]).not.toBe(forward[2]);
+    for (const tie of forward.slice(1, 3)) {
+      expect(tie).toBeGreaterThan(forward[0]);
+      expect(tie).toBeLessThan(forward[3]);
+    }
+  });
+
   it("reranks surviving orders once across hundreds of tiles without rewriting their addresses", () => {
     const scene = new GpuSceneOrder();
     for (let tile = 0; tile < 500; tile++) {

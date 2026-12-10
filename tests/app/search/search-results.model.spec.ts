@@ -45,14 +45,19 @@ describe("SearchResults ownership", () => {
         const {results, indexed} = fixture();
         results.add("run-1", contribution("a", 1), false, true);
         results.add("run-1", contribution("b", 0), false, true);
+        expect(results.searchResultPointsVersion).toBe(2);
         expect(results.add("run-1", contribution("a", 1, ["replacement"]), false, true)).toBe("replaced");
         expect(results.rebuildPending).toBe(true);
+        expect(results.searchResultPointsVersion).toBe(2);
         results.rebuildSessionResultData();
+        expect(results.searchResultPointsVersion).toBe(3);
         expect(results.searchResults.map(row => row.label)).toEqual(["b", "replacement"]);
         expect(results.getSessionSearchResultPointBuckets().map(bucket => bucket.sourceTileKey)).toEqual(["b", "a"]);
         expect(indexed.get("a")?.[0].featureId).toBe("replacement");
         expect(results.remove("run-1", "a")).toBe(true);
+        expect(results.searchResultPointsVersion).toBe(3);
         results.rebuildSessionResultData();
+        expect(results.searchResultPointsVersion).toBe(4);
         expect(results.searchResults.map(row => row.label)).toEqual(["b"]);
         expect([...indexed.keys()]).toEqual(["b"]);
         expect(results.rebuildPending).toBe(false);
@@ -62,9 +67,12 @@ describe("SearchResults ownership", () => {
         const {results, indexed} = fixture();
         const header = {...contribution("a", 0, []), resultCount: 2};
         results.add("run-1", header, false, false);
+        expect(results.searchResultPointsVersion).toBe(0);
         results.add("run-1", contribution("a", 0, ["first"]), true, false);
+        expect(results.searchResultPointsVersion).toBe(1);
         expect(indexed.size).toBe(0);
         results.add("run-1", contribution("a", 0, ["second"]), true, true);
+        expect(results.searchResultPointsVersion).toBe(2);
         expect(results.searchResults.map(row => row.label)).toEqual(["first", "second"]);
         expect(results.totalFeatureCount).toBe(2);
         expect(indexed.get("a")?.map(point => point.featureId)).toEqual(["first", "second"]);
@@ -83,16 +91,50 @@ describe("SearchResults ownership", () => {
         expect(results.totalFeatureCount).toBe(1);
     });
 
+    it("does not republish duplicate partial points but publishes completed and new source buckets", () => {
+        const {results, indexed} = fixture();
+        results.add("run-1", contribution("a", 0, []), false, false);
+        results.add("run-1", contribution("a", 0, ["same"]), true, false);
+        expect(results.searchResultPointsVersion).toBe(1);
+        results.add("run-1", contribution("a", 0, ["same"]), true, false);
+        expect(results.searchResultPointsVersion).toBe(1);
+        expect(indexed.size).toBe(0);
+
+        results.add("run-1", contribution("a", 0, []), true, true);
+        expect(results.searchResultPointsVersion).toBe(2);
+        results.add("run-1", contribution("b", 1, ["same"]), false, true);
+        expect(results.searchResultPointsVersion).toBe(3);
+        expect(results.getSessionSearchResultPointBuckets().map(bucket => bucket.sourceTileKey)).toEqual(["a", "b"]);
+        expect([...indexed.keys()]).toEqual(["a", "b"]);
+    });
+
+    it("publishes a clear after an empty rebuild, while repeated clears remain no-ops", () => {
+        const {results} = fixture();
+        results.clear();
+        expect(results.searchResultPointsVersion).toBe(0);
+        results.rebuildSessionResultData();
+        expect(results.getSessionSearchResultPointBuckets()).toEqual([]);
+        expect(results.searchResultPointsVersion).toBe(1);
+        results.clear();
+        expect(results.searchResultPointsVersion).toBe(2);
+        results.clear();
+        expect(results.searchResultPointsVersion).toBe(2);
+    });
+
     it("rejects retired runs and releases retained arrays and density when closed", () => {
         const {results, indexed} = fixture();
         results.add("run-1", contribution("a"), false, true);
         results.clear();
+        expect(results.searchResultPointsVersion).toBe(2);
         results.beginRun("run-2");
         expect(results.add("run-1", contribution("late"), false, true)).toBe("ignored");
         expect(results.remove("run-1", "a")).toBe(false);
+        expect(results.searchResultPointsVersion).toBe(2);
         results.add("run-2", contribution("b"), false, true);
         results.destroy();
+        expect(results.searchResultPointsVersion).toBe(4);
         expect(results.add("run-2", contribution("late"), false, true)).toBe("ignored");
+        expect(results.searchResultPointsVersion).toBe(4);
         expect(results.searchResults).toEqual([]);
         expect(results.searchResultTilesBySourceKey.size).toBe(0);
         expect(indexed.size).toBe(0);

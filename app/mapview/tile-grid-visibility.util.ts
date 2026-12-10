@@ -29,20 +29,6 @@ export interface TileGridLevelExtent {
     north: number;
 }
 
-/** Coarsens requested levels to fit the cell budget or reach level zero, then sorts and deduplicates them. */
-export function coarsenedTileGridLevels(
-    levels: number[],
-    viewport: Viewport,
-    maxVisibleCells: number,
-    mode: TileGridMode
-): number[] {
-    const effectiveLevels = new Set<number>();
-    for (const level of levels) {
-        effectiveLevels.add(coarsenedTileLevel(level, viewport, maxVisibleCells, mode));
-    }
-    return Array.from(effectiveLevels.values()).sort((lhs, rhs) => lhs - rhs);
-}
-
 /** Coarsens one level to fit the cell budget, stopping at zero even if that grid still exceeds it. */
 export function coarsenedTileLevel(
     level: number,

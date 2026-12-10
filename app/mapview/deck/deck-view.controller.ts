@@ -1610,11 +1610,6 @@ export abstract class DeckMapView implements IRenderView {
         }
     }
 
-    /** Returns the controlled camera object that belongs to the currently installed deck view. */
-    private activeDeckViewState(): DeckCameraState | DeckFirstPersonCameraState {
-        return this.firstPersonSession?.viewState ?? this.viewState;
-    }
-
     /** Swaps the view/controller pair on the existing Deck instance without rebuilding scene layers. */
     private applyActiveDeckView(): void {
         if (!this.deck) {

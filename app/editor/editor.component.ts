@@ -12,7 +12,6 @@ import {
 import {basicSetup} from 'codemirror';
 import {
     Compartment,
-    Annotation,
     EditorState,
     Extension,
     StateEffect,
@@ -39,7 +38,6 @@ import {applySourceChanges} from './editor-source.util';
 import {styleAuthoringCompletions} from "../mapstyle/style-authoring-schema.adapter";
 
 const setHighlightedLine = StateEffect.define<number | null>();
-const externalSourceUpdate = Annotation.define<boolean>();
 
 const highlightedLineField = StateField.define<DecorationSet>({
     create: () => Decoration.none,

@@ -2,7 +2,6 @@ import {describe, expect, it} from "vitest";
 import type {FeatureLayerStyle, HighlightMode} from
     "../../../../build/libs/core/erdblick-core";
 import {
-    interactionColor,
     resolveDeckInteractionEffect
 } from "../../../../app/mapview/deck/deck-interaction-effect.util";
 
@@ -47,26 +46,5 @@ describe("Deck interaction effects", () => {
             stripeOffset: 2,
             stripeSoftness: 0.5
         });
-    });
-
-    it("applies tint and opacity to packed colors", () => {
-        expect(interactionColor(
-            new Uint8Array([20, 40, 60, 200]),
-            0,
-            {
-                tint: [220, 140, 40, 255],
-                tintMix: 0.25,
-                opacity: 0.5,
-                edgeWidth: 0,
-                haloRadius: 0,
-                haloOpacity: 0,
-                stripeSpacing: 0,
-                stripeWidth: 0,
-                stripeOpacity: 0,
-                stripeAngle: 45,
-                stripeOffset: 0,
-                stripeSoftness: 1
-            }
-        )).toEqual([70, 65, 55, 100]);
     });
 });

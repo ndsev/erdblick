@@ -1576,28 +1576,6 @@ export class ViewLayerController {
         return false;
     }
 
-    /** Remove one tile and its exact GPU contribution without touching siblings. */
-    private removeTileVisualization(
-        owned: OwnedStyledLayer,
-        key: string
-    ): void {
-        this.discardPendingTile(owned, key);
-        const visualizationKey = owned.visualizationKeyByPartition.get(key);
-        if (!visualizationKey) {
-            return;
-        }
-        owned.visualizationKeyByPartition.delete(key);
-        const visualization = owned.visualizations.get(visualizationKey);
-        if (!visualization) {
-            return;
-        }
-        owned.visualizations.delete(visualizationKey);
-        this.pendingVisualizationRenders.delete(visualization);
-        this.localInteractionVisualizationsWithOverlays.delete(visualization);
-        visualization.destroy(this.sceneHandle);
-        this.scheduleInteractionPresenceReconcile(owned.layer, key);
-    }
-
     /**
      * Retire local tile owners and batch their persistent vector removals. GLTF,
      * mask and pending-successor cleanup occurs separately; this is not a rollback

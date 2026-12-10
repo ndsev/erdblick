@@ -67,7 +67,6 @@ import {
 } from "./search-results.model";
 import type {
     FeatureSearchOverlayLayer,
-    FeatureSearchResultLayer,
     FeatureSearchSession,
     FeatureSearchSessionSchemaAnalysis
 } from "./search-session.model";
@@ -484,25 +483,6 @@ export class SearchService implements AppActionContributor {
                 `data:image/svg+xml;base64,${btoa(SearchService.LOCATION_MARKER_SVG)}`;
         }
         return this.locationMarkerGraphicUrl;
-    }
-
-    /** Returns one marker-layer descriptor per search so colors stay independent. */
-    getSearchResultLayers(): FeatureSearchResultLayer[] {
-        return this.searchSessions
-            .filter(session => session.definition.showResultsOnMap)
-            .map(session => ({
-                id: session.id,
-                pointsVersion: session.results.searchResultPointsVersion,
-                pointColor: session.pointColor,
-                pointColorRgba: this.parseSearchResultColor(session.pointColor),
-                selectedViewIndices: [...session.definition.selectedViewIndices],
-                renderStrategy: session.definition.renderStrategy,
-                styleRuleCount: session.definition.searchStyleRules.length,
-                points: session.results.getSessionSearchResultPoints(),
-                pointBuckets: session.results.getSessionSearchResultPointBuckets(),
-                densityIndex: session.results.searchResultDensityIndex
-            }))
-            .filter(layer => layer.points.length > 0);
     }
 
     /** Returns map-overlay search descriptors without materializing every per-result point. */
