@@ -27,8 +27,7 @@ import { GpuTextLayerHost } from "./gpu-text-layer.host";
 import {
     type DeckFeaturePickLayerProps,
     markerAnchorFromPickingInfo,
-    navigationTargetFromPickingInfo,
-    pickNavigationAnchor
+    navigationTargetFromPickingInfo
 } from "./navigation/erdblick-navigation-anchor.util";
 import type { NavigationAnchor, NavigationVisualTarget } from "./navigation/feature-navigation.model";
 import { isNavigationAnchorUsable } from "./navigation/web-mercator-feature-navigation.adapter";
@@ -279,35 +278,13 @@ export class DeckPicking {
         this.desktopDrillPickingEnabled = enabled;
     }
 
-    /**
-     * Resolves the first eligible physical surface beneath a screen position.
-     * Multiple-object picking lets non-physical labels remain above the actual anchor;
-     * surfaces without application identity intentionally return an empty feature list.
-     */
+    /** Resolve the visible physical target with the shared single-depth query. */
     pickNavigationTarget(screenPos: { x: number; y: number }): RenderNavigationTarget | undefined {
-        if (!this.deck) {
-            return undefined;
-        }
-        const layerIds = this.navigationPickLayerIds();
-        const picked = pickNavigationAnchor(
-            this.deck,
-            [screenPos.x, screenPos.y],
-            pickingInfo => this.knownFeatureIdsFromPickingInfo(pickingInfo),
-            (first, second) => first.length > 0 && second.length > 0 &&
-                first.some(firstId => second.some(secondId =>
-                    firstId.mapTileKey === secondId.mapTileKey
-                    && firstId.featureId === secondId.featureId
-                )),
-            this.options().radius,
-            layerIds.length ? layerIds : undefined
-        );
-        if (picked) {
-            const { position, surfaceNormal, origin, value: featureIds } = picked;
-            return surfaceNormal
-                ? { position, surfaceNormal, origin, featureIds }
-                : { position, origin, featureIds };
-        }
-        return undefined;
+        const deck = this.deck, layerIds = this.navigationPickLayerIds();
+        if (!deck || !layerIds.length) return undefined;
+        const picked = this.pickPhysicalSurface(deck, [screenPos.x, screenPos.y], this.options().radius, layerIds);
+        const target = picked && navigationTargetFromPickingInfo(picked);
+        return target ? {...target, featureIds: this.knownFeatureIdsFromPickingInfo(picked!)} : undefined;
     }
 
     /** Resolves a finite visible point on the zero-height ground plane as the universal fallback pivot. */
@@ -346,8 +323,8 @@ export class DeckPicking {
             context.viewport.y + screenPosition[1]
         ];
         try {
-            const picked = this.pickPhysicalSurface(this.deck, canvasPosition, context.viewport, radius, layerIds);
-            return picked ? navigationTargetFromPickingInfo(picked, radius, true) : null;
+            const picked = this.pickPhysicalSurface(this.deck, canvasPosition, radius, layerIds);
+            return picked ? navigationTargetFromPickingInfo(picked) : null;
         } catch (error) {
             console.error("Navigation controller picking failed.", error);
             return null;
@@ -381,18 +358,18 @@ export class DeckPicking {
 
     /** One physical-depth query shared by gesture acquisition and optional geometry refinement. */
     private pickPhysicalSurface(deck: DeckPickingSurface, screen: [number, number],
-                                viewport: Viewport, radius: number, layerIds: string[]): PickingInfo | null {
+                                radius: number, layerIds: string[]): PickingInfo | null {
         const picked = deck.pickObject({x: screen[0], y: screen[1], radius, layerIds, unproject3D: true});
-        return picked ? {...picked, x: screen[0], y: screen[1], viewport} : null;
+        return picked ? {...picked, x: screen[0], y: screen[1]} : null;
     }
 
     /** Resolve a cloud sample without retaining sample-pick state while waiting for the worker. */
     private async pickCloudSample(deck: DeckPickingSurface, scene: GeometryPickScene, hit: PickingInfo,
-                                  index: number, screen: [number, number], radius: number,
-                                  current: () => boolean): Promise<GeometryPosition | undefined> {
+                                  index: number, stores: ReturnType<GeometryPickScene["cloudSampleStores"]>,
+                                  screen: [number, number], radius: number, current: () => boolean): Promise<GeometryPosition | undefined> {
         const layer = hit.sourceLayer instanceof ErdblickVectorLayer ? hit.sourceLayer : hit.layer;
         if (!(layer instanceof ErdblickVectorLayer)) return undefined;
-        for (const store of scene.cloudSampleStores(index)) {
+        for (const store of stores) {
             for (let base = store.first; base < store.end; base += 16777214) {
                 let picked: PickingInfo | null;
                 try {
@@ -449,8 +426,9 @@ export class DeckPicking {
             const owner = scene.snapGeometryOwner(index);
             if (!owner) continue;
             owners.set(index, owner);
-            if (scene.cloudSampleStores(index).length) {
-                const sample = await this.pickCloudSample(deck, scene, hit, index, screen, radius, current);
+            const stores = scene.cloudSampleStores(index);
+            if (stores.length) {
+                const sample = await this.pickCloudSample(deck, scene, hit, index, stores, screen, radius, current);
                 if (!current()) return {cancelled: true};
                 if (sample) {
                     const position = display(sample), pixel = viewport.project(position as number[]);
@@ -484,7 +462,7 @@ export class DeckPicking {
                         suppressed.add(layer);
                     }
                 }
-                const picked = this.pickPhysicalSurface(deck, screen, viewport, radius, surfaceLayerIds);
+                const picked = this.pickPhysicalSurface(deck, screen, radius, surfaceLayerIds);
                 const key = picked && this.geometryPickKey(picked);
                 const position = key && surfaces.has(key) && pickedSurfacePosition(picked!);
                 if (position) best = {position: display(position), key: `${key}:surface`, score: 0};
@@ -862,10 +840,10 @@ export class DeckPicking {
                 return;
             }
             const target = topPick
-                ? navigationTargetFromPickingInfo(topPick, radius)
+                ? navigationTargetFromPickingInfo(topPick)
                 : this.groundNavigationTarget(position);
-            // Point and path snap coordinates are available immediately. A mesh
-            // needs a depth sample, which the idle pass takes once motion stops.
+            // Identity-only picks usually lack physical height; defer their depth
+            // sample until the pointer becomes idle.
             this.hoverNeedsSurfaceDepth = Boolean(topPick && !target);
             this.publishNavigationTarget(target);
         } catch (error) {
@@ -946,7 +924,7 @@ export class DeckPicking {
                 if (deck === this.deck && generation === this.hoverPickGeneration &&
                     this.deckCanvasPointerInside && !this.isCameraInteracting &&
                     this.isHoverSampleLocal(position, radius)) {
-                    const target = surface && navigationTargetFromPickingInfo(surface, radius, true);
+                    const target = surface && navigationTargetFromPickingInfo(surface);
                     this.publishNavigationTarget(target ?? this.groundNavigationTarget(position));
                 }
             }

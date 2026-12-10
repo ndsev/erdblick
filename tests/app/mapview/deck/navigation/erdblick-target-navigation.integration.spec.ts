@@ -86,7 +86,6 @@ describe("Erdblick target navigation integration", () => {
                 START_PIXEL,
                 {targetZ: 120}
             ) as NavigationAnchor,
-            surfaceNormal: [0, 0, 1],
             origin: "feature"
         };
         const resolveTarget = vi.fn(() => richTarget);

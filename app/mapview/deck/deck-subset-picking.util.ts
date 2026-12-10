@@ -12,25 +12,6 @@ import type {
 
 export type SubsetPickResolver = (pickIndex: number) => FeaturePickTarget[];
 
-/** Picking metadata shared by binary Deck layers built from subset results. */
-export interface DeckSubsetPickProps {
-    tileKey: string;
-    subsetPickResolver: SubsetPickResolver;
-    featureAddresses?: Uint32Array;
-    featureAddressesByPath?: Uint32Array;
-    navigationAnchorEligible?: boolean;
-    markerAnchorEligible?: boolean;
-    drillPickEligible?: boolean;
-    coordinateOrigin?: [number, number, number];
-    anchorPositions?: ArrayLike<number>;
-    surfaceNormals?: ArrayLike<number>;
-    pathCenterline?: {
-        positions: ArrayLike<number>;
-        startIndices: ArrayLike<number>;
-        coordinateOrigin: [number, number, number];
-    };
-}
-
 export interface DeckSubsetInteractionProps {
     pickable: boolean | "3d";
     drillPickEligible: boolean;

@@ -5,7 +5,6 @@ import {
     it,
     vi
 } from "vitest";
-import { addMetersToLngLat } from "@math.gl/web-mercator";
 
 import type {
     NavigationAnchor
@@ -140,43 +139,7 @@ describe("Deck navigation target and layout", () => {
         expect(container.childElementCount).toBe(0);
     });
 
-    it("projects a vertical surface target with a fixed eight-pixel major radius", () => {
-        const state = {
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 60,
-            bearing: 35,
-            maxPitch: 85
-        };
-        const center: NavigationAnchor = [11, 48, 120];
-        const viewport = createDeckMapViewport(state, 1000, 700, false);
-        const projection = projectNavigationTarget({
-            position: center,
-            surfaceNormal: [1, 0, 0]
-        }, viewport);
-
-        expect(projection).not.toBeNull();
-        const radii = projection?.ring.map(position => Math.hypot(
-            position[0] - projection.center[0],
-            position[1] - projection.center[1]
-        )) ?? [];
-        expect(Math.max(...radii)).toBeCloseTo(8, 2);
-
-        const north = viewport.project(addMetersToLngLat(center, [0, 1, 0]));
-        const expectedDirection = [
-            north[0] - (projection?.center[0] ?? 0),
-            north[1] - (projection?.center[1] ?? 0)
-        ];
-        const firstDirection = [
-            (projection?.ring[0][0] ?? 0) - (projection?.center[0] ?? 0),
-            (projection?.ring[0][1] ?? 0) - (projection?.center[1] ?? 0)
-        ];
-        expect(firstDirection[0] * expectedDirection[1]
-            - firstDirection[1] * expectedDirection[0]).toBeCloseTo(0, 6);
-    });
-
-    it("uses a fixed eight-pixel circle when no surface orientation exists", () => {
+    it("uses a fixed eight-pixel circle for physical targets", () => {
         const viewport = createDeckMapViewport({
             longitude: 11,
             latitude: 48,

@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "erdblick/drawing.h"
+#include "drawing-fixtures.h"
 #include "erdblick/drawing-surface.h"
 #include "erdblick/geo/point-conversion.h"
 
 using namespace erdblick;
+using erdblick::test::DrawingFrame;
 using Json=nlohmann::json;
 namespace {
 /** Meter-exact local fixtures, independent of the surface implementation. */
@@ -60,9 +62,6 @@ TEST_CASE("Vertical and holed surfaces have physical areas without a required co
     Json hole={point(5,5),point(5,15),point(15,15),point(15,5),point(5,5)};
     auto withHole=drawingSurface(Json::array({Json::array({outer,hole})}));
     CHECK(drawingSurfaceArea(withHole).get<double>()==Catch::Approx(300).margin(1e-5));
-    auto frame=Json::parse(drawingPlane(Json{{"action","vertical"},{"points",{point(0,0),point(20,0)}}}.dump()));
-    CHECK(Json::parse(drawingPlane(Json{{"action","local"},{"plane",frame},{"position",point(20,0,10)}}.dump()))[2].get<double>()==Catch::Approx(0).margin(.001));
-    CHECK_THROWS(drawingPlane(Json{{"action","vertical"},{"points",{point(0,0),point(0,0,10)}}}.dump()));
 }
 
 TEST_CASE("Unsupported surfaces preserve boundaries without a false area or fill", "[drawing][drawing-surface]"){
@@ -104,8 +103,8 @@ TEST_CASE("Imported surfaces follow the requested measurement basis and retain h
 
 TEST_CASE("Dateline and polar surfaces retain physical topology independently of presentation", "[drawing][drawing-surface]"){
     auto local=[](Json origin,double x,double y,double z){
-        auto plane=Json::parse(drawingPlane(Json{{"action","horizontal"},{"origin",origin}}.dump()));
-        auto p=Json::parse(drawingPlane(Json{{"action","global"},{"plane",plane},{"position",{x,y}}}.dump()));
+        auto plane=DrawingFrame::horizontal({origin[0],origin[1],origin[2]});
+        auto p=plane.global(x,y);
         p[2]=p[2].get<double>()+z;return p;
     };
     for(auto origin:{Json::array({179.99999,0,125}),Json::array({0,89.9,125})}){

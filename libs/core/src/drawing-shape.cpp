@@ -19,7 +19,6 @@ using Json = nlohmann::json;
 using Vec = glm::dvec3;
 constexpr size_t MaxVertices = 1000000;
 constexpr double MercatorLimit = 85.0511287798066;
-constexpr double PlaneToleranceMeters = 0.01;
 /** Reject malformed requests at the native boundary. */
 void require(bool condition, char const* message)
 {
@@ -82,44 +81,6 @@ Vec interpolate(Vec a, Vec b, double t)
     geod_direct(&earth(), a.y, a.x, azimuth, length * t, &result.y, &result.x, nullptr);
     result.z = a.z + (b.z - a.z) * t;
     return result;
-}
-/** An orthonormal physical frame; local values are meters. */
-struct Plane
-{
-    Vec origin, u, v, normal;
-    Vec local(Vec p) const
-    {
-        auto delta = cart(p) - origin;
-        return {glm::dot(delta, u), glm::dot(delta, v), glm::dot(delta, normal)};
-    }
-    Vec global(Vec p) const { return wgs(origin + p.x * u + p.y * v); }
-};
-/** Validate and reconstruct a persisted orthonormal working frame. */
-Plane plane(Json const& value)
-{
-    auto origin = read(value.at("origin"));
-    auto vector = [](Json const& j)
-    {
-        require(j.is_array() && j.size() == 3, "Plane axes need three components.");
-        return Vec(j[0], j[1], j[2]);
-    };
-    auto u = vector(value.at("u")), v = vector(value.at("v"));
-    require(
-        std::isfinite(glm::length(u)) && std::isfinite(glm::length(v)) &&
-            std::abs(glm::length(u) - 1) < 1e-8 && std::abs(glm::length(v) - 1) < 1e-8 &&
-            std::abs(glm::dot(u, v)) < 1e-8,
-        "Plane axes must be orthonormal.");
-    return {cart(origin), u, v, glm::cross(u, v)};
-}
-/** Construct a horizontal east/north frame at a WGS84 anchor. */
-Json horizontal(Vec origin)
-{
-    auto lon = glm::radians(origin.x), lat = glm::radians(origin.y);
-    return {
-        {"origin", array(origin)},
-        {"u", array({-std::sin(lon), std::cos(lon), 0})},
-        {"v",
-         array({-std::sin(lat) * std::cos(lon), -std::sin(lat) * std::sin(lon), std::cos(lat)})}};
 }
 /** Format physical values using the document display units. */
 std::string label(double n, std::string const& unit, bool area = false)
@@ -196,8 +157,8 @@ void sample(
         }
     }
 }
-/** Interpolate markers on the evaluated path, retaining physical-planar geometry. */
-Vec atChainage(Path const& path, double target, Plane const* frame, bool ordinary = false, bool cartesian = false)
+/** Interpolate markers on evaluated paths; ordinary GeoJSON retains coordinate-linear segments. */
+Vec atChainage(Path const& path, double target, bool ordinary = false)
 {
     auto it = std::lower_bound(
         path.samples.begin(),
@@ -214,9 +175,7 @@ Vec atChainage(Path const& path, double target, Plane const* frame, bool ordinar
         return it->p;
     auto fraction = (target - a.chainage) / d;
     if (ordinary) return a.p*(1-fraction)+it->p*fraction;
-    return frame || cartesian ?
-        wgs(cart(a.p) * (1 - fraction) + cart(it->p) * fraction) :
-        interpolate(a.p, it->p, fraction);
+    return interpolate(a.p, it->p, fraction);
 }
 /** Split longitude wrapping for standard GeoJSON without crossing the map. */
 Json pathGeometry(Json const& path)
@@ -246,7 +205,7 @@ Json pathGeometry(Json const& path)
         Json{{"type", "MultiLineString"}, {"coordinates", lines}};
 }
 /** Reject self crossings using an azimuthal frame, including rings enclosing either pole. */
-bool validArea(std::vector<std::vector<Vec>> const& rings, Plane const* frame, bool& limited, bool ordinary = false)
+bool validArea(std::vector<std::vector<Vec>> const& rings, bool& limited, bool ordinary = false)
 {
     if (rings.empty() || rings.front().size() < 4)
         return false;
@@ -269,13 +228,7 @@ bool validArea(std::vector<std::vector<Vec>> const& rings, Plane const* frame, b
     for (auto const& ring : rings) {
         ndsmath::PlanarRing points;
         for (auto p : ring) {
-            if (frame) {
-                auto xy = frame->local(p);
-                if (std::abs(xy.z) > PlaneToleranceMeters)
-                    return false;
-                points.push_back({xy.x, xy.y});
-            }
-            else if (ordinary) points.push_back({p.x, p.y});
+            if (ordinary) points.push_back({p.x, p.y});
             else {
                 double az;
                 auto distance = geodesic(anchor, p, &az);
@@ -376,52 +329,6 @@ static std::vector<size_t> previewSamples(std::vector<Sample> const& samples, do
     std::vector<size_t> result; result.reserve(count);
     for(size_t i=0;i<keep.size();++i) if(keep[i]) result.push_back(i);
     return result;
-}
-
-std::string drawingPlane(std::string const& text)
-{
-    auto request = Json::parse(text);
-    auto action = request.value("action", "horizontal");
-    if (action == "horizontal")
-        return horizontal(read(request.at("origin"))).dump();
-    if (action == "vertical") {
-        auto const& points=request.at("points");
-        require(points.size()==2,"A vertical plane needs two baseline vertices.");
-        auto a=read(points[0]),delta=cart(read(points[1]))-cart(a);
-        auto horizontalFrame=plane(horizontal(a));
-        auto normal=glm::cross(delta,horizontalFrame.normal);
-        require(glm::length(normal)>1e-6,"Choose a baseline with horizontal separation; a vertical baseline has no unique plane.");
-        auto u=glm::normalize(delta),v=glm::cross(glm::normalize(normal),u);
-        return Json{{"origin",array(a)},{"u",array(u)},{"v",array(v)}}.dump();
-    }
-    if (action == "through") {
-        auto const& points = request.at("points");
-        require(points.size() == 3, "A plane needs three positions.");
-        auto a = read(points[0]), ab = cart(read(points[1])) - cart(a),
-             ac = cart(read(points[2])) - cart(a);
-        require(
-            glm::length(ab) > 1e-6 && glm::length(glm::cross(ab, ac)) > 1e-8,
-            "Plane points must be distinct and non-collinear.");
-        auto u = glm::normalize(ab), n = glm::normalize(glm::cross(ab, ac)), v = glm::cross(n, u);
-        return Json{{"origin", array(a)}, {"u", array(u)}, {"v", array(v)}}.dump();
-    }
-    auto frame = plane(request.at("plane"));
-    if (action == "snap") {
-        auto origin=frame.local(read(request.at("origin"))), point=frame.local(read(request.at("position")));
-        auto delta=point-origin;
-        auto angle=std::round(std::atan2(delta.y,delta.x)/(std::numbers::pi/4))*(std::numbers::pi/4);
-        auto length=std::hypot(delta.x,delta.y);
-        return array(frame.global(origin+Vec{length*std::cos(angle),length*std::sin(angle),0})).dump();
-    }
-    if (action == "project")
-        return array(frame.global(frame.local(read(request.at("position"))))).dump();
-    if (action == "local")
-        return array(frame.local(read(request.at("position")))).dump();
-    if (action == "global") {
-        auto p = request.at("position");
-        return array(frame.global({p[0], p[1], 0})).dump();
-    }
-    throw std::invalid_argument("Unknown drawing plane operation.");
 }
 
 /** One evaluator for authored shapes, metrics, ticks and transient labels. */
@@ -763,7 +670,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
                 samples.back()=samples.front();surfacePolygons.back().push_back(std::move(samples));
             }
             if (!part.at("hole").get<bool>() && !areaRings.empty()) {
-                if (!validArea(areaRings, nullptr, areaValidationLimited, !authored))
+                if (!validArea(areaRings, areaValidationLimited, !authored))
                     areaAvailable = false;
                 areaRings.clear();
             }
@@ -811,7 +718,7 @@ static nlohmann::json evaluateShape(nlohmann::json author, nlohmann::json const&
 
     }
     if (!surfaceMode && !areaRings.empty() &&
-        !validArea(areaRings, nullptr, areaValidationLimited, !authored))
+        !validArea(areaRings, areaValidationLimited, !authored))
         areaAvailable = false;
     if(surfaceMode && !missingHeights && anyArea){
         surface=drawingSurface(surfacePolygons);
@@ -1070,13 +977,13 @@ nlohmann::json drawingMarkerDecorations(Json const& paths, Json const& author, J
             double index=std::ceil(first/stride)*stride;
             for(;remaining&&index*interval<=range.second+1e-7;index+=stride){
                 double chainage=index*interval;
-                auto position=atChainage(path,chainage,nullptr,ordinary);
+                auto position=atChainage(path,chainage,ordinary);
                 if(std::abs(position.y)>MercatorLimit)continue;
                 Json decoration{{"position",array(position)},{"role",display.value("marker","point")},
                     {"fontSize",author.value("fontSize",13.0)},{"text",std::fmod(index,5.0)==0?label(chainage,author.value("unit","meters")):""}};
                 if(display.value("marker","point")=="tick"){
-                    auto before=atChainage(path,std::max(0.0,chainage-.1),nullptr,ordinary);
-                    auto after=atChainage(path,std::min(path.length,chainage+.1),nullptr,ordinary);
+                    auto before=atChainage(path,std::max(0.0,chainage-.1),ordinary);
+                    auto after=atChainage(path,std::min(path.length,chainage+.1),ordinary);
                     Vec a,b;
                     {
                         double az;geodesic(before,after,&az);a=b=position;

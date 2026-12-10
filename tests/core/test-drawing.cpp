@@ -4,12 +4,14 @@
 #include <fstream>
 #include <numbers>
 #include "erdblick/drawing.h"
+#include "drawing-fixtures.h"
 #include "erdblick/parser.h"
 #include "erdblick/style-filter-plan.h"
 #include "erdblick/subset-renderer.h"
 #include "erdblick/gpu-render-packet.h"
 
 using namespace erdblick;
+using erdblick::test::DrawingFrame;
 using Json = nlohmann::json;
 
 TEST_CASE("Drawing fallback color recognizes CSS and packed RGBA object colors", "[drawing]")
@@ -473,14 +475,14 @@ TEST_CASE("Angle labels occupy the measured wedge using curve tangents and the p
     auto edge = anchor(evaluateDrawingShape(polar));
     CHECK(edge[1].get<double>() < 85); CHECK(std::abs(edge[0].get<double>()) <= 180);
 
-    Json frame = {{"origin",{0,0,0}},{"u",{0,1,0}},{"v",{1,0,0}}};
-    auto global = [&](double x,double y) { return Json::parse(drawingPlane(Json{{"action","global"},{"plane",frame},{"position",{x,y}}}.dump())); };
+    DrawingFrame frame{{0,0,0},{0,1,0},{1,0,0}};
+    auto global = [&](double x,double y) { return frame.global(x,y); };
     auto spatial = authored("polyline", {global(0,100),global(0,0),global(100,0)});
     spatial["measurements"] = {{"angles",true},{"heightDelta",false}};
-    auto local = Json::parse(drawingPlane(Json{{"action","local"},{"plane",frame},{"position",anchor(evaluateDrawingShape(spatial))}}.dump()));
-    CHECK(local[0].get<double>() == Catch::Approx(8 / std::sqrt(2)).margin(.001));
-    CHECK(local[1].get<double>() == Catch::Approx(8 / std::sqrt(2)).margin(.001));
-    CHECK(local[2].get<double>() == Catch::Approx(0).margin(.001));
+    auto local = frame.local(anchor(evaluateDrawingShape(spatial)));
+    CHECK(local[0] == Catch::Approx(8 / std::sqrt(2)).margin(.001));
+    CHECK(local[1] == Catch::Approx(8 / std::sqrt(2)).margin(.001));
+    CHECK(local[2] == Catch::Approx(0).margin(.001));
 }
 
 TEST_CASE("Lifted paths measure altitude and Earth curvature independently of rendering", "[drawing][drawing-shape]") {
@@ -494,10 +496,9 @@ TEST_CASE("Lifted paths measure altitude and Earth curvature independently of re
 }
 
 TEST_CASE("Planar polygons retain a vertical frame and physical area", "[drawing][drawing-shape]") {
-    auto frame = Json::parse(drawingPlane(R"({"action":"horizontal","origin":[11,48,100]})"));
-    auto u = frame["u"].get<std::array<double,3>>(), v = frame["v"].get<std::array<double,3>>();
-    frame["v"] = {u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]}; // local up, computed from orthonormal EN axes
-    auto point = [&](double x, double y) { return Json::parse(drawingPlane(Json{{"action","global"},{"plane",frame},{"position",{x,y}}}.dump())); };
+    auto frame = DrawingFrame::horizontal({11,48,100});
+    frame.v = glm::cross(frame.u, frame.v); // local up
+    auto point = [&](double x, double y) { return frame.global(x,y); };
     auto author = authored("polygon", {point(0,0),point(100,0),point(100,50),point(0,50)});
     auto shape = evaluateDrawingShape(author);
     REQUIRE_FALSE(shape["metrics"]["areaSquareMeters"].is_null());
@@ -720,9 +721,9 @@ TEST_CASE("Interval markers are bounded per object and empty ordinary geometry r
 TEST_CASE("Drawing lines and vertical polygons render without a preview property and expose snap geometry", "[drawing][drawing-shape]") {
     std::ifstream input(std::string(ERDBLICK_TEST_STYLES_DIRECTORY)+"/drawing-style.yaml");
     std::string yaml((std::istreambuf_iterator<char>(input)),{});FeatureLayerStyle style{SharedUint8Array(yaml)};
-    Json plane={{"origin",{0,0,0}},{"u",{0,1,0}},{"v",{1,0,0}}};
+    DrawingFrame plane{{0,0,0},{0,1,0},{1,0,0}};
     Json points=Json::array();for(auto xy:std::vector<std::pair<double,double>>{{0,0},{100,0},{100,50},{0,50}})
-        points.push_back(Json::parse(drawingPlane(Json{{"action","global"},{"plane",plane},{"position",{xy.first,xy.second}}}.dump())));
+        points.push_back(plane.global(xy.first,xy.second));
     DrawingSource source("vertical-render"); bool polygon=true;
     SECTION("vertical polygon") { polygon=true; }
     SECTION("line without preview metadata") { polygon=false; }
@@ -947,15 +948,15 @@ TEST_CASE("Segment diamonds use native curve midpoints and independent heights",
     Json author={{"version",2},{"kind","polyline"},{"points",{{179,0},{-179,0},{-178,0}}}};
     auto handles=Json::parse(drawingEvaluate(Json{{"action","segment-handles"},{"authoring",author}}.dump()));
     REQUIRE(handles.size()==2);CHECK(std::abs(handles[0][0].get<double>())==Catch::Approx(180));
-    auto plane=Json::parse(drawingPlane(R"({"action":"horizontal","origin":[10,20,100]})"));
-    auto global=[&](double x,double y){return Json::parse(drawingPlane(Json{{"action","global"},{"plane",plane},{"position",{x,y}}}.dump()));};
+    auto plane=DrawingFrame::horizontal({10,20,100});
+    auto global=[&](double x,double y){return plane.global(x,y);};
     author["points"]={global(0,0),global(100,0)};
     author["curves"]={{"0",{global(0,100),global(100,100)}}};
     handles=Json::parse(drawingEvaluate(Json{{"action","segment-handles"},{"authoring",author}}.dump()));
-    auto local=Json::parse(drawingPlane(Json{{"action","local"},{"plane",plane},{"position",handles[0]}}.dump()));
-    CHECK(local[0].get<double>()==Catch::Approx(50).margin(.001));
-    CHECK(local[1].get<double>()==Catch::Approx(75).margin(.001));
-    CHECK(local[2].get<double>()==Catch::Approx(0).margin(.001));
+    auto local=plane.local(handles[0]);
+    CHECK(local[0]==Catch::Approx(50).margin(.001));
+    CHECK(local[1]==Catch::Approx(75).margin(.001));
+    CHECK(local[2]==Catch::Approx(0).margin(.001));
 }
 
 TEST_CASE("Local XY geometry normalizes ground height for snapping", "[drawing][drawing-surface]") {

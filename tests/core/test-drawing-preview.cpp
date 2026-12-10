@@ -1,8 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include "erdblick/drawing.h"
+#include "drawing-fixtures.h"
 
 using namespace erdblick;
+using erdblick::test::DrawingFrame;
 using Json = nlohmann::json;
 
 TEST_CASE("Measurement master switch preserves geometry metrics choices and cached segments", "[drawing][preview]")
@@ -96,10 +98,10 @@ TEST_CASE("Preview preserves curved, ordinary and planar measurement semantics",
     Json ordinary = {{"type","Polygon"},{"coordinates",{{{0,50,0},{2,50,0},{2,52,0},{0,50,0}}}}};
     author = {{"version",2},{"kind","ordinary"}};
     sameMetrics(session.evaluate(author,ordinary,100,false)["metrics"],evaluateDrawingShape(author,ordinary)["metrics"]);
-    auto plane = Json::parse(drawingPlane(R"({"action":"horizontal","origin":[11,48,100]})"));
+    auto plane = DrawingFrame::horizontal({11,48,100});
     author = {{"version",2},{"kind","polygon"},{"points",Json::array()}};
     for (auto const& point : Json::array({{0,0},{100,0},{100,100},{0,100}}))
-        author["points"].push_back(Json::parse(drawingPlane(Json{{"action","global"},{"plane",plane},{"position",point}}.dump())));
+        author["points"].push_back(plane.global(point[0],point[1]));
     sameMetrics(session.evaluate(author,nullptr,20,false)["metrics"],evaluateDrawingShape(author)["metrics"]);
 }
 

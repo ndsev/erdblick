@@ -45,8 +45,6 @@ export interface RenderVector3 {
 /** Semantic source of a physical navigation target. */
 export type RenderNavigationTargetOrigin =
     | "feature"
-    | "path"
-    | "gltf-proxy"
     | "ground"
     | "unknown";
 
@@ -56,7 +54,6 @@ export interface RenderNavigationTarget {
 
     /** Application identities represented by the surface; empty for ground or identity-less geometry. */
     featureIds: TileFeatureId[];
-    surfaceNormal?: [east: number, north: number, up: number];
     origin?: RenderNavigationTargetOrigin;
 }
 

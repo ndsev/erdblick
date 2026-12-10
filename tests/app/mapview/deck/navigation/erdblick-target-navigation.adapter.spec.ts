@@ -45,7 +45,6 @@ function targetAt(
 ): NavigationVisualTarget {
     return {
         position: viewport.unproject(screenPosition, {targetZ: altitude}) as NavigationAnchor,
-        surfaceNormal: [0, 0, 1],
         origin: "feature"
     };
 }
@@ -78,7 +77,7 @@ describe("ErdblickTargetNavigationAdapter", () => {
         );
         expect(Math.abs(resolved!.screenPosition[0] - 320)).toBeLessThan(0.1);
         expect(Math.abs(resolved!.screenPosition[1] - 280)).toBeLessThan(0.1);
-        expect(resolved).not.toHaveProperty("surfaceNormal");
+        expect(resolved).not.toHaveProperty("origin");
 
         adapter.handleInteractionState({
             viewId: VIEW_ID,
@@ -189,7 +188,7 @@ describe("ErdblickTargetNavigationAdapter", () => {
         });
 
         expect(onTargetChange).toHaveBeenCalledWith(
-            expect.objectContaining({surfaceNormal: richTarget.surfaceNormal}),
+            expect.objectContaining({origin: richTarget.origin}),
             true
         );
     });

@@ -2165,7 +2165,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Returns whether a semantic target is an actual rendered feature rather than ground. */
     private isFeatureNavigationOrigin(origin: NavigationTargetOrigin | undefined): boolean {
-        return origin === "feature" || origin === "path" || origin === "gltf-proxy";
+        return origin === "feature";
     }
 
     /** Samples the current feature clearance once when deck.gl acquires a target session. */

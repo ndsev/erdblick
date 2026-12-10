@@ -181,7 +181,6 @@ nlohmann::json editDrawingControls(nlohmann::json author, nlohmann::json const& 
 /** Convert one edited document to ordinary GeoJSON while preserving exact property values. */
 std::string drawingToOrdinary(std::string const& text);
 std::string drawingEvaluate(std::string const& text);
-std::string drawingPlane(std::string const& text);
 
 /** Horizontal WGS84 ellipsoidal distance in meters; boundary arguments are longitude/latitude. */
 double drawingDistance(double lon1, double lat1, double lon2, double lat2);

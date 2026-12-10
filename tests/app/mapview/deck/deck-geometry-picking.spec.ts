@@ -1,11 +1,14 @@
 import {FirstPersonViewport, type PickingInfo, type Viewport, WebMercatorViewport} from '@deck.gl/core';
 import {ScatterplotLayer} from '@deck.gl/layers';
+import {addMetersToLngLat} from '@math.gl/web-mercator';
 import {describe, expect, it, vi} from 'vitest';
 import {DeckPicking, type GeometryPickOptions} from '../../../../app/mapview/deck/deck-picking.controller';
 import {ErdblickVectorLayer} from '../../../../app/mapview/deck/erdblick-vector.layer';
 import {DrawingLayer} from '../../../../app/mapview/deck/drawing.layer';
 import {DeckGltfNodeLayer} from '../../../../app/mapview/deck/deck-gltf-node.layer';
-import {pickedSurfacePosition, type SourceGeometry} from '../../../../app/mapview/deck/deck-geometry.util';
+import {pickedSurfacePosition, type GeometryPosition, type SourceGeometry} from '../../../../app/mapview/deck/deck-geometry.util';
+import {DECK_MAP_FOV_DEGREES, DECK_MAP_NEAR_Z_MULTIPLIER, DECK_MAP_FAR_Z_MULTIPLIER}
+    from '../../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter';
 
 /** A per-view picker with real projection and controlled GPU/worker boundaries. */
 function fixture() {
@@ -55,11 +58,17 @@ describe('Shared physical geometry acquisition',()=>{
         const screen:[number,number]=[requested[0]+view.x,requested[1]+view.y];
         const result=await h.picker.pickGeometry(screen,h.options);
         const navigation=h.picker.pickControllerNavigationTarget({viewport:view} as never,requested);
+        const explicit=h.picker.pickNavigationTarget({x:screen[0],y:screen[1]});
         expect(result.candidate?.position).toEqual(navigation?.position);
+        expect(explicit?.position).toEqual(navigation?.position);
+        expect(explicit?.featureIds).toEqual([{mapTileKey:'tile',featureId:'1'}]);
         expect(result.candidate?.position[2]).toBeCloseTo(120,1);
         expect(view.project(result.candidate!.position as number[])[0]).toBeCloseTo(pixel[0],3);
         expect(h.deck.pickMultipleObjects).toHaveBeenCalledWith(expect.objectContaining({unproject3D:false,layerIds:['geometry']}));
-        expect(h.deck.pickObject).toHaveBeenCalledTimes(2); // one per caller, never per candidate
+        expect(h.deck.pickObject).toHaveBeenCalledTimes(3); // one per caller, never per candidate
+        expect(h.deck.pickMultipleObjects).toHaveBeenCalledOnce(); // only drawing's identity pass
+        expect(h.deck.pickObject).toHaveBeenLastCalledWith({x:screen[0],y:screen[1],radius:10,
+            layerIds:['geometry'],unproject3D:true});
     });
 
     it('does not convert an identity-only or nonfinite coordinate into a physical surface',()=>{
@@ -103,6 +112,28 @@ describe('Shared physical geometry acquisition',()=>{
         h.source.parts=[{points:[position],line:false,closed:false}];
         h.deck.pickMultipleObjects.mockReturnValue([{...h.hit(),viewport:view}]);
         expect((await h.picker.pickGeometry([pixel[0],pixel[1]],h.options)).candidate?.position).toEqual(position);
+        expect(h.deck.pickObject).not.toHaveBeenCalled();
+    });
+
+    it('refines a source line whose other endpoint lies behind the camera',async()=>{
+        const h=fixture();
+        h.setViewport(new WebMercatorViewport({width:1555,height:1391,
+            longitude:11.625705744539573,latitude:48.231868116614734,zoom:16.173423152264448,
+            pitch:68.44308175262151,bearing:350.39624489258654,fovy:DECK_MAP_FOV_DEGREES,
+            nearZMultiplier:DECK_MAP_NEAR_Z_MULTIPLIER,farZMultiplier:DECK_MAP_FAR_Z_MULTIPLIER}));
+        const points=[
+            [361.51239013671875,-6038.67333984375,536.7999877929688],
+            [375.9411926269531,-5995.0078125,536.75]
+        ].map(offset=>addMetersToLngLat([11.62353515625,48.27392578125,0],offset) as GeometryPosition);
+        h.source.parts=[{points,line:true,closed:false,vertices:false}];
+        h.deck.pickMultipleObjects.mockReturnValue([h.hit()]);
+        const cursor=h.viewport.project(points[1] as number[]);
+        const result=await h.picker.pickGeometry([cursor[0],cursor[1]],h.options);
+        expect(result.candidate?.key).toContain(':s0');
+        const projected=h.viewport.project(result.candidate!.position as number[]);
+        expect(Math.hypot(projected[0]-cursor[0],projected[1]-cursor[1])).toBeLessThan(4);
+        expect(projected[2]).toBeGreaterThan(0);
+        expect(projected[2]).toBeLessThan(1);
         expect(h.deck.pickObject).not.toHaveBeenCalled();
     });
 
@@ -242,6 +273,8 @@ describe('Shared physical geometry acquisition',()=>{
         const p=h.viewport.project(sample);
         expect((await h.picker.pickGeometry([p[0],p[1]],h.options)).candidate?.position).toEqual(sample);
         expect(h.scene.cloudSample).toHaveBeenCalledWith(1,7n,3);
+        expect(h.scene.cloudSampleStores).toHaveBeenCalledOnce();
+        expect(h.scene.cloudSampleStores).toHaveBeenCalledWith(1);
         expect(h.deck.pickObject).toHaveBeenCalledWith(expect.objectContaining({unproject3D:false}));
         expect(h.scene.snapGeometry).not.toHaveBeenCalled();
         h.deck.pickObject.mockImplementation(()=>{throw Error('readback');});
