@@ -10,6 +10,7 @@ import {tilePartition, type PartitionId} from "../mapdata/partition.model";
 import type {StyledMapgetLayer} from "../mapdata/styled-mapget-layer.presentation";
 
 interface ObjectLayerCoverageState {
+    policyRevision: string;
     discoverySignature: string;
     requestVersion: number;
     partitions: readonly PartitionId[];
@@ -52,8 +53,8 @@ export class ViewLayerCoverage {
     /**
      * Return the last completed object union and asynchronously refresh it when
      * the fixed-level discovery footprint changes or its semantic TTL expires.
-     * Superseded replies are ignored, not aborted. A failed refresh retains old
-     * coverage and retries after one second.
+     * A pan can keep the previous union while discovery runs. Changing policy
+     * retires that union immediately. A failed discovery retries after one second.
      */
     objectPartitionsForViewport(
         layer: MapgetLayer, context: SpatialRequestContext
@@ -63,12 +64,15 @@ export class ViewLayerCoverage {
             return [];
         }
         const discoveryTileIds = this.visibleTiles(layer, level);
-        const signature = context.revision + ":" + discoveryTileIds.join(",");
+        const signature = discoveryTileIds.join(",");
         const state = this.objectCoverageByLayer.get(layer) ?? {
-            discoverySignature: "", requestVersion: 0, partitions: [], timer: null
+            policyRevision: context.revision, discoverySignature: "", requestVersion: 0, partitions: [], timer: null
         };
         this.objectCoverageByLayer.set(layer, state);
-        if (state.discoverySignature === signature) {
+        if (state.policyRevision !== context.revision) {
+            state.policyRevision = context.revision;
+            state.partitions = [];
+        } else if (state.discoverySignature === signature) {
             return state.partitions;
         }
         state.discoverySignature = signature;

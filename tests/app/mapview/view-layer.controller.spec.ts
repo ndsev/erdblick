@@ -1,5 +1,7 @@
 import {ViewStylePlans, regularReplacementSlot} from "../../../app/mapview/view-style-plans.model";
 import {ViewLayerCoverage} from "../../../app/mapview/view-layer-coverage.controller";
+import type {ObjectDiscoveryCoverage} from "../../../app/mapdata/map-tile-stream.service";
+import type {MapgetLayer} from "../../../app/mapdata/mapget-layer.model";
 import {spatialPolicyHarness} from "../../support/spatial-policy";
 import {Subject} from "rxjs";
 import {DEFAULT_POINT_CLOUD_POLICY} from "../../../app/mapview/point-cloud-policy.model";
@@ -939,6 +941,32 @@ describe("ViewLayerController", () => {
         controller.coverage.setRegularCoverage(layer, partitions, priorityPartitions);
 
         expect(layer.setPartitionCoverage).toHaveBeenCalledOnce();
+    });
+
+    it("retains object membership across a pan and retires it immediately on a policy change", async () => {
+        const replies: Array<(result: ObjectDiscoveryCoverage) => void> = [];
+        const visible = vi.fn(() => [101]);
+        const coverage = new ViewLayerCoverage(visible, () => new Promise(resolve => replies.push(resolve)), vi.fn());
+        const layer = {tileAssociationLevel: 13} as MapgetLayer;
+        const context = spatialPolicyHarness().spatialRequestContext();
+        const restricted = {...context, revision: "restricted"};
+        const complete = async (index: number, id: string) => {
+            replies[index]({associations: [{partition: objectPartition(id), discoveryTileId: 101}], expiresAtMs: null});
+            await Promise.resolve();
+        };
+        try {
+            expect(coverage.objectPartitionsForViewport(layer, context)).toEqual([]);
+            await complete(0, "7");
+            visible.mockReturnValue([102]);
+            expect(coverage.objectPartitionsForViewport(layer, context)).toEqual([objectPartition("7")]);
+            expect(coverage.objectPartitionsForViewport(layer, restricted)).toEqual([]);
+            await complete(1, "8");
+            expect(coverage.objectPartitionsForViewport(layer, restricted)).toEqual([]);
+            await complete(2, "9");
+            expect(coverage.objectPartitionsForViewport(layer, restricted)).toEqual([objectPartition("9")]);
+        } finally {
+            coverage.dispose();
+        }
     });
 
     it("discovers object coverage at the advertised association level", async () => {
