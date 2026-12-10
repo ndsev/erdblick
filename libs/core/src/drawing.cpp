@@ -4,8 +4,8 @@
 #include "mapget/model/mapschema.h"
 #include "mapget/model/stringpool.h"
 #include "simfil/model/json.h"
+#include <fast_float/fast_float.h>
 #include <algorithm>
-#include <charconv>
 #include <cctype>
 #include <cmath>
 #include <functional>
@@ -161,9 +161,9 @@ simfil::ModelNode::Ptr plainJson(Json const& value, simfil::ModelPool& model)
 /** Parse a complete decimal token with no locale or partial-number acceptance. */
 double number(std::string_view token, std::string const& path)
 {
-    if (!token.empty() && token.front() == '+') token.remove_prefix(1);
+    constexpr auto format = fast_float::chars_format::general | fast_float::chars_format::allow_leading_plus;
     double result = 0;
-    auto const parsed = std::from_chars(token.data(), token.data() + token.size(), result);
+    auto const parsed = fast_float::from_chars(token.data(), token.data() + token.size(), result, format);
     if (token.empty() || parsed.ec != std::errc{} || parsed.ptr != token.data() + token.size() ||
         !std::isfinite(result)) invalid(path, "expected a finite decimal number");
     return result;

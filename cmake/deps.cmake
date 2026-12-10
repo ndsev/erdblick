@@ -14,6 +14,15 @@ if (NOT TARGET erdblick-geodesic)
     "${erdblick-geodesic-source_SOURCE_DIR}/src")
 endif()
 
+# The product Emscripten SDK lacks floating-point std::from_chars.
+if (NOT TARGET FastFloat::fast_float)
+  CPMAddPackage(
+    NAME fast_float
+    GITHUB_REPOSITORY fastfloat/fast_float
+    GIT_TAG v9.0.0
+    OPTIONS "FASTFLOAT_INSTALL OFF")
+endif()
+
 set(ERDBLICK_MAPGET_SOURCE_DIR "" CACHE PATH
   "Local mapget source directory to use instead of fetching from Git.")
 

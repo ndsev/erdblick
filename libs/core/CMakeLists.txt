@@ -120,4 +120,6 @@ target_link_libraries(erdblick-core
     mapbox-earcut
     mapget-model
     erdblick-geodesic
-    yaml-cpp)
+    yaml-cpp
+  PRIVATE
+    FastFloat::fast_float)

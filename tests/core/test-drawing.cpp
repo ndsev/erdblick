@@ -59,6 +59,19 @@ TEST_CASE("Coordinate import becomes GeoJSON with units, identity and rollback",
     CHECK(Json::parse(reopened.rows(0, 100))[0]["description"] == edited[0]["description"]);
 }
 
+TEST_CASE("Coordinate import consumes finite decimal fields in full", "[drawing]")
+{
+    auto const document = Json::parse(drawingCoordinatesToGeoJson("+1.25e1 -.5 +2.5e2 survey\n"));
+    CHECK(document.at("features").at(0).at("geometry").at("coordinates") == Json::array({12.5, -0.5, 2.5}));
+    for (auto const* invalid : {"12x", "1,5", "0x1p0", "nan", "inf", "1e309", "1e-999", "+-1"}) {
+        CAPTURE(invalid);
+        CHECK_THROWS_WITH(drawingCoordinatesToGeoJson(std::string(invalid) + " 0 survey"),
+                          "Line 1, longitude: expected a finite decimal number");
+    }
+    CHECK_THROWS_WITH(drawingCoordinatesToGeoJson("0 0 1e309 survey"),
+                      "Line 1, height: expected a finite decimal number");
+}
+
 TEST_CASE("Object row names take precedence without overwriting descriptions", "[drawing]")
 {
     DrawingSource source("drawing-names");
