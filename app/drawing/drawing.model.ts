@@ -141,7 +141,6 @@ export interface DrawingMeasurements {
     ground?:boolean;physical?:boolean;heightDelta?:boolean;total?:boolean;
     ticks?: boolean; intervalMeters?: number; marker?: 'point' | 'tick';
 }
-export interface DrawingPlane {origin: DrawingPosition; u: [number, number, number]; v: [number, number, number];}
 export interface DrawingAuthoring {
     version: 2; kind: 'point' | 'polyline' | 'polygon' | 'ellipse' | 'annotation' | 'ordinary';
     points?: DrawingPosition[]; curves?: Record<string, [DrawingPosition, DrawingPosition]>;

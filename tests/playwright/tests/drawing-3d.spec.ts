@@ -71,3 +71,64 @@ for(const flat of [false,true])test(`drags a point with snapping off in ${flat?'
     await expect.poll(async()=>(await feature(page,mapId,objectId))['erdblick:drawing'].points[0][0]).not.toBe(11);
     expect((await feature(page,mapId,objectId))['erdblick:drawing'].points[0][2]).toBe(125);
 });
+
+test('acquires varying physical heights inside a sloped surface without copying triangles',async({page})=>{
+    const mapId=await setup(page);await projection(page,'3d');
+    const surface=await insert(page,mapId,authored('polygon',[[11,48,100],[11.001,48,140],[11.001,48.001,140],[11,48.001,100]]));
+    await action(page,'presentation',{action:'fit',viewId:'0',mapId,objectId:surface.objectId});
+    const point=await insert(page,mapId,authored('point',[[11.0001,48.0001,5]]));
+    await action(page,'tool',{action:'configure',snap:true});
+    await action(page,'presentation',{action:'select',viewId:'0',revision:point.revision,target:{mapId,objectId:point.objectId,kind:'vertex',path:'/erdblick:drawing/points/0'}});
+    const heights:number[]=[];
+    for(const fraction of [.25,.75]){
+        let resolved:any;
+        await expect.poll(async()=>{
+            resolved=await action(page,'tool',{action:'resolve',target:await target(page),position:[11+.001*fraction,48.0005,100+40*fraction]});
+            return resolved.snapTarget;
+        }).toBe('Surface');
+        expect(Math.abs(resolved.resolvedPosition[2]-(100+40*fraction))).toBeLessThan(1);
+        heights.push(resolved.resolvedPosition[2]);
+    }
+    expect(heights[1]-heights[0]).toBeGreaterThan(18);
+});
+
+test('snaps to a face under its own wide ribbon without treating the ribbon as a surface',async({page})=>{
+    const mapId=await setup(page);await projection(page,'3d');
+    const surface=await insert(page,mapId,{type:'Feature',properties:{},geometry:{type:'GeometryCollection',geometries:[
+        {type:'Polygon',coordinates:[[[11,48,100],[11.001,48,100],[11.001,48.001,100],[11,48.001,100],[11,48,100]]]},
+        {type:'LineString',coordinates:[[10.9998,48.0005,100],[11.0012,48.0005,100]]}
+    ]}});
+    // Both primitives must come from the same styled source entry. Remove the
+    // bundled style so another copy of the face cannot mask this regression.
+    const styles:any=await page.evaluate(()=>window.ebDebug!.executeAction('viewer_list_styles',{limit:100}));
+    for(const style of styles.items.filter((item:any)=>item.visible))
+        await page.evaluate(styleId=>window.ebDebug!.executeAction('viewer_edit_style',{operation:'visibility',styleId,visible:false}),style.id);
+    await expect.poll(()=>page.evaluate(()=>window.ebDebug!.subsetRenderPresentation().activeContributions)).toBe(0);
+    await page.evaluate(()=>window.ebDebug!.executeAction('viewer_edit_style',{operation:'create',visible:true,source:
+        "version: 2\nname: Wide ribbon and face\nlayer: '^Drawing$'\nrules:\n  - geometry: [point, line, polygon, mesh]\n    color: red\n    width: 80\n"}));
+    await expect.poll(()=>page.evaluate(()=>window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThan(0);
+    await action(page,'presentation',{action:'fit',viewId:'0',mapId,objectId:surface.objectId});
+    const point=await insert(page,mapId,authored('point',[[11.0001,48.0001,5]]));
+    await action(page,'tool',{action:'configure',snap:true});
+    await action(page,'presentation',{action:'select',viewId:'0',revision:point.revision,target:{mapId,objectId:point.objectId,kind:'vertex',path:'/erdblick:drawing/points/0'}});
+    // Stay 24px from the source centerline: within the 80px painted ribbon,
+    // outside the 10px source snapping tolerance, and away from polygon edges.
+    const left=await drawingScreenPosition(page,[10.9998,48.0005,100]);
+    const right=await drawingScreenPosition(page,[11.0012,48.0005,100]);
+    const dx=right.x-left.x,dy=right.y-left.y,length=Math.hypot(dx,dy);
+    for(const [longitude,expected] of [[11.0005,'Surface'],[10.9999,'']] as const){
+        const center=await drawingScreenPosition(page,[longitude,48.0005,100]);
+        const offset=await drawingScreenPosition(page,[longitude,48.0006,100]);
+        const distance=Math.abs((offset.x-center.x)*dy-(offset.y-center.y)*dx)/length;
+        const position=[longitude,48.0005+.0001*24/distance,100];
+        const pixel=await drawingScreenPosition(page,position);
+        expect(Math.abs((pixel.x-center.x)*dy-(pixel.y-center.y)*dx)/length).toBeGreaterThan(12);
+        expect(Math.abs((pixel.x-center.x)*dy-(pixel.y-center.y)*dx)/length).toBeLessThan(40);
+        let resolved:any;
+        await expect.poll(async()=>{
+            resolved=await action(page,'tool',{action:'resolve',target:await target(page),position});
+            return resolved.snapTarget;
+        }).toBe(expected);
+        if(expected==='Surface')expect(resolved.resolvedPosition[2]).toBeCloseTo(100,1);
+    }
+});

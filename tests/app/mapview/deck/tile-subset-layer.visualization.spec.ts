@@ -188,7 +188,7 @@ describe("TileSubsetLayerVisualization", () => {
             const pointIndex = coreLib.HEAPU8[Number(buffer.getPointer())];
             return {
                 delete: releaseSubset,
-                snapGeometry: () => JSON.stringify([{points: [[11, 48, pointIndex]]}]),
+                snapGeometry: () => JSON.stringify({parts:[{points: [[11, 48, pointIndex]]}],surface:false,surfaceHasHeight:false}),
                 findPickReferences,
                 resolvePick: () => ({
                     scope: "shapepoint",
@@ -227,7 +227,7 @@ describe("TileSubsetLayerVisualization", () => {
         const next = visualization.render(sceneHandle);
         const firstTarget = "Road.7:shapepoint#1.1@survey";
         const secondTarget = "Road.7:shapepoint#1.2@survey";
-        expect(contributions[0].snapGeometry!(reference)).toBe('[{"points":[[11,48,1]]}]');
+        expect(contributions[0].snapGeometry!(reference)).toBe('{"parts":[{"points":[[11,48,1]]}],"surface":false,"surfaceHasHeight":false}');
         expect(contributions[0].resolvePick!(reference)).toBe(firstTarget);
         expect(contributions[0].findPickReferences!(firstTarget)).toEqual([reference]);
         expect(contributions[0].findPickReferences!(secondTarget)).toEqual([]);
@@ -237,7 +237,7 @@ describe("TileSubsetLayerVisualization", () => {
 
         finishPacket();
         expect(await next).toBe(true);
-        expect(contributions[1].snapGeometry!(reference)).toBe('[{"points":[[11,48,2]]}]');
+        expect(contributions[1].snapGeometry!(reference)).toBe('{"parts":[{"points":[[11,48,2]]}],"surface":false,"surfaceHasHeight":false}');
         expect(contributions[1].resolvePick!(reference)).toBe(secondTarget);
         expect(contributions[1].findPickReferences!(firstTarget)).toEqual([]);
         expect(readTileSubsetLayer).toHaveBeenCalledTimes(2);

@@ -3,13 +3,16 @@
  * The renderer supplies live resources and handles application-level actions.
  */
 import {
+    CompositeLayer,
     FirstPersonView as DeckFirstPersonView,
     Deck as DeckGlDeck,
     MapView as DeckMercatorView,
     type InteractionTargetContext,
     type PickingInfo,
+    type Viewport,
     type WebMercatorViewport
 } from "@deck.gl/core";
+import {pickedSurfacePosition, snapToSourceGeometry, type GeometryPosition, type GeometrySnapCandidate, type SourceGeometry} from "./deck-geometry.util";
 import { BehaviorSubject } from "rxjs";
 import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.model";
 import type { FeaturePickTarget } from "../../inspection/feature-identity.model";
@@ -33,12 +36,27 @@ import { isNavigationAnchorUsable } from "./navigation/web-mercator-feature-navi
 /** Only the Deck operations used for readbacks and cursor updates. */
 export type DeckPickingSurface = Pick<DeckGlDeck<DeckMercatorView | DeckFirstPersonView>,
     "pickObject" | "pickObjectAsync" | "pickObjectsAsync" |
-    "pickMultipleObjects" | "getCanvas" | "setProps"> & {readonly props: {readonly layers?: unknown}};
+    "pickMultipleObjects" | "getCanvas" | "getViewports" | "setProps"> & {readonly props: {readonly layers?: unknown}};
+
+type GeometryPickScene = Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick" | "showOccludedVertices" |
+    "snapGeometry" | "snapGeometryOwner" | "cloudSampleStores" | "cloudSample">;
+
+/** Caller policy for source refinement; geometry ownership and GPU operations stay per-view. */
+export interface GeometryPickOptions {
+    radius: number;
+    flattenZ: boolean;
+    previousKey?: string;
+    accept(targets: FeaturePickTarget[]): boolean;
+    current(): boolean;
+}
+
+/** A bounded miss is distinct from truncated source refinement. */
+export interface GeometryPickResult {candidate?: GeometrySnapCandidate; limited?: boolean; cancelled?: boolean;}
 
 /** Live renderer resources are read lazily so replacement invalidates pending samples. */
 export interface DeckPickingContext {
     deck(): DeckPickingSurface | null;
-    scene(): Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick" | "showOccludedVertices"> | null;
+    scene(): GeometryPickScene | null;
     viewport(): WebMercatorViewport | null;
     cachedFeaturePicks(targets: FeaturePickTarget[]): TileFeatureId[];
     resolveFeaturePicks(targets: FeaturePickTarget[]): Promise<TileFeatureId[]>;
@@ -107,6 +125,7 @@ export class DeckPicking {
     destroy(): void {
         this.clearHoverPickingState(false);
         this.destroyed = true;
+        this.geometryCache.clear();
         this.deckCanvasPointerInside = false;
         this.hoveredFeatureIds.complete();
     }
@@ -322,30 +341,156 @@ export class DeckPicking {
             return null;
         }
         const radius = Math.max(0, Math.trunc(this.options().radius));
-        const canvasPosition = [
+        const canvasPosition: [number, number] = [
             context.viewport.x + screenPosition[0],
             context.viewport.y + screenPosition[1]
         ];
         try {
-            const picked = this.deck.pickObject({
-                x: canvasPosition[0],
-                y: canvasPosition[1],
-                radius,
-                layerIds,
-                unproject3D: true
-            });
-            return picked
-                ? navigationTargetFromPickingInfo({
-                    ...picked,
-                    x: canvasPosition[0],
-                    y: canvasPosition[1],
-                    viewport: context.viewport
-                }, radius, true)
-                : null;
+            const picked = this.pickPhysicalSurface(this.deck, canvasPosition, context.viewport, radius, layerIds);
+            return picked ? navigationTargetFromPickingInfo(picked, radius, true) : null;
         } catch (error) {
             console.error("Navigation controller picking failed.", error);
             return null;
         }
+    }
+
+    private readonly geometryCache = new Map<number, {owner: object; geometry: SourceGeometry}>();
+
+    /** Read original points/lines once per immutable installed subset, never per preview revision. */
+    private sourceGeometry(scene: GeometryPickScene, index: number, owner: object): SourceGeometry {
+        if (this.geometryCache.get(index)?.owner !== owner) {
+            if (this.geometryCache.size >= 32) this.geometryCache.delete(this.geometryCache.keys().next().value!);
+            this.geometryCache.set(index, {owner, geometry: JSON.parse(scene.snapGeometry(index))});
+        }
+        return this.geometryCache.get(index)!.geometry;
+    }
+
+    /** A scene-global index is distinct from a GLTF local index or a cloud sample ordinal. */
+    private scenePickIndex(hit: PickingInfo): number | undefined {
+        const index = hit.object?.globalPickIndex ??
+            (hit.layer instanceof DrawingLayer || hit.layer instanceof ErdblickVectorLayer ||
+                hit.sourceLayer instanceof ErdblickVectorLayer ? hit.index : undefined);
+        return Number.isInteger(index) && index >= 0 ? index : undefined;
+    }
+
+    /** Keep native identities shared across render passes and GLTF identities mesh-local. */
+    private geometryPickKey(hit: PickingInfo): string {
+        const index = this.scenePickIndex(hit);
+        return index === undefined ? `${hit.layer?.id}:${hit.index}` : String(index);
+    }
+
+    /** One physical-depth query shared by gesture acquisition and optional geometry refinement. */
+    private pickPhysicalSurface(deck: DeckPickingSurface, screen: [number, number],
+                                viewport: Viewport, radius: number, layerIds: string[]): PickingInfo | null {
+        const picked = deck.pickObject({x: screen[0], y: screen[1], radius, layerIds, unproject3D: true});
+        return picked ? {...picked, x: screen[0], y: screen[1], viewport} : null;
+    }
+
+    /** Resolve a cloud sample without retaining sample-pick state while waiting for the worker. */
+    private async pickCloudSample(deck: DeckPickingSurface, scene: GeometryPickScene, hit: PickingInfo,
+                                  index: number, screen: [number, number], radius: number,
+                                  current: () => boolean): Promise<GeometryPosition | undefined> {
+        const layer = hit.sourceLayer instanceof ErdblickVectorLayer ? hit.sourceLayer : hit.layer;
+        if (!(layer instanceof ErdblickVectorLayer)) return undefined;
+        for (const store of scene.cloudSampleStores(index)) {
+            for (let base = store.first; base < store.end; base += 16777214) {
+                let picked: PickingInfo | null;
+                try {
+                    layer.setSamplePick({key: store.key, index, base});
+                    picked = deck.pickObject({x: screen[0], y: screen[1], radius, layerIds: [layer.id], unproject3D: false});
+                } finally { layer.setSamplePick(); }
+                if (picked && picked.index >= 0) {
+                    const sample = await scene.cloudSample(index, store.key, picked.index + base);
+                    if (!current()) return undefined;
+                    if (sample) return sample;
+                }
+            }
+        }
+        throw new Error('Point-cloud sample is no longer available. Try again after the map updates.');
+    }
+
+    /** Source point/line attraction, exact cloud samples, then one physical surface readback.
+     * Caller policy decides which identities/controls qualify; no drawing or inspection state lives here. */
+    async pickGeometry(screen: [number, number], options: GeometryPickOptions): Promise<GeometryPickResult> {
+        const deck = this.deck, scene = this.gpuScene, viewport = deck?.getViewports()[0];
+        const layerIds = this.eligiblePickLayerIds("geometryPickEligible");
+        if (!deck || !scene || !viewport || !layerIds.length) return {};
+        // Use the rendered camera, not the retained map camera. Pixel projection
+        // and origin also detect resizes/offset changes during a sample lookup.
+        const viewportKey = (view?: Viewport) => view && `${view.x},${view.y}:${view.pixelProjectionMatrix.join(',')}`;
+        const matrix = viewportKey(viewport);
+        const owners = new Map<number, object>();
+        const meshes = new Map<DeckGltfNodeLayer, {layer: unknown; state: unknown}>();
+        const current = () => deck === this.deck && scene === this.gpuScene && options.current() &&
+            matrix === viewportKey(deck.getViewports()[0]) &&
+            [...owners].every(([index, owner]) => scene.snapGeometryOwner(index) === owner) &&
+            [...meshes].every(([mesh, owner]) => mesh.getCurrentLayer() === owner.layer && mesh.state === owner.state);
+        const display = (p: GeometryPosition): GeometryPosition => options.flattenZ ? [p[0], p[1], 0] : p;
+        const local: [number, number] = [screen[0] - viewport.x, screen[1] - viewport.y];
+        const radius = Math.max(2, Math.min(30, options.radius));
+        const hits = deck.pickMultipleObjects({x: screen[0], y: screen[1], radius, depth: 32, layerIds, unproject3D: false});
+        const seen = new Set<string>();
+        const surfaces = new Set<string>();
+        let best: GeometrySnapCandidate | undefined, pointCount = 0, limited = false;
+        for (const hit of hits) {
+            const index = this.scenePickIndex(hit), key = this.geometryPickKey(hit);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const targets = this.featureIdsFromPickingInfo(hit);
+            if (!targets.length || !options.accept(targets)) continue;
+            if (index === undefined) {
+                // GLTF identities are local to the rendered mesh; no native vector subset exists.
+                if (hit.layer instanceof DeckGltfNodeLayer) {
+                    surfaces.add(key);
+                    meshes.set(hit.layer, {layer: hit.layer.getCurrentLayer(), state: hit.layer.state});
+                }
+                continue;
+            }
+            const owner = scene.snapGeometryOwner(index);
+            if (!owner) continue;
+            owners.set(index, owner);
+            if (scene.cloudSampleStores(index).length) {
+                const sample = await this.pickCloudSample(deck, scene, hit, index, screen, radius, current);
+                if (!current()) return {cancelled: true};
+                if (sample) {
+                    const position = display(sample), pixel = viewport.project(position as number[]);
+                    const score = Math.hypot(pixel[0] - local[0], pixel[1] - local[1]);
+                    if (score <= radius && (!best || score < best.score)) best = {position, key: key + ':cloud', score};
+                }
+                continue;
+            }
+            const geometry = this.sourceGeometry(scene, index, owner);
+            if (geometry.surface && (options.flattenZ || geometry.surfaceHasHeight)) surfaces.add(key);
+            if (!geometry.parts) { limited = true; continue; }
+            pointCount += geometry.parts.reduce((sum, part) => sum + part.points.length, 0);
+            if (pointCount > 40000) { limited = true; break; }
+            const parts = options.flattenZ ? geometry.parts.map(part => ({...part, points: part.points.map(display)})) : geometry.parts;
+            const candidate = snapToSourceGeometry(viewport, local, parts, key,
+                {tolerance: radius, requireHeight: !options.flattenZ}, options.previousKey);
+            if (candidate && (!best || candidate.score < best.score)) best = candidate;
+        }
+        if (!current()) return {cancelled: true};
+        const surfaceLayerIds = !best && surfaces.size ? this.eligiblePickLayerIds("geometryPickEligible", "surface") : [];
+        if (surfaceLayerIds.length) {
+            // A ribbon can mask a face with the same identity in the broad pick:
+            // all vector passes share suppression. Query actual surface passes,
+            // retaining every admitted identity and suppressing rejected ones.
+            const suppressed = new Set<NonNullable<PickingInfo['layer']>>();
+            try {
+                for (const hit of hits) {
+                    const layer = hit.sourceLayer ?? hit.layer;
+                    if (layer && !surfaces.has(this.geometryPickKey(hit))) {
+                        layer.disablePickingIndex(hit.index);
+                        suppressed.add(layer);
+                    }
+                }
+                const picked = this.pickPhysicalSurface(deck, screen, viewport, radius, surfaceLayerIds);
+                const key = picked && this.geometryPickKey(picked);
+                const position = key && surfaces.has(key) && pickedSurfacePosition(picked!);
+                if (position) best = {position: display(position), key: `${key}:surface`, score: 0};
+            } finally { for (const layer of suppressed) layer.restorePickingColors(); }
+        }
+        return current() ? {candidate: best, limited} : {cancelled: true};
     }
 
     /**
@@ -416,9 +561,10 @@ export class DeckPicking {
         return this.eligiblePickLayerIds("navigationAnchorEligible");
     }
 
-    /** Collects stable top-level layer ids carrying one explicit interaction capability. */
+    /** Collects capability-bearing layers, descending composites for a surface-only query. */
     private eligiblePickLayerIds(
-        capability: "drillPickEligible" | "navigationAnchorEligible" | "markerAnchorEligible" | "hoverIdentityEligible"
+        capability: "drillPickEligible" | "navigationAnchorEligible" | "markerAnchorEligible" | "hoverIdentityEligible" | "geometryPickEligible",
+        requiredValue?: "surface"
     ): string[] {
         if (!this.deck) {
             return [];
@@ -436,7 +582,13 @@ export class DeckPicking {
             const layer = entry as { id?: unknown; props?: DeckFeaturePickLayerProps };
             const eligible = layer.props?.[capability] ??
                 (capability === "hoverIdentityEligible" && layer.props?.navigationAnchorEligible);
-            if (!eligible || typeof layer.id !== "string" || seen.has(layer.id)) {
+            // Drawing's geometry composite contains source and surface passes.
+            // A surface query must name only the actual surface sublayer.
+            if (requiredValue && eligible !== requiredValue && entry instanceof CompositeLayer) {
+                visit(entry.getSubLayers());
+                return;
+            }
+            if (!eligible || requiredValue && eligible !== requiredValue || typeof layer.id !== "string" || seen.has(layer.id)) {
                 return;
             }
             seen.add(layer.id);
@@ -509,18 +661,8 @@ export class DeckPicking {
     private renderedPickOrder(
         picked: PickingInfo
     ): ReturnType<GpuScene["pickOrder"]> {
-        const globalPickIndex = Number(
-            (picked.object as { globalPickIndex?: unknown } | undefined)
-                ?.globalPickIndex ?? picked.index
-        );
-        if (!this.gpuScene || !Number.isInteger(globalPickIndex) ||
-            globalPickIndex < 0 ||
-            (!(picked.layer instanceof DrawingLayer) &&
-                !(picked.layer instanceof ErdblickVectorLayer) &&
-                !(picked.sourceLayer instanceof ErdblickVectorLayer))) {
-            return undefined;
-        }
-        return this.gpuScene.pickOrder(globalPickIndex);
+        const index = this.scenePickIndex(picked);
+        return index === undefined ? undefined : this.gpuScene?.pickOrder(index);
     }
 
     /** Resolves feature ids from metadata already returned by a deck picking operation. */
@@ -528,17 +670,12 @@ export class DeckPicking {
         if (picked.layer instanceof DeckGltfNodeLayer) {
             return picked.layer.resolveSurfaceFeatures(picked.index);
         }
-        const globalPickIndex = Number(
-            (picked.object as { globalPickIndex?: unknown } | undefined)
-                ?.globalPickIndex ?? picked.index
-        );
-        if ((picked.layer instanceof DrawingLayer || picked.layer instanceof ErdblickVectorLayer ||
-            picked.sourceLayer instanceof ErdblickVectorLayer ||
-            picked.layer instanceof GpuTextLayerHost ||
-            picked.sourceLayer instanceof GpuTextLayerHost) &&
-            this.gpuScene && Number.isInteger(globalPickIndex) &&
-            globalPickIndex >= 0) {
-            return this.gpuScene.resolvePick(globalPickIndex);
+        const sceneIndex = this.scenePickIndex(picked);
+        if (sceneIndex !== undefined && this.gpuScene) return this.gpuScene.resolvePick(sceneIndex);
+        // Text uses the same scene identity but is never admitted to physical geometry picking.
+        if ((picked.layer instanceof GpuTextLayerHost || picked.sourceLayer instanceof GpuTextLayerHost) &&
+            this.gpuScene && Number.isInteger(picked.index) && picked.index >= 0) {
+            return this.gpuScene.resolvePick(picked.index);
         }
         const readFeatureAddress = (buffer: ArrayLike<number | null> | undefined, index: number): number | null => {
             if (!buffer || index < 0 || index >= buffer.length) {

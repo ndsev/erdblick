@@ -11,6 +11,7 @@ export class DrawingLayer extends CompositeLayer<LayerProps & {
     disabledPickIndices: Set<number>;
     drillPickEligible: boolean;
     navigationAnchorEligible: boolean;
+    geometryPickEligible?: "source" | "surface";
     labelReplacement?: () => GpuLabelReplacement | undefined;
 }> {
     static override layerName = "DrawingLayer";

@@ -1196,7 +1196,7 @@ export class GpuScene {
   /** Original subset geometry from the still-installed owner; no requests or stylized offsets. */
   snapGeometry(globalPickIndex: number): string {
     const owned = this.ownedSnapPick(globalPickIndex);
-    return owned?.installed.snapGeometry?.(owned.record) ?? '[]';
+    return owned?.installed.snapGeometry?.(owned.record) ?? '{"parts":[],"surface":false,"surfaceHasHeight":false}';
   }
 
   /** Small material windows for a second, sample-ordinal pick pass. */

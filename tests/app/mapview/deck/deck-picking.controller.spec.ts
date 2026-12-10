@@ -18,7 +18,7 @@ function fixture(foreign = false) {
         props: {layers: [layer]},
         pickObjectAsync: vi.fn(() => readback), pickObjectsAsync: vi.fn(async () => []),
         pickObject: vi.fn(), pickMultipleObjects: vi.fn<() => PickingInfo[]>(() => []),
-        setProps: vi.fn(), getCanvas: () => document.createElement("canvas")
+        setProps: vi.fn(), getCanvas: () => document.createElement("canvas"), getViewports: () => []
     };
     const onHover = vi.fn();
     const onNavigation = vi.fn();

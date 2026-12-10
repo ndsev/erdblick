@@ -2072,7 +2072,7 @@ it('keeps snap owners distinct across channels and stable through unrelated prev
     install('validity-channel');expect(scene.snapGeometryOwner(1)).toBeDefined();expect(scene.snapGeometryOwner(1)).not.toBe(first);
     install('preview');expect(scene.snapGeometryOwner(0)).toBe(first);
     scene.removeContributions(['feature-channel']);expect(scene.snapGeometryOwner(0)).toBeUndefined();
-    expect(scene.snapGeometry(0)).toBe('[]');
+    expect(JSON.parse(scene.snapGeometry(0))).toEqual({parts:[],surface:false,surfaceHasHeight:false});
 });
 
 it('resolves cloud samples after GPU relocation and rejects a retired source reply',async()=>{

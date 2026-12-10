@@ -1,10 +1,8 @@
-import {ErdblickVectorLayer} from "./erdblick-vector.layer";
-import {DrawingLayer} from "./drawing.layer";
 import {DeckGpuPresentation} from "./deck-gpu.presentation";
-import {closestVisibleProjectedSegmentPoint} from './navigation/erdblick-navigation-anchor.util';
+import {closestVisibleProjectedSegmentPoint, type GeometrySnapCandidate} from './deck-geometry.util';
 import {DrawingPointerQueue} from './drawing-pointer.controller';
 import {ScatterplotLayer, PathLayer, IconLayer} from '@deck.gl/layers';
-import {drawingSnapCandidate, drawingHeightHandle, drawingHeightPosition, drawingMeshPosition, type DrawingSnapCandidate, type DrawingSnapPart} from './deck-drawing.util';
+import {drawingHeightHandle, drawingHeightPosition} from './deck-drawing.util';
 import type {DrawingHandle, DrawingPosition} from '../../drawing/drawing.model';
 import {coreLib} from "../../integrations/wasm.adapter";
 /**
@@ -1866,18 +1864,7 @@ export abstract class DeckMapView implements IRenderView {
         }
         return best;
     }
-    private snappedDrawing?: DrawingSnapCandidate;
-    private readonly snapGeometryCache = new Map<number, {owner: object; parts: DrawingSnapPart[] | null}>();
-    private drawingPickParts(index:number):DrawingSnapPart[]|null{
-        const scene=this.gpu.scene;if(!scene)return null;
-        const owner=scene.snapGeometryOwner(index);
-        if(!owner){this.snapGeometryCache.delete(index);return null;}
-        if(this.snapGeometryCache.get(index)?.owner!==owner){
-            if(this.snapGeometryCache.size>=32)this.snapGeometryCache.delete(this.snapGeometryCache.keys().next().value!);
-            this.snapGeometryCache.set(index,{owner,parts:JSON.parse(scene.snapGeometry(index))});
-        }
-        return this.snapGeometryCache.get(index)?.parts??null;
-    }
+    private snappedDrawing?: GeometrySnapCandidate;
     /** One acquisition path governs eligible positions, line interiors and physical surfaces. */
     private drawingAcquisitionError(error:unknown):void{this.mapViewState.drawingInput?.diagnostic?.(String(error));}
     /** Hover coalesces; clicks and releases retain their own coordinates and source query. */
@@ -1903,64 +1890,21 @@ export abstract class DeckMapView implements IRenderView {
             hint(result?'Adjusting vertex height':'Height axis unavailable — use the numeric height editor');return result;
         }
         const eligibleHandle=handle?!['curve','segment','height'].includes(handle.kind??'vertex'):config.snapEligible;
-        let best:DrawingSnapCandidate|undefined;
+        let best:GeometrySnapCandidate|undefined;
         if(config.snap&&eligibleHandle&&this.gpu.scene){
-            let vertices=0,limited=false;
-            const seen=new Set<number>(),surfaces:{key:string;parts:DrawingSnapPart[]}[]=[];
-            const hits=deck.pickMultipleObjects({x,y,radius:Math.min(30,Math.max(2,config.tolerance)),depth:32,unproject3D:true});
-            for(const hit of hits){
-                if(!(hit.layer instanceof DrawingLayer||hit.layer instanceof ErdblickVectorLayer||hit.sourceLayer instanceof ErdblickVectorLayer))continue;
-                if(hit.layer&&isDeckScreenOverlayLayer(hit.layer))continue;
-                const index=Number(hit.object?.globalPickIndex??hit.index);
-                if(seen.has(index))continue;seen.add(index);
-                const targets=this.gpu.scene.resolvePick(index);
-                if(!targets.length||targets.some(target=>{
-                    const mapId=coreLib.parseMapPartitionKey(target.mapTileKey)[0];
-                    return mapId===config.previewMapId||config.excludeEditedObject&&mapId===config.excludeMapId&&target.featureId?.split(':')[0]===config.excludeFeatureId;
-                }))continue;
-                const clouds=this.gpu.scene.cloudSampleStores(index);
-                if(clouds.length){
-                    const layer=(hit.sourceLayer instanceof ErdblickVectorLayer?hit.sourceLayer:hit.layer) as ErdblickVectorLayer;
-                    let sample:DrawingPosition|undefined;
-                    for(const store of clouds){
-                        for(let base=store.first;base<store.end;base+=16777214){
-                            let picked:PickingInfo|null;
-                            try{
-                                layer.setSamplePick({key:store.key,index,base});
-                                picked=deck.pickObject({x,y,radius:config.tolerance,layerIds:[layer.id]});
-                            }finally{layer.setSamplePick();}
-                            if(picked&&picked.index>=0){
-                                sample=await this.gpu.scene.cloudSample(index,store.key,picked.index+base);
-                                if(!current())return undefined;
-                                if(sample)break;
-                            }
-                        }
-                        if(sample)break;
-                    }
-                    if(!sample)throw new Error('Point-cloud sample is no longer available. Try again after the map updates.');
-                    const displayed=this.drawingDisplayPosition(sample),pixel=viewport.project(displayed as number[]);
-                    const distance=Math.hypot(pixel[0]-x,pixel[1]-y);
-                    if(distance<=config.tolerance&&(!best||distance<best.score))best={position:displayed,key:index+':cloud',score:distance};
-                    continue;
-                }
-                const parts=this.drawingPickParts(index);
-                if(!parts){limited=true;continue;}
-                vertices+=parts.reduce((sum,part)=>sum+part.points.length,0);
-                if(vertices>40000){limited=true;break;}
-                const key=String(index);
-                // Mesh tessellation must not introduce artificial vertices or diagonal edges.
-                const lines=parts.filter(part=>!part.mesh).map(part=>({...part,points:part.points.map(p=>this.drawingDisplayPosition(p))}));
-                const candidate=drawingSnapCandidate(viewport,[x,y],lines,key,{tolerance:config.tolerance,requireHeight:this.allowPitchAndBearing},this.snappedDrawing?.key);
-                if(candidate&&(!best||candidate.score<best.score))best=candidate;
-                if(parts.some(part=>part.mesh))surfaces.push({key,parts});
-            }
-            // Points/nearby lines retain their small attraction region over broad filled surfaces.
-            if(!best)for(const surface of surfaces){
-                const parts=this.allowPitchAndBearing?surface.parts:surface.parts.map(part=>({...part,points:part.points.map(p=>this.drawingDisplayPosition(p))}));
-                const position=drawingMeshPosition(viewport,[x,y],parts);
-                if(position){best={position,key:surface.key+':surface',score:0};break;}
-            }
-            this.mapViewState.drawingInput?.diagnostic?.(limited?'Snapping reached its geometry limit. Zoom closer or use the coordinate helper.':'');
+            const result = await this.picking.pickGeometry([x,y], {
+                radius: config.tolerance, flattenZ: !this.allowPitchAndBearing,
+                previousKey: this.snappedDrawing?.key, current,
+                accept: targets => !targets.some(target => {
+                    const mapId = coreLib.parseMapPartitionKey(target.mapTileKey)[0];
+                    return mapId === config.previewMapId || config.excludeEditedObject &&
+                        mapId === config.excludeMapId && target.featureId?.split(':')[0] === config.excludeFeatureId;
+                })
+            });
+            if (!current() || result.cancelled) return undefined;
+            best = result.candidate;
+            this.mapViewState.drawingInput?.diagnostic?.(result.limited ?
+                'Snapping reached its geometry limit. Zoom closer or use the coordinate helper.' : '');
         }
         this.snappedDrawing=best;this.updateDrawingHandles();
         this.mapViewState.drawingInput?.snapTarget?.(best?best.key.endsWith(':cloud')?'Point cloud':best.key.endsWith(':surface')?'Surface':/:v\d+$/.test(best.key)?'Vertex':'Line':'');

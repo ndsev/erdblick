@@ -358,7 +358,7 @@ export class TileSubsetLayerVisualization {
                 presentationDomain: this.owner.mapgetLayer.origin === "virtual" ? "drawing" : "map",
                 lod: this.lod,
                 snapGeometry: reference => picksAvailable() && "blob" in pickSource
-                    ? this.withGpuPickSubset(pickSource, subset => subset.snapGeometry(reference.channelOrdinal, reference.entryOrdinal)) ?? '[]' : '[]',
+                    ? this.withGpuPickSubset(pickSource, subset => subset.snapGeometry(reference.channelOrdinal, reference.entryOrdinal)) ?? '{"parts":[],"surface":false,"surfaceHasHeight":false}' : '{"parts":[],"surface":false,"surfaceHasHeight":false}',
                 cloudRanges:()=>cloudRanges,
                 cloudPoint:lookup=>cloudKey&&this.state.valueVersion===valueVersion?
                     this.renderService.pointCloudPoint(this.visualizationId,cloudKey,lookup,cloudInput):Promise.resolve(undefined),

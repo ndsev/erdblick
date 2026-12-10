@@ -1172,7 +1172,8 @@ std::string TileSubsetLayer::pointCloudPoint(std::string const& text) const
 
 std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const
 {
-    nlohmann::json result = nlohmann::json::array();
+    nlohmann::json result = {{"parts", nlohmann::json::array()}, {"surface", false}, {"surfaceHasHeight", false}};
+    auto& parts = result["parts"];
     auto channel = model_->at(channelOrdinal);
     if (!channel) return result.dump();
     uint32_t index = 0; size_t count = 0;
@@ -1196,19 +1197,27 @@ std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entr
                 if(projected.is_array()&&projected.size()==1&&projected[0].is_array())controls=projected[0];
             }
         }
-        if(!controls.is_null())result.push_back({{"points",controls},{"line",false},{"closed",false}});
+        if(!controls.is_null())parts.push_back({{"points",controls},{"line",false},{"closed",false}});
         if (collection) collection->forEachGeometry([&](auto const& geometry) {
             if(geometry->name()=="drawing-surface-edge")return true;
             auto kind = geometry->geomType();
             if (kind != mapget::GeomType::Points && kind != mapget::GeomType::Line && kind != mapget::GeomType::Polygon && kind != mapget::GeomType::Mesh) return true;
+            // Surface acquisition reads the rendered physical depth. Never copy
+            // mesh triangles to JavaScript or count them against source refinement.
+            if (kind == mapget::GeomType::Mesh || kind == mapget::GeomType::Polygon) {
+                result["surface"] = true;
+                result["surfaceHasHeight"] = knownHeight;
+            }
+            if (kind == mapget::GeomType::Mesh) return true;
             count += geometry->numPoints();
-            if (count > 20000) { result = nullptr; return false; }
+            if (count > 20000) { parts = nullptr; return true; }
+            if (parts.is_null()) return true;
             nlohmann::json points = nlohmann::json::array();
             geometry->forEachPoint([&](auto const& p) {
                 points.push_back(knownHeight ? nlohmann::json::array({p.x,p.y,p.z}) : nlohmann::json::array({p.x,p.y}));
                 return true;
             });
-            result.push_back({{"points", points},{"vertices",controls.is_null()}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}, {"mesh",kind==mapget::GeomType::Mesh}});
+            parts.push_back({{"points", points},{"vertices",controls.is_null()}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}});
             return true;
         });
     };

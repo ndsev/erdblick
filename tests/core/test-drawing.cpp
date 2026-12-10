@@ -735,7 +735,7 @@ TEST_CASE("Drawing lines and vertical polygons render without a preview property
     auto decoded=parser.readTileSubsetLayer(subset);
     bool snapFound=false;
     for(uint32_t channel=0;channel<plan.toJsValue()["channels"].size();++channel) {
-        auto parts=Json::parse(decoded.snapGeometry(channel,0));
+        auto parts=Json::parse(decoded.snapGeometry(channel,0))["parts"];
         if(parts.empty())continue;
         snapFound=true;CHECK(parts[0]["points"]==author["points"]);
         for(size_t i=1;i<parts.size();++i)CHECK(parts[i]["vertices"]==false);
@@ -969,8 +969,8 @@ TEST_CASE("Local XY geometry normalizes ground height for snapping", "[drawing][
     source.schema(schema);source.dictionary(dictionary);auto metadata=Json::parse(source.describe())["metadata"];
     TileLayerParser parser;parser.installMapSchema(schema,metadata["schemaId"]);parser.setDataSourceInfo(SharedUint8Array(Json::array({metadata}).dump()));parser.addFieldDict(dictionary);
     auto decoded=parser.readTileSubsetLayer(subset);
-    CHECK(Json::parse(decoded.snapGeometry(0,0))[0]["points"][0]==Json::array({11,48,0}));
-    CHECK(Json::parse(decoded.snapGeometry(0,1))[0]["points"][0]==Json::array({11,48,125}));
+    CHECK(Json::parse(decoded.snapGeometry(0,0))["parts"][0]["points"][0]==Json::array({11,48,0}));
+    CHECK(Json::parse(decoded.snapGeometry(0,1))["parts"][0]["points"][0]==Json::array({11,48,125}));
 }
 
 TEST_CASE("One XYZ source supports independent ground and physical measurements", "[drawing][drawing-shape]") {

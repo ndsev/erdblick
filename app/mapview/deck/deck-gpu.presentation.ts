@@ -75,7 +75,8 @@ export class DeckGpuPresentation {
                 data: [], scene: this.scene!, flattenZ: is2d, drawingPass,
                 labelReplacement: this.labelReplacement,
                 disabledPickIndices: this.gpuVectorDisabledPickIndices,
-                pickable: true, drillPickEligible: true, navigationAnchorEligible: false
+                pickable: true, drillPickEligible: true, navigationAnchorEligible: false,
+                geometryPickEligible: drawingPass === "geometry" ? "source" : undefined
             })
         );
         this.drawings.forEach((layer, index) =>

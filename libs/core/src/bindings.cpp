@@ -663,7 +663,6 @@ EMSCRIPTEN_BINDINGS(erdblick)
     em::function("drawingToOrdinary", &drawingToOrdinary);
     em::function("drawingEvaluate", &drawingEvaluate);
     em::function("drawingPointDistance", &drawingPointDistance);
-    em::function("drawingPlane", &drawingPlane);
     em::function("drawingToolGeoJson", &drawingToolGeoJson);
     em::function("drawingMetrics", &drawingMetrics);
     em::function("drawingSnap", &drawingSnap);

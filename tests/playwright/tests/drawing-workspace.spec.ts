@@ -108,10 +108,10 @@ test('preserves polar data and renders a vertical XYZ polygon with native measur
         window.ebDebug.viewSettings.mode2dState.next(0,false);
         window.ebDebug.setCamera(0,JSON.stringify({position:[.02*Math.PI/180,0,30000],orientation:{heading:0,pitch:-Math.PI/6,roll:0}}));
     });
-    const points=await page.evaluate(()=>{
-        const core=window.ebDebug.coreLib();const plane={origin:[0,0,0],u:[0,1,0],v:[1,0,0]};
-        return {points:[[0,0],[5000,0],[5000,5000],[0,5000]].map(position=>JSON.parse(core.drawingPlane(JSON.stringify({action:'global',plane,position}))))};
-    });
+    // A Cartesian 5 km square tangent to the equator, converted to WGS84 XYZ.
+    // Constant longitude spans would widen its top edge with altitude.
+    const points={points:[[0,0],[5000,0],[5000,5000],[0,5000]].map(([east,up])=>
+        [Math.atan2(east,6378137+up)*180/Math.PI,0,Math.hypot(6378137+up,east)-6378137])};
     let revision=(await action(page,'objects',{mapId})).revision;
     await action(page,'edit',{mapId,revision,operations:[{type:'insert',feature:{type:'Feature',geometry:null,properties:{color:'#c04020'},'erdblick:drawing':{version:2,kind:'polygon',...points,measurements:{area:true,perimeter:true}}}}]});
     let objects=await action(page,'objects',{mapId});const object=JSON.parse((await action(page,'read',{mapId,objectId:objects.rows[0].id})).text);

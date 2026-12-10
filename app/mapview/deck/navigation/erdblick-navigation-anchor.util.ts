@@ -4,6 +4,7 @@
  * provide candidate positions; the active view decides when to navigate and how
  * to retain the resulting target.
  */
+import {closestVisibleProjectedSegmentPoint, pickedSurfacePosition} from "../deck-geometry.util";
 import type { Deck, PickingInfo } from "@deck.gl/core";
 import { addMetersToLngLat } from "@math.gl/web-mercator";
 import type { TileFeatureId } from "../../../inspection/inspection.model";
@@ -29,6 +30,8 @@ export interface DeckFeaturePickLayerProps {
     featureAddressesByPath?: ArrayLike<number | null>;
     subsetPickResolver?: (pickIndex: number) => FeaturePickTarget[];
     navigationAnchorEligible?: boolean;
+    /** Physical geometry usable by authoring, independently of navigation policy. */
+    geometryPickEligible?: "source" | "surface";
     /** A lightweight identity representation may stand in for the mesh while the pointer moves. */
     hoverIdentityEligible?: boolean;
     markerAnchorEligible?: boolean;
@@ -224,34 +227,6 @@ function physicalAnchorFromPickingInfo(
     return surface;
 }
 
-/**
- * Deck reads depth at the winning device pixel, including hits within the pick
- * radius, but unprojects it on the requested CSS-pixel ray. Use the center of
- * the sampled pixel so a nearby edge or an inclined face anchors on the mesh.
- * An identity-only pick has just longitude and latitude.
- */
-function pickedSurfacePosition(picked: PickingInfo): NavigationAnchor | null {
-    const coordinate = picked.coordinate;
-    if (!coordinate || coordinate.length < 3 || !coordinate.every(Number.isFinite)) {
-        return null;
-    }
-    const {devicePixel, pixelRatio, viewport} = picked;
-    const canvas = picked.layer?.context?.device?.canvasContext;
-    if (devicePixel && viewport && canvas && pixelRatio > 0) {
-        const [, height] = canvas.getDrawingBufferSize();
-        const depth = viewport.project(coordinate)[2];
-        const position = viewport.unproject([
-            (devicePixel[0] + 0.5) / pixelRatio - viewport.x,
-            (height - devicePixel[1] - 0.5) / pixelRatio - viewport.y,
-            depth
-        ]);
-        if (position.every(Number.isFinite)) {
-            return [position[0], position[1], position[2]];
-        }
-    }
-    return [coordinate[0], coordinate[1], coordinate[2]];
-}
-
 /** Reads and normalizes one per-surface local east/north/up normal. */
 function surfaceNormalFromPickingInfo(
     picked: PickingInfo,
@@ -369,109 +344,4 @@ function nearestPathCenterlineAnchor(
         bestSegment.first[2] + (bestSegment.second[2] - bestSegment.first[2]) * fraction
     ];
     return meterOffsetAnchor(path.coordinateOrigin, localPosition);
-}
-
-interface HomogeneousProjectedPoint {
-    x: number;
-    y: number;
-    w: number;
-    fraction: number;
-}
-
-/**
- * Returns the closest screen point on the front-of-camera portion of one
- * perspective-projected common-space segment. Clip homogeneous W before division
- * to avoid the enormous false projections produced when one source vertex is
- * behind the camera. This is not full viewport/near/far-frustum clipping.
- */
-export function closestVisibleProjectedSegmentPoint(
-    pixelProjectionMatrix: number[],
-    first: number[],
-    second: number[],
-    screenPosition: NavigationScreenPosition
-): { fraction: number; distanceSquared: number } | null {
-    let firstProjected = homogeneousProjection(pixelProjectionMatrix, first, 0);
-    let secondProjected = homogeneousProjection(pixelProjectionMatrix, second, 1);
-    const minimumW = Math.max(
-        1,
-        Math.abs(firstProjected.w),
-        Math.abs(secondProjected.w)
-    ) * 1e-9;
-    if (firstProjected.w <= minimumW && secondProjected.w <= minimumW) {
-        return null;
-    }
-    if (firstProjected.w <= minimumW) {
-        firstProjected = clipProjectedEndpoint(firstProjected, secondProjected, minimumW);
-    } else if (secondProjected.w <= minimumW) {
-        secondProjected = clipProjectedEndpoint(secondProjected, firstProjected, minimumW);
-    }
-
-    const firstScreen = [
-        firstProjected.x / firstProjected.w,
-        firstProjected.y / firstProjected.w
-    ];
-    const secondScreen = [
-        secondProjected.x / secondProjected.w,
-        secondProjected.y / secondProjected.w
-    ];
-    if (![...firstScreen, ...secondScreen].every(Number.isFinite)) {
-        return null;
-    }
-    const dx = secondScreen[0] - firstScreen[0];
-    const dy = secondScreen[1] - firstScreen[1];
-    const lengthSquared = dx * dx + dy * dy;
-    const screenFraction = lengthSquared > 0
-        ? Math.max(0, Math.min(1, (
-            (screenPosition[0] - firstScreen[0]) * dx
-            + (screenPosition[1] - firstScreen[1]) * dy
-        ) / lengthSquared))
-        : 0;
-    const nearestX = firstScreen[0] + dx * screenFraction;
-    const nearestY = firstScreen[1] + dy * screenFraction;
-    const denominator = screenFraction * firstProjected.w
-        + (1 - screenFraction) * secondProjected.w;
-    if (!Number.isFinite(denominator) || Math.abs(denominator) <= 1e-12) {
-        return null;
-    }
-    const clippedFraction = screenFraction * firstProjected.w / denominator;
-    return {
-        fraction: firstProjected.fraction
-            + (secondProjected.fraction - firstProjected.fraction) * clippedFraction,
-        distanceSquared:
-            (screenPosition[0] - nearestX) ** 2
-            + (screenPosition[1] - nearestY) ** 2
-    };
-}
-
-/** Multiplies one common-space position by deck's column-major pixel projection matrix. */
-function homogeneousProjection(
-    matrix: number[],
-    position: number[],
-    fraction: number
-): HomogeneousProjectedPoint {
-    const x = Number(position[0]);
-    const y = Number(position[1]);
-    const z = Number(position[2]);
-    return {
-        x: matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
-        y: matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
-        w: matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15],
-        fraction
-    };
-}
-
-/** Clips one behind-camera homogeneous endpoint to a small positive projection divisor. */
-function clipProjectedEndpoint(
-    endpoint: HomogeneousProjectedPoint,
-    visibleEndpoint: HomogeneousProjectedPoint,
-    minimumW: number
-): HomogeneousProjectedPoint {
-    const fraction = (minimumW - endpoint.w) / (visibleEndpoint.w - endpoint.w);
-    return {
-        x: endpoint.x + (visibleEndpoint.x - endpoint.x) * fraction,
-        y: endpoint.y + (visibleEndpoint.y - endpoint.y) * fraction,
-        w: minimumW,
-        fraction: endpoint.fraction
-            + (visibleEndpoint.fraction - endpoint.fraction) * fraction
-    };
 }

@@ -295,6 +295,7 @@ export type ErdblickVectorLayerProps = LayerProps & {
   sharedDisabledPickIndices?: Set<number>;
   drillPickEligible?: boolean;
   navigationAnchorEligible?: boolean;
+  geometryPickEligible?: "source" | "surface";
   markerAnchorEligible?: boolean;
   renderMode?: ErdblickVectorRenderMode;
   minimumStyleOrder?: number;
@@ -1306,6 +1307,8 @@ export function createErdblickVectorLayers(
       pickable: true,
       drillPickEligible: true,
       navigationAnchorEligible: true,
+      geometryPickEligible: styleOrderRange.minimumStyleOrder === undefined
+        ? primitiveKinds.includes(GpuPrimitiveKind.SurfaceTriangle) ? "surface" : "source" : undefined,
       markerAnchorEligible: true,
     });
   return [
