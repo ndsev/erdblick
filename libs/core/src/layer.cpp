@@ -1166,7 +1166,13 @@ std::string TileSubsetLayer::pointCloudPoint(std::string const& text) const
     };
     Json result=nullptr;uint32_t index=0;
     const auto ordinal=request.at("entryOrdinal").get<uint32_t>();
-    auto visit=[&](auto const& entry){if(index++!=ordinal)return true;result=append(entry->geometry());return false;};
+    auto visit = [&](auto const& entry)
+    {
+        if (index++ != ordinal)
+            return true;
+        result = append(entry->geometry());
+        return false;
+    };
     if(channel->scope()==mapget::Scope::Feature)channel->forEachFeatureEntry(visit);
     else if(channel->scope()==mapget::Scope::Attribute)channel->forEachAttributeValidityEntry(visit);
     else if(channel->scope()==mapget::Scope::Group)channel->forEachGroupEntry(visit);

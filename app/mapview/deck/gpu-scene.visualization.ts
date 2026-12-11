@@ -1213,18 +1213,43 @@ export class GpuScene {
   }
 
   /** Resolve one GPU ordinal against the still-installed contribution and source generation. */
-  async cloudSample(globalPickIndex:number,materialKey:bigint,record:number):Promise<[number,number,number]|undefined>{
-    const owned=this.ownedSnapPick(globalPickIndex);if(!owned)return undefined;
-    const span=owned.installed.spans.find(span=>span.store.materialKey===materialKey&&record>=span.range.firstRecord&&record<span.range.firstRecord+span.range.recordCount);
-    if(!span)return undefined;
-    const sourceRecord=span.sourceFirstRecord+record-span.range.firstRecord;
-    const range=owned.installed.cloudRanges?.().find(range=>range.materialKey===span.sourceMaterialKey&&range.channelOrdinal===owned.record.channelOrdinal&&range.entryOrdinal===owned.record.entryOrdinal&&range.endpointRole===owned.record.endpointRole&&sourceRecord>=range.firstRecord&&sourceRecord<range.firstRecord+range.recordCount);
-    if(!range)return undefined;
-    const position=await owned.installed.cloudPoint?.({...range,ordinal:sourceRecord-range.firstRecord});
-    return this.ownedSnapPick(globalPickIndex)?.installed===owned.installed?position:undefined;
+  async cloudSample(
+    globalPickIndex: number,
+    materialKey: bigint,
+    record: number
+  ): Promise<[number, number, number] | undefined> {
+    const owned = this.ownedSnapPick(globalPickIndex);
+    if (!owned) return undefined;
+    const span = owned.installed.spans.find(
+      span =>
+        span.store.materialKey === materialKey &&
+        record >= span.range.firstRecord &&
+        record < span.range.firstRecord + span.range.recordCount
+    );
+    if (!span) return undefined;
+    const sourceRecord = span.sourceFirstRecord + record - span.range.firstRecord;
+    const range = owned.installed
+      .cloudRanges?.()
+      .find(
+        range =>
+          range.materialKey === span.sourceMaterialKey &&
+          range.channelOrdinal === owned.record.channelOrdinal &&
+          range.entryOrdinal === owned.record.entryOrdinal &&
+          range.endpointRole === owned.record.endpointRole &&
+          sourceRecord >= range.firstRecord &&
+          sourceRecord < range.firstRecord + range.recordCount
+      );
+    if (!range) return undefined;
+    const position = await owned.installed.cloudPoint?.({
+      ...range,
+      ordinal: sourceRecord - range.firstRecord
+    });
+    return this.ownedSnapPick(globalPickIndex)?.installed === owned.installed ? position : undefined;
   }
 
-  /** Immutable publication identity; unrelated previews must not invalidate snap geometry. */
+  /**
+   * Key snap geometry by immutable publication identity so it survives unrelated preview updates.
+   */
   snapGeometryOwner(globalPickIndex: number): object | undefined {
     return this.ownedSnapPick(globalPickIndex)?.installed;
   }
@@ -1464,8 +1489,8 @@ export class GpuScene {
     let cached = this.labelExclusions.get(active);
     if (cached?.featureId !== target.featureId) {
       const indices = new Set<number>();
-      // Decorations are attribute-validity picks, not the feature-body pick.
-      // Decode only accepted labels once; all preview revisions reuse this set.
+      // Resolve decorations through attribute-validity picks. Decode accepted labels once and reuse
+      // the set across preview revisions.
       for (const label of active.labels) {
         const index = label.globalPickIndex;
         if (index !== null && this.scenePick(index)?.featureIds.some(id =>

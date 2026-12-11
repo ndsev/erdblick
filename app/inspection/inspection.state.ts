@@ -83,17 +83,17 @@ export class InspectionState {
         toStorage: (value: InspectionPanelModel<TileFeatureId>[]) => {
             return this.persistableSelection(value)
                 .map((state) => {
-                let s = `${state.id}~${state.locked ? 1 : 0}${state.focused ? "f" : ""}~`;
-                if (state.sourceData) {
-                    s += `${state.sourceData.mapTileKey}~${state.sourceData.address ?? ""}~`;
-                }
-                s += `${state.features.map(id => `${id.mapTileKey}~${id.featureId}`).join("~")}~`;
-                // Remove # character from hex color
-                const color = state.color.startsWith("#") ? state.color.slice(1) : state.color;
-                s += `${state.size[0]}:${state.size[1]}~${color}~${state.undocked ? 1 : 0}`;
-                if (state.requestViewId) s += `~v:${encodeURIComponent(state.requestViewId)}`;
-                return s;
-            });
+                    let s = `${state.id}~${state.locked ? 1 : 0}${state.focused ? "f" : ""}~`;
+                    if (state.sourceData) {
+                        s += `${state.sourceData.mapTileKey}~${state.sourceData.address ?? ""}~`;
+                    }
+                    s += `${state.features.map(id => `${id.mapTileKey}~${id.featureId}`).join("~")}~`;
+                    // Remove # character from hex color
+                    const color = state.color.startsWith("#") ? state.color.slice(1) : state.color;
+                    s += `${state.size[0]}:${state.size[1]}~${color}~${state.undocked ? 1 : 0}`;
+                    if (state.requestViewId) s += `~v:${encodeURIComponent(state.requestViewId)}`;
+                    return s;
+                });
         },
         fromStorage: (payload: any): InspectionPanelModel<TileFeatureId>[] => {
             const result: InspectionPanelModel<TileFeatureId>[] = [];

@@ -1,10 +1,20 @@
 /** Creation and edit modes shared by the toolbar and pending-input history. */
-export type DrawingTool = 'select' | 'polyline' | 'distance' | 'area' | 'angle' | 'pen' | 'point' | 'polygon' | 'ellipse' | 'annotation';
+export type DrawingTool =
+    | 'select'
+    | 'polyline'
+    | 'distance'
+    | 'area'
+    | 'angle'
+    | 'pen'
+    | 'point'
+    | 'polygon'
+    | 'ellipse'
+    | 'annotation';
 
-import type {MapInfoItem} from "../mapdata/source-catalog.model";
+import type {MapInfoItem} from '../mapdata/source-catalog.model';
 
 /** Import formats only. Every accepted document and datasource is GeoJSON. */
-export type DrawingFileKind = "coordinates" | "geojson";
+export type DrawingFileKind = 'coordinates' | 'geojson';
 export const EMPTY_DRAWING = '{"type":"FeatureCollection","features":[]}\n';
 
 /** Native document metadata; geographic positions always use longitude/latitude order. */
@@ -40,32 +50,48 @@ export interface DrawingRow {
 
 /** Authoritative mutations can be prepared in the worker before their publication is authorized. */
 export type DrawingMutation =
-    | {type: "replace"; mapId: string; text: string; checkpoint?:string}
-    | {type: "description"; mapId: string; id: string; description: string}
-    | {type: "append"; mapId: string; longitude: number; latitude: number; description: string}
-    | {type: "join"; mapId: string; ids: string[]}
-    | {type: "objects"; mapId: string; request: {revision: number; operations: DrawingObjectEdit[]}};
+    | {type: 'replace'; mapId: string; text: string; checkpoint?: string}
+    | {type: 'description'; mapId: string; id: string; description: string}
+    | {type: 'append'; mapId: string; longitude: number; latitude: number; description: string}
+    | {type: 'join'; mapId: string; ids: string[]}
+    | {type: 'objects'; mapId: string; request: {revision: number; operations: DrawingObjectEdit[]}};
 
 /** Worker operations carry explicit document identity; removal is never a network fallback. */
 export type DrawingOperation =
     | DrawingMutation
-    | {type: "ordinary"; text: string}
-    | {type: "normalize"; text: string}
-    | {type: "format"; text: string}
-    | {type: "convert-coordinates"; text: string}
-    | {type: "create"; mapId: string; text: string; checkpoint?: string; transient?: boolean}
-    | {type: "preview"; mapId: string; text: string; filters?: Record<string, unknown>[]}
-    | {type: "tool"; mapId: string; text: string; preview: boolean}
-    | {type: "prepare"; mapId: string; operation: DrawingMutation}
-    | {type: "commit"; mapId: string; filters?: Record<string, unknown>[]}
-    | {type: "cancel"; mapId: string}
-    | {type: "object"; mapId: string; id: string; measurementBasis?: DrawingMeasurementBasis|'both'}
-    | {type: "branch"; mapId: string; request: {id: string; identity?: string; path?: string; offset?: number; count?: number; revision?: number; editing?: boolean; controls?: boolean; measurements?:boolean; targetPath?: string; measurementBasis?: DrawingMeasurementBasis|'both'}}
-    | {type: "rows"; mapId: string; offset: number; count: number}
-    | {type: "export"; mapId: string; revision: number; completeGeometry: boolean}
-    | {type: "filter"; mapId: string; request: Record<string, unknown>}
-    | {type: "snapshot"; mapId: string; ids: string[]}
-    | {type: "remove"; mapId: string};
+    | {type: 'ordinary'; text: string}
+    | {type: 'normalize'; text: string}
+    | {type: 'format'; text: string}
+    | {type: 'convert-coordinates'; text: string}
+    | {type: 'create'; mapId: string; text: string; checkpoint?: string; transient?: boolean}
+    | {type: 'preview'; mapId: string; text: string; filters?: Record<string, unknown>[]}
+    | {type: 'tool'; mapId: string; text: string; preview: boolean}
+    | {type: 'prepare'; mapId: string; operation: DrawingMutation}
+    | {type: 'commit'; mapId: string; filters?: Record<string, unknown>[]}
+    | {type: 'cancel'; mapId: string}
+    | {type: 'object'; mapId: string; id: string; measurementBasis?: DrawingMeasurementBasis | 'both'}
+    | {
+          type: 'branch';
+          mapId: string;
+          request: {
+              id: string;
+              identity?: string;
+              path?: string;
+              offset?: number;
+              count?: number;
+              revision?: number;
+              editing?: boolean;
+              controls?: boolean;
+              measurements?: boolean;
+              targetPath?: string;
+              measurementBasis?: DrawingMeasurementBasis | 'both';
+          };
+      }
+    | {type: 'rows'; mapId: string; offset: number; count: number}
+    | {type: 'export'; mapId: string; revision: number; completeGeometry: boolean}
+    | {type: 'filter'; mapId: string; request: Record<string, unknown>}
+    | {type: 'snapshot'; mapId: string; ids: string[]}
+    | {type: 'remove'; mapId: string};
 
 /** Transfer-owned outputs never contain native pointers or views into WASM memory. */
 export interface DrawingReply {
@@ -102,53 +128,95 @@ export type DrawingPosition = [number, number, number?];
 export type DrawingMeasurementBasis = 'ground' | 'physical';
 /** Segment diamonds are actions; ordinary handles are draggable authored coordinates. */
 export interface DrawingHandle {
-    path: string; position: DrawingPosition; kind?: DrawingTargetKind | 'height';
-    mapId?: string; objectId?: string; coordinatePath?: string;
+    path: string;
+    position: DrawingPosition;
+    kind?: DrawingTargetKind | 'height';
+    mapId?: string;
+    objectId?: string;
+    coordinatePath?: string;
     altitudePeers?: string[];
-    endpoints?: [DrawingPosition, DrawingPosition]; selected?: boolean; focused?: boolean;
+    endpoints?: [DrawingPosition, DrawingPosition];
+    selected?: boolean;
+    focused?: boolean;
 }
 
 /** Semantic selection addresses are ephemeral and checked after structural document edits. */
 export type DrawingTargetKind = 'object' | 'vertex' | 'curve' | 'segment' | 'annotation';
 export interface DrawingTarget {
-    mapId: string; objectId: string; kind: DrawingTargetKind; path: string;
+    mapId: string;
+    objectId: string;
+    kind: DrawingTargetKind;
+    path: string;
     position?: DrawingPosition;
 }
 
 /** Native exact coordinate text and numeric projection coordinates refer to one mutation path. */
 export interface DrawingCoordinateField {
-    path: string; label: string; position: DrawingPosition; values: string[];
+    path: string;
+    label: string;
+    position: DrawingPosition;
+    values: string[];
     /** Native constant-height controls that must share an altitude edit atomically. */
     altitudePeers?: string[];
 }
 
 /** One reusable coordinate, curve-pair or annotation form row, including its map targets. */
 export interface DrawingControlRow {
-    kind: 'vertex' | 'segment' | 'annotation'; path: string; label: string; position: DrawingPosition;
-    fields: DrawingCoordinateField[]; targets: DrawingHandle[]; aliases?: string[]; text?: string;
-    curve?: {index: number; enabled: boolean}; vertexEdit?: {path: string; index: number};
+    kind: 'vertex' | 'segment' | 'annotation';
+    path: string;
+    label: string;
+    position: DrawingPosition;
+    fields: DrawingCoordinateField[];
+    targets: DrawingHandle[];
+    aliases?: string[];
+    text?: string;
+    curve?: {index: number; enabled: boolean};
+    vertexEdit?: {path: string; index: number};
 }
 
 /** The native owner bounds the entire page to 64 KiB and at most 100 semantic rows. */
 export interface DrawingControlPage {
-    id: string; revision: number; name?:string; kind: DrawingAuthoring['kind']; curves: boolean;
-    entries: DrawingControlRow[]; nextOffset: number | null;
-    measurementTags?:string[];measurementWarnings?:string[];
+    id: string;
+    revision: number;
+    name?: string;
+    kind: DrawingAuthoring['kind'];
+    curves: boolean;
+    entries: DrawingControlRow[];
+    nextOffset: number | null;
+    measurementTags?: string[];
+    measurementWarnings?: string[];
 }
 export interface DrawingMeasurements {
     enabled?: boolean;
-    distances?: boolean; angles?: boolean; area?: boolean; perimeter?: boolean;
-    ground?:boolean;physical?:boolean;heightDelta?:boolean;total?:boolean;
-    ticks?: boolean; intervalMeters?: number; marker?: 'point' | 'tick';
+    distances?: boolean;
+    angles?: boolean;
+    area?: boolean;
+    perimeter?: boolean;
+    ground?: boolean;
+    physical?: boolean;
+    heightDelta?: boolean;
+    total?: boolean;
+    ticks?: boolean;
+    intervalMeters?: number;
+    marker?: 'point' | 'tick';
 }
 export interface DrawingAuthoring {
-    version: 2; kind: 'point' | 'polyline' | 'polygon' | 'ellipse' | 'annotation' | 'ordinary';
-    points?: DrawingPosition[]; curves?: Record<string, [DrawingPosition, DrawingPosition]>;
-    text?: string; fontSize?: number; unit?: 'meters' | 'miles'; measurements?: DrawingMeasurements;
-    surfaceModel?: 'triangulated'; showSurfaceTriangles?: boolean;
+    version: 2;
+    kind: 'point' | 'polyline' | 'polygon' | 'ellipse' | 'annotation' | 'ordinary';
+    points?: DrawingPosition[];
+    curves?: Record<string, [DrawingPosition, DrawingPosition]>;
+    text?: string;
+    fontSize?: number;
+    unit?: 'meters' | 'miles';
+    measurements?: DrawingMeasurements;
+    surfaceModel?: 'triangulated';
+    showSurfaceTriangles?: boolean;
 }
 
-/** Controls and scalar display policy cross the preview worker boundary; sampled geometry does not. */
+/**
+ * Send controls and scalar display policy to the preview worker, where sampled geometry is
+ * produced.
+ */
 export interface DrawingPreviewRequest {
     authoring: DrawingAuthoring;
     measurementBasis: DrawingMeasurementBasis;
@@ -161,41 +229,69 @@ export interface DrawingPreviewRequest {
     strokeToleranceMeters?: number;
 }
 export interface DrawingFeature {
-    type: 'Feature'; geometry: unknown; properties: Record<string, unknown> | null;
-    'erdblick:drawing'?: DrawingAuthoring; 'erdblick:object'?: string;
+    type: 'Feature';
+    geometry: unknown;
+    properties: Record<string, unknown> | null;
+    'erdblick:drawing'?: DrawingAuthoring;
+    'erdblick:object'?: string;
     [key: string]: unknown;
 }
 export interface DrawingObject {
-    id: string; revision: number; feature: DrawingFeature;
+    id: string;
+    revision: number;
+    feature: DrawingFeature;
     handles?: DrawingHandle[];
-    presentation?: {bounds: [number, number, number, number] | null; heightBounds?: [number,number] | null; projectionLimited: boolean};
+    presentation?: {
+        bounds: [number, number, number, number] | null;
+        heightBounds?: [number, number] | null;
+        projectionLimited: boolean;
+    };
     metrics: DrawingMetrics | null;
-    measurementBasis?: DrawingMeasurementBasis|'both';
-    metricsByBasis?:Record<DrawingMeasurementBasis,DrawingMetrics>;
+    measurementBasis?: DrawingMeasurementBasis | 'both';
+    metricsByBasis?: Record<DrawingMeasurementBasis, DrawingMetrics>;
 }
 
 /** Unavailable is distinct from a genuine zero in every UI and integration surface. */
 export interface DrawingMetrics {
     measurementBasis?: DrawingMeasurementBasis;
-    lengthMeters?: number | null; areaSquareMeters?: number | null; perimeterMeters?: number | null;
-    anglesDegrees?: (number | null)[]; angleCount?: number; markerLimit?: boolean; warning?: string;
+    lengthMeters?: number | null;
+    areaSquareMeters?: number | null;
+    perimeterMeters?: number | null;
+    anglesDegrees?: (number | null)[];
+    angleCount?: number;
+    markerLimit?: boolean;
+    warning?: string;
     availability?: Record<string, {available: boolean; reason?: string}>;
 }
 
 /** A branch descriptor carries exact JSON leaf text; expanding a branch never transfers its descendants. */
 export interface DrawingValueNode {
-    key: string; path: string; type: string; size?: number; text?: string; limited?: boolean;
+    key: string;
+    path: string;
+    type: string;
+    size?: number;
+    text?: string;
+    limited?: boolean;
 }
 
 /** Bounded native property read with a small object summary only at the root. */
 export interface DrawingBranch extends DrawingValueNode {
-    id: string; revision: number; entries: DrawingValueNode[]; nextOffset: number | null;
-    object?: DrawingObject; row?: DrawingRow; controlCount?: number; curveSegments?: string[]; curveCount?: number;
+    id: string;
+    revision: number;
+    entries: DrawingValueNode[];
+    nextOffset: number | null;
+    object?: DrawingObject;
+    row?: DrawingRow;
+    controlCount?: number;
+    curveSegments?: string[];
+    curveCount?: number;
 }
 
 /** Capture one document's accepted and raw revisions before awaited work. */
 export interface DrawingDocumentTarget {
-    mapId: string; revision: number; draftRevision: number;
+    mapId: string;
+    revision: number;
+    draftRevision: number;
 }
 export type DrawingObjectEdit =
     | {type: 'insert'; feature: DrawingFeature; strokeToleranceMeters?: number}
@@ -214,5 +310,8 @@ export type DrawingObjectEdit =
 export function recognizedDrawingAuthoring(value: unknown): DrawingAuthoring | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const author = value as DrawingAuthoring;
-    return author.version === 2 && ['point','annotation','polyline','polygon','ellipse','ordinary'].includes(author.kind) ? author : undefined;
+    return author.version === 2 &&
+        ['point', 'annotation', 'polyline', 'polygon', 'ellipse', 'ordinary'].includes(author.kind)
+        ? author
+        : undefined;
 }

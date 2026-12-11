@@ -160,16 +160,34 @@ export interface PointCloudPickResult extends TileSubsetPickResult {
 
 /** One contiguous native stream range; cardinality is per style/entry, never per sample. */
 export interface PointCloudSampleRange {
-    materialKey:string;firstRecord:number;recordCount:number;sourceCount:number;
-    channelOrdinal:number;entryOrdinal:number;endpointRole:number;geometryName:string|null;
+    materialKey: string;
+    firstRecord: number;
+    recordCount: number;
+    sourceCount: number;
+    channelOrdinal: number;
+    entryOrdinal: number;
+    endpointRole: number;
+    geometryName: string | null;
 }
-export interface PointCloudSampleLookup extends PointCloudSampleRange {ordinal:number;}
+export interface PointCloudSampleLookup extends PointCloudSampleRange {
+    ordinal: number;
+}
 export interface PointCloudSampleRequest {
-    type:'PointCloudSampleRequest';requestId:string;cacheKey:string;lookup:PointCloudSampleLookup;
-    input?:Pick<TileSubsetLayerRenderTask,'mapId'|'catalogRevision'|'stringPoolId'|'fieldDictBlob'|'subsetBlob'>;
+    type: "PointCloudSampleRequest";
+    requestId: string;
+    cacheKey: string;
+    lookup: PointCloudSampleLookup;
+    input?: Pick<
+        TileSubsetLayerRenderTask,
+        "mapId" | "catalogRevision" | "stringPoolId" | "fieldDictBlob" | "subsetBlob"
+    >;
 }
 export interface PointCloudSampleResult {
-    type:'PointCloudSampleResult';requestId:string;cacheKey?:string;position?:[number,number,number];error?:string;
+    type: "PointCloudSampleResult";
+    requestId: string;
+    cacheKey?: string;
+    position?: [number, number, number];
+    error?: string;
 }
 
 /** Small browser-owned payload that cannot yet be expressed as GPU records. */

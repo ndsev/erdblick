@@ -104,10 +104,10 @@ interface HomogeneousProjectedPoint {
 }
 
 /**
- * Returns the closest screen point on the front-of-camera portion of one
- * perspective-projected common-space segment. Clip homogeneous W before division
- * to avoid the enormous false projections produced when one source vertex is
- * behind the camera. This is not full viewport/near/far-frustum clipping.
+ * Returns the closest screen point on the front-of-camera portion of one perspective-projected
+ * common-space segment. Clip homogeneous W before division to avoid the enormous false projections
+ * produced when one source vertex is behind the camera. This helper performs homogeneous-W clipping
+ * only.
  */
 export function closestVisibleProjectedSegmentPoint(
     pixelProjectionMatrix: number[],

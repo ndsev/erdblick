@@ -14,7 +14,7 @@ import type {SourceCatalogRefreshResult} from "../../../app/mapdata/source-catal
 import { TileDeliveryError } from "../../../app/mapdata/tile-diagnostics.model";
 import { MapgetLayer } from "../../../app/mapdata/mapget-layer.model";
 import { OutsideSpatialExtentError } from "../../../app/mapdata/spatial-extent.model";
-import { objectPartition, tilePartition } from "../../../app/mapdata/partition.model";
+import { objectPartition, tilePartition, type TilePartitionId } from "../../../app/mapdata/partition.model";
 import {
     MapTileStreamClientInteractive,
     MapTileStreamClientTiles
@@ -360,7 +360,7 @@ function windowHarness(maxPartitions = 3, {manual = true, groupBytes = 16_384} =
         scheduled.mockImplementation(() => {});
         vi.spyOn(service as any, "scheduleRefill").mockImplementation(() => {});
     }
-    type Group = {filterId: string; partitions: ReturnType<typeof tilePartition>[]};
+    type Group = {filterId: string; partitions: TilePartitionId[]};
     const sent: {id: number; groups: Group[]; omitOffsets: boolean}[] = [];
     const client = {
         get nextWindow() {return {id: nextId, maxPartitions, groupBytes};},

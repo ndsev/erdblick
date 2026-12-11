@@ -33,7 +33,7 @@ export class LayoutService {
 
     private readonly dockTabCounts = new Map<string, number>();
 
-    /** Publishes actual runtime content instead of inferring it from saved geometry. */
+    /** Publish each dock tab's current runtime content count. */
     setDockTabCount(tab: string, count: number): void {
         const previous = this.dockTabCounts.get(tab) ?? 0;
         this.dockTabCounts.set(tab, count);

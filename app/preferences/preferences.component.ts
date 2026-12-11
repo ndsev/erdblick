@@ -644,7 +644,6 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
             </div>
         </app-dialog>
     `,
-    styles: [`.location-preference-links { font-size: .85em; margin-top: .3rem; }`],
     standalone: false
 })
 /**

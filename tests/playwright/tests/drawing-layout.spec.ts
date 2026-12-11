@@ -20,7 +20,7 @@ for(const darkMode of ['off','on'] as const){
             await page.keyboard.press('End');await expect(toolbar.getByRole('button',{name:'Close drawing toolbar'})).toBeFocused();
             await page.keyboard.press('ArrowLeft');await page.keyboard.press('Enter');
             const options=page.getByTestId('drawing-options');await expect(options).toBeInViewport({ratio:1});
-            await expect(options.getByRole('menuitem')).toHaveCount(4);
+            await expect(options.getByRole('menuitem')).toHaveCount(5);
             await expect(options.getByRole('menu')).toBeFocused();
             await expect(options.getByRole('menuitem',{name:/snapp/i})).toHaveCount(0);
             await page.keyboard.press('Escape');await expect(options).toBeHidden();

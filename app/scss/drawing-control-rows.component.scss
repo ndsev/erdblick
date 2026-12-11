@@ -1,0 +1,54 @@
+drawing-control-rows {
+  display: block;
+  min-width: 0;
+  .drawing-control-row {
+    padding: 0.35rem 0;
+    border-bottom: 1px solid var(--p-content-border-color);
+  }
+  .drawing-control-row:last-child {
+    border-bottom: 0;
+  }
+  .row-title,
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .row-title > button:first-child {
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+    justify-content: flex-start;
+  }
+  .row-title button {
+    font-size: 0.8rem;
+    padding: 0.25rem 0.4rem;
+  }
+  .row-actions {
+    margin-top: 0.4rem;
+  }
+  fieldset {
+    margin: 0.25rem 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  legend {
+    font-size: 0.75rem;
+    color: var(--p-text-muted-color);
+    margin-bottom: 0.25rem;
+  }
+  .pending-fields {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 6rem;
+    overflow: auto;
+    font-size: 0.75rem;
+  }
+  .field-error {
+    font-size: 0.8rem;
+    color: var(--p-red-500);
+    margin: 0.35rem 0;
+  }
+}

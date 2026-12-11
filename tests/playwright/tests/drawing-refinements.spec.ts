@@ -45,8 +45,8 @@ test('declutters actual annotation and measurement rendering while retaining val
         await page.waitForTimeout(500);await page.mouse.move(0,0);
         const screenshot=await page.locator('canvas').first().screenshot({path:testInfo.outputPath('labels-'+alt+'.png')});
         expect((await action(page,'objects',{mapId:activeId})).revision).toBe(revision);
-        // Check the actual dark-blue label rectangles, not the logical label count:
-        // the latter still passes if collision filtering accidentally hides every label.
+        // Check rendered dark-blue label rectangles to catch collision filtering that hides every
+        // label.
         return page.evaluate(async base64=>{
             const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
             const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/png'}));

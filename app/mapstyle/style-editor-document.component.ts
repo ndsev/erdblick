@@ -1,3 +1,4 @@
+import type {StyleMetadataPatch} from '../search/search-style-sheet.converter';
 import {Component, Inject, OnDestroy, OnInit, ViewChild} from '@angular/core';
 import {Subscription} from 'rxjs';
 import {EDITOR_DOCUMENT} from '../editor/editor-workspace.service';
@@ -18,126 +19,126 @@ import {decodeCanonicalLayerAffinity, updateStyleSourceMetadata} from '../search
             <div class="editor-document-error" role="alert">{{ error || 'This style changed outside this editor. Review your draft before applying.' }}</div>
             <p-button label="Reload current style" [disabled]="busy" (click)="reloadRequested()"/>
         }
-            <p-tabs [(value)]="styleEditorTab" class="style-editor-tabs" data-testid="style-editor-tabs">
-                <p-tablist>
-                    @if (styleEditorQuickAvailable) {
-                        <p-tab value="quick">Quick</p-tab>
-                    }
-                    <p-tab value="advanced">Advanced</p-tab>
-                </p-tablist>
-                <p-tabpanels>
-                    @if (styleEditorQuickAvailable) {
-                        <p-tabpanel value="quick" class="style-editor-quick-panel">
-                            <div class="style-editor-quick-content"
-                                 [class.read-only]="quickProjectionStale">
-                                @if (quickProjectionStale) {
-                                    <div class="style-editor-quick-stale">
-                                        Quick is read-only until Advanced contains valid YAML: {{ quickProjectionError }}
-                                    </div>
-                                }
-                                <div class="style-editor-quick-metadata">
-                                    <div class="style-editor-quick-field">
-                                        <label [attr.for]="document.id + '-style-editor-quick-name'">Name</label>
-                                        <input [id]="document.id + '-style-editor-quick-name'"
-                                               data-testid="style-editor-quick-name"
-                                               pInputText
-                                               autocomplete="off"
-                                               [ngModel]="quickStyleName"
-                                               (ngModelChange)="onQuickStyleNameChange($event)"
-                                               [disabled]="quickProjectionStale">
-                                        @if (quickStyleNameIssue(); as issue) {
-                                            <small class="style-editor-quick-error" role="alert">{{ issue }}</small>
-                                        }
-                                    </div>
-                                    <div class="style-editor-quick-field style-editor-quick-affinity">
-                                        <label [attr.for]="document.id + '-style-editor-quick-layers'">Layer affinity</label>
-                                        @if (quickLayerAffinityKind === 'custom' && !quickReplacingCustomAffinity) {
-                                            <div class="style-editor-custom-affinity" data-testid="style-editor-custom-affinity">
-                                                <input aria-label="Custom layer affinity" pInputText
-                                                    [ngModel]="quickCustomLayerAffinity"
-                                                    (ngModelChange)="onQuickCustomAffinityChange($event)"
-                                                    [disabled]="quickProjectionStale">
-                                                <span [pTooltip]="quickCustomLayerAffinity">
-                                                    Custom affinity (regular expression)
-                                                </span>
-                                                <p-button label="Choose exact layers"
-                                                          size="small"
-                                                          severity="secondary"
-                                                          [text]="true"
-                                                          [disabled]="quickProjectionStale"
-                                                          (click)="beginReplacingQuickAffinity()"/>
-                                                <p-button label="Any layer"
-                                                          size="small"
-                                                          severity="secondary"
-                                                          [text]="true"
-                                                          [disabled]="quickProjectionStale"
-                                                          (click)="setQuickAffinityAny()"/>
-                                            </div>
-                                        } @else {
-                                            <p-multiSelect [inputId]="document.id + '-style-editor-quick-layers'"
-                                                           data-testid="style-editor-quick-layers"
-                                                           [options]="quickLayerOptions"
-                                                           [ngModel]="quickLayerAffinityIds"
-                                                           (ngModelChange)="onQuickLayerAffinityChange($event)"
-                                                           optionLabel="label"
-                                                           optionValue="value"
-                                                           placeholder="Any layer"
-                                                           [filter]="true"
-                                                           [showToggleAll]="true"
-                                                           [maxSelectedLabels]="3"
-                                                           [disabled]="quickProjectionStale"
-                                                           appendTo="body">
-                                            </p-multiSelect>
-                                            <small>No selection means any layer.</small>
-                                            @if (quickReplacingCustomAffinity) {
-                                                <p-button label="Clear custom affinity to Any"
-                                                          size="small"
-                                                          severity="secondary"
-                                                          [text]="true"
-                                                          (click)="setQuickAffinityAny()"/>
-                                            }
-                                        }
-                                    </div>
+        <p-tabs [(value)]="styleEditorTab" class="style-editor-tabs" data-testid="style-editor-tabs">
+            <p-tablist>
+                @if (styleEditorQuickAvailable) {
+                    <p-tab value="quick">Quick</p-tab>
+                }
+                <p-tab value="advanced">Advanced</p-tab>
+            </p-tablist>
+            <p-tabpanels>
+                @if (styleEditorQuickAvailable) {
+                    <p-tabpanel value="quick" class="style-editor-quick-panel">
+                        <div class="style-editor-quick-content"
+                             [class.read-only]="quickProjectionStale">
+                            @if (quickProjectionStale) {
+                                <div class="style-editor-quick-stale">
+                                    Quick is read-only until Advanced contains valid YAML: {{ quickProjectionError }}
                                 </div>
-                                <style-document-editor [sessionScope]="document.id" [resetVersion]="quickResetVersion" [source]="quickSource" [skipMetadata]="true"
-                                    (sourceChange)="commitQuickSource($event)"
-                                    (invalidChange)="onQuickValidity($event)"/>
-
+                            }
+                            <div class="style-editor-quick-metadata">
+                                <div class="style-editor-quick-field">
+                                    <label [attr.for]="document.id + '-style-editor-quick-name'">Name</label>
+                                    <input [id]="document.id + '-style-editor-quick-name'"
+                                           data-testid="style-editor-quick-name"
+                                           pInputText
+                                           autocomplete="off"
+                                           [ngModel]="quickStyleName"
+                                           (ngModelChange)="onQuickStyleNameChange($event)"
+                                           [disabled]="quickProjectionStale">
+                                    @if (quickStyleNameIssue(); as issue) {
+                                        <small class="style-editor-quick-error" role="alert">{{ issue }}</small>
+                                    }
+                                </div>
+                                <div class="style-editor-quick-field style-editor-quick-affinity">
+                                    <label [attr.for]="document.id + '-style-editor-quick-layers'">Layer affinity</label>
+                                    @if (quickLayerAffinityKind === 'custom' && !quickReplacingCustomAffinity) {
+                                        <div class="style-editor-custom-affinity" data-testid="style-editor-custom-affinity">
+                                            <input aria-label="Custom layer affinity" pInputText
+                                                [ngModel]="quickCustomLayerAffinity"
+                                                (ngModelChange)="onQuickCustomAffinityChange($event)"
+                                                [disabled]="quickProjectionStale">
+                                            <span [pTooltip]="quickCustomLayerAffinity">
+                                                Custom affinity (regular expression)
+                                            </span>
+                                            <p-button label="Choose exact layers"
+                                                      size="small"
+                                                      severity="secondary"
+                                                      [text]="true"
+                                                      [disabled]="quickProjectionStale"
+                                                      (click)="beginReplacingQuickAffinity()"/>
+                                            <p-button label="Any layer"
+                                                      size="small"
+                                                      severity="secondary"
+                                                      [text]="true"
+                                                      [disabled]="quickProjectionStale"
+                                                      (click)="setQuickAffinityAny()"/>
+                                        </div>
+                                    } @else {
+                                        <p-multiSelect [inputId]="document.id + '-style-editor-quick-layers'"
+                                                       data-testid="style-editor-quick-layers"
+                                                       [options]="quickLayerOptions"
+                                                       [ngModel]="quickLayerAffinityIds"
+                                                       (ngModelChange)="onQuickLayerAffinityChange($event)"
+                                                       optionLabel="label"
+                                                       optionValue="value"
+                                                       placeholder="Any layer"
+                                                       [filter]="true"
+                                                       [showToggleAll]="true"
+                                                       [maxSelectedLabels]="3"
+                                                       [disabled]="quickProjectionStale"
+                                                       appendTo="body">
+                                        </p-multiSelect>
+                                        <small>No selection means any layer.</small>
+                                        @if (quickReplacingCustomAffinity) {
+                                            <p-button label="Clear custom affinity to Any"
+                                                      size="small"
+                                                      severity="secondary"
+                                                      [text]="true"
+                                                      (click)="setQuickAffinityAny()"/>
+                                        }
+                                    }
+                                </div>
                             </div>
-                        </p-tabpanel>
-                    }
-                    <p-tabpanel value="advanced" class="style-editor-advanced-panel">
-                        <editor [sessionId]="styleEditorSessionId"></editor>
+                            <style-document-editor [sessionScope]="document.id" [resetVersion]="quickResetVersion" [source]="quickSource" [skipMetadata]="true"
+                                (sourceChange)="commitQuickSource($event)"
+                                (invalidChange)="onQuickValidity($event)"/>
+
+                        </div>
                     </p-tabpanel>
-                </p-tabpanels>
-            </p-tabs>
-            <div class="editor-actions style-editor-actions">
-                <div class="editor-actions-left">
-                    <p-button
-                        [attr.data-testid]="canSaveCurrentStyleToSource() ? 'style-editor-save-source-button' : 'style-editor-apply-button'"
-                        (click)="saveOrApplyEditedStyle()"
-                        [label]="canSaveCurrentStyleToSource() ? 'Save to Source' : 'Apply'"
-                        [icon]="canSaveCurrentStyleToSource() ? 'pi pi-save' : 'pi pi-check'"
-                        [disabled]="busy || !!quickStyleNameIssue() || quickFormInvalid || (canSaveCurrentStyleToSource() ? !currentStyleHasSourceChanges() : !sourceWasModified)"
-                        [pTooltip]="canSaveCurrentStyleToSource() ? styleSourceSaveTooltip() : ''"></p-button>
-                    <p-button data-testid="style-editor-close-button" (click)="closeEditorDialog($event)"
-                              [label]='dirty ? "Discard" : "Close"'
-                              severity="secondary" [text]="true"
-                              icon="pi pi-times"></p-button>
-                    <div class="editor-shortcuts">
-                        <span><kbd>Ctrl/Cmd+S</kbd> to {{ canSaveCurrentStyleToSource() ? 'save' : 'apply' }}</span>
-                        <span><kbd>Esc</kbd> to close</span>
-                    </div>
-                </div>
-                <div class="editor-actions-right">
-                    <p-button data-testid="style-editor-export-button" (click)="exportStyle(document.descriptor.target ?? '')"
-                              [disabled]="sourceWasModified || !document.descriptor.target"
-                              label="Export" icon="pi pi-file-export" severity="secondary" [text]="true">
-                    </p-button>
-                    <p-button data-testid="style-editor-help-button" (click)="openStyleHelp()" label="Help" icon="pi pi-book"
-                              severity="secondary" [text]="true"></p-button>
+                }
+                <p-tabpanel value="advanced" class="style-editor-advanced-panel">
+                    <editor [sessionId]="styleEditorSessionId"></editor>
+                </p-tabpanel>
+            </p-tabpanels>
+        </p-tabs>
+        <div class="editor-actions style-editor-actions">
+            <div class="editor-actions-left">
+                <p-button
+                    [attr.data-testid]="canSaveCurrentStyleToSource() ? 'style-editor-save-source-button' : 'style-editor-apply-button'"
+                    (click)="saveOrApplyEditedStyle()"
+                    [label]="canSaveCurrentStyleToSource() ? 'Save to Source' : 'Apply'"
+                    [icon]="canSaveCurrentStyleToSource() ? 'pi pi-save' : 'pi pi-check'"
+                    [disabled]="busy || !!quickStyleNameIssue() || quickFormInvalid || (canSaveCurrentStyleToSource() ? !currentStyleHasSourceChanges() : !sourceWasModified)"
+                    [pTooltip]="canSaveCurrentStyleToSource() ? styleSourceSaveTooltip() : ''"></p-button>
+                <p-button data-testid="style-editor-close-button" (click)="closeEditorDialog($event)"
+                          [label]='dirty ? "Discard" : "Close"'
+                          severity="secondary" [text]="true"
+                          icon="pi pi-times"></p-button>
+                <div class="editor-shortcuts">
+                    <span><kbd>Ctrl/Cmd+S</kbd> to {{ canSaveCurrentStyleToSource() ? 'save' : 'apply' }}</span>
+                    <span><kbd>Esc</kbd> to close</span>
                 </div>
             </div>
+            <div class="editor-actions-right">
+                <p-button data-testid="style-editor-export-button" (click)="exportStyle(document.descriptor.target ?? '')"
+                          [disabled]="sourceWasModified || !document.descriptor.target"
+                          label="Export" icon="pi pi-file-export" severity="secondary" [text]="true">
+                </p-button>
+                <p-button data-testid="style-editor-help-button" (click)="openStyleHelp()" label="Help" icon="pi pi-book"
+                          severity="secondary" [text]="true"></p-button>
+            </div>
+        </div>
     `
 })
 
@@ -355,7 +356,7 @@ export class StyleEditorDocumentComponent implements EditorDocumentController, O
     }
 
     /** Applies one metadata patch through the same guarded Advanced-source session. */
-    private updateQuickMetadata(patch: Parameters<typeof updateStyleSourceMetadata>[1]): void {
+    private updateQuickMetadata(patch: StyleMetadataPatch): void {
         if (this.quickProjectionStale) {
             return;
         }

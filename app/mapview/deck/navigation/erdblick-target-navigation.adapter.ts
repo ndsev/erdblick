@@ -77,8 +77,8 @@ export class ErdblickTargetNavigationAdapter {
             this.options.getMinimumTargetDistance(this.pendingTarget);
         return {
             coordinate: [...position],
-            // The picking radius can reach a nearby device pixel. Preserve the
-            // physical hit's projected pixel rather than claiming the raw pointer.
+            // The picking radius can reach a nearby device pixel; preserve that physical hit's
+            // projected pixel.
             screenPosition: [info.projectedPosition[0], info.projectedPosition[1]],
             ...(minimumTargetDistance === undefined || minimumTargetDistance === 0
                 ? {}

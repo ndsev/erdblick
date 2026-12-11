@@ -1,3 +1,4 @@
+import type {Locator} from '@playwright/test';
 import {drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
@@ -61,7 +62,7 @@ async function localOnly(page: Page): Promise<string[]> {
 }
 
 /** Save through the shared name dialog, preserving the document identity. */
-async function saveEditor(page: Page, editor: import('@playwright/test').Locator, name: string): Promise<void> {
+async function saveEditor(page: Page, editor: Locator, name: string): Promise<void> {
     const unsaved=await page.evaluate(async()=>{const value=await window.ebDebug.executeAction('viewer_drawing_list',{}) as any;return value.documents.some((doc:any)=>doc.editing&&!doc.saved);});
     if(await editor.getByTestId('drawing-save').getByRole('button').isDisabled())return;
     await editor.getByTestId('drawing-save').click();
@@ -345,7 +346,8 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     await expect(editor.locator('.cm-content')).toContainText('FeatureCollection', {timeout: 10000});
     const {activeId}=await drawingAction(page,'list');
     expect((await drawingAction(page,'objects',{mapId:activeId,count:1})).total).toBe(100000);
-    // Native row count proves import capacity. GPU records are viewport-dependent, not a document count.
+    // Verify import capacity with the native document row count; GPU records describe the current
+    // viewport.
     const timing = {rows: 100000, previewMs, importMs: Date.now() - start};
     console.info('Drawing capacity qualification:', JSON.stringify(timing));
     await testInfo.attach('drawing-capacity-timing.json', {body: JSON.stringify(timing), contentType: 'application/json'});
@@ -484,7 +486,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     })).toBe(0);
     await page.evaluate(() => document.fonts.ready);
     expect(await page.evaluate(() => window.ebDebug!.subsetRenderPresentation().fatalPresentationFailures)).toBe(0);
-    // Real Deck label rendering is visible in this artifact, not an HTML measurement overlay.
+    // Capture the rendered Deck labels in this artifact.
     await page.mouse.move(0, 0);
     await page.screenshot({path: testInfo.outputPath('drawing-toolbar-distance-labels.png')});
     await selectTool(page,'area');

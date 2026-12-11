@@ -333,7 +333,16 @@ const MAP_FILTER_DELAY_MS = 300;
                                                             [binary]="true"
                                                             [inputId]="index + '_' + node.id"
                                                             [name]="index + '_' + node.id" tabindex="0"/>
-                                                <label [for]="index + '_' + node.id">{{ node.info?.displayName || removeGroupPrefix(node.id) }} @if (drawingDocuments.activeId === node.id) { <p-tag value="Editing" severity="warn"/> } @if (node.info?.origin === "virtual") { <p-tag value="local" severity="info"/> }</label>
+                                                <label [for]="index + '_' + node.id">{{
+                                                    node.info?.displayName || removeGroupPrefix(node.id)
+                                                }}
+                                                    @if (drawingDocuments.activeId === node.id) {
+                                                        <p-tag value="Editing" severity="warn" />
+                                                    }
+                                                    @if (node.info?.origin === "virtual") {
+                                                        <p-tag value="local" severity="info" />
+                                                    }
+                                                </label>
                                             </span>
                                         </div>
                                     </ng-template>

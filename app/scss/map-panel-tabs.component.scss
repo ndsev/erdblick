@@ -350,7 +350,10 @@
       max-width: 18rem;
     }
 
-    .p-select-label { padding: 0.2em 0.4em; font-size: 0.9em; }
+    .p-select-label {
+      padding: 0.2em 0.4em;
+      font-size: 0.9em;
+    }
 
     button, .p-inputnumber-input {
       height: 1.55rem;
@@ -358,11 +361,17 @@
       box-shadow: none;
     }
     .p-button-icon-only { width: 1.55rem; }
-    .p-inputnumber-input { width: 2.3em; text-align: center; }
+    .p-inputnumber-input {
+      width: 2.3em;
+      text-align: center;
+    }
     .p-inputnumber-button { width: 1.5em; }
   }
 
-  .row-quick-actions { display: none; visibility: hidden; }
+  .row-quick-actions {
+    display: none;
+    visibility: hidden;
+  }
 
   .flex-container:is(:hover, :focus-within) .row-quick-actions {
     visibility: visible;
@@ -384,11 +393,18 @@
   }
 
   @container map-row (min-width: 15rem) {
-    .map-controls .row-quick-actions { display: flex; gap: 0.25em; }
+    .map-controls .row-quick-actions {
+      display: flex;
+      gap: 0.25em;
+    }
   }
 
   @container map-row (min-width: 21rem) {
-    .layer-controls .row-quick-actions { display: flex; align-items: center; gap: 0.25em; }
+    .layer-controls .row-quick-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.25em;
+    }
     // The editable level occupies the indicator's place once the row is active.
     .flex-container:is(:hover, :focus-within) .level-indicator { display: none; }
   }
@@ -454,5 +470,9 @@
   display: grid;
   gap: 0.65rem;
   max-width: 22rem;
-  label { display: flex; align-items: center; gap: 0.5rem; }
+  label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
 }

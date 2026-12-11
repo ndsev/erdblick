@@ -26,7 +26,7 @@ export class DrawingSelection {
     has(target:DrawingTarget):boolean{return !!this.primary&&drawingTargetKey(this.primary)===drawingTargetKey(target);}
     /** Selecting a target always replaces the previous selection. */
     update(target:DrawingTarget):void{this.primary=target;++this.version;}
-    /** Topology changes retain object context instead of rebinding shifted child indices. */
+    /** After topology changes, retain the object target and clear child selection. */
     invalidateChildren(mapId:string,objectIds?:ReadonlySet<string>):void{
         const target=this.primary;
         if(target&&target.mapId===mapId&&(!objectIds||objectIds.has(target.objectId)))

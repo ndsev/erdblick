@@ -57,7 +57,8 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await expect(tray.locator('.tray-target')).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
-    const menu=page.getByTestId('drawing-options');await expect(menu.getByRole('menuitem')).toHaveCount(4);
+    const menu = page.getByTestId('drawing-options');
+    await expect(menu.getByRole('menuitem')).toHaveCount(5);
     await menu.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Measured survey');
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
@@ -77,7 +78,10 @@ test('separates selected object edits from remembered defaults and exposes expli
     await start(page);
     const toolbar=page.getByTestId('drawing-toolbar');
     const box=(await page.locator('canvas').first().boundingBox())!;
-    await page.mouse.click(box.width*.15,box.y+box.height*.5);await page.mouse.click(box.width*.3,box.y+box.height*.5);await page.keyboard.press('Escape');
+    await page.mouse.click(box.width * .15, box.y + box.height * .5);
+    await page.mouse.click(box.width * .3, box.y + box.height * .5);
+    await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
+    await page.keyboard.press('Escape');
     const {activeId:mapId}=await action(page,'list');
     const rows=await action(page,'objects',{mapId}),objectId=rows.rows[0].id;
     await action(page,'tool',{action:'configure',measurements:{enabled:false},measurementScope:'defaults'});

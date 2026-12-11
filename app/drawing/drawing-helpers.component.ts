@@ -13,8 +13,12 @@ interface HelperCard {
 }
 
 /** Nonmodal map-anchored helpers share one projection frame and explicit focus owner. */
-@Component({selector:'drawing-helpers',standalone:false,changeDetection:ChangeDetectionStrategy.OnPush,
-    templateUrl:'./drawing-helpers.component.html',styleUrls:['./drawing-helpers.component.scss']})
+@Component({
+    selector: 'drawing-helpers',
+    standalone: false,
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    templateUrl: './drawing-helpers.component.html'
+})
 export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     @ViewChildren('surface') surfaces!:QueryList<ElementRef<HTMLElement>>;
     cards:HelperCard[]=[];
@@ -200,7 +204,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
         this.tools.focusView();
     }
 
-    /** Fit uses the same bounded object action as the tray rather than separate camera mathematics. */
+    /** Fit reuses the tray's bounded object action and camera fitting. */
     center(card:HelperCard):void {
         const target=card.helper?.target;
         if(target)void this.tools.fitObject(target.mapId,target.objectId).catch(error=>this.documents.notify('fit',String(error)));
@@ -213,7 +217,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
         if(!this.annotationError&&this.tools.annotation.trim()){this.tools.completeAnnotation(this.tools.annotation);this.tools.focusView();}
     }
 
-    /** Frame, observers and subscriptions belong to this UI lifetime, not the document catalog. */
+    /** Dispose the frame, observers and subscriptions with this UI instance. */
     ngOnDestroy():void {
         this.endDrag();
         this.subscriptions.unsubscribe();this.observer?.disconnect();this.observed.clear();

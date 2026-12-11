@@ -20,7 +20,8 @@ type GpuSceneShaderUniforms = {
   primitiveDepthBias: number;
   semanticRole: number;
   disabledPickCount: number;
-  samplePick:number;sampleBase:number;
+  samplePick: number;
+  sampleBase: number;
   disabledPickIndices0: Matrix4Values;
   disabledPickIndices1: Matrix4Values;
   disabledPickIndices2: Matrix4Values;

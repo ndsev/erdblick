@@ -314,7 +314,7 @@ export abstract class DeckMapView implements IRenderView {
         const moved=start?.moved||!!start&&Math.hypot(event.offsetX-start.x,event.offsetY-start.y)>=4;
         this.drawingClickConsumed = true; this.drawingClickStart = undefined;
         void this.drawingPosition(event.offsetX,event.offsetY,true,undefined,point=>{
-            // Resolving a click's final position is not a drag. Preserve handle/diamond selection.
+            // Resolve stationary clicks while preserving handle and diamond selection.
             if(point&&moved)this.mapViewState.drawingInput?.move(this.viewId,point,event.shiftKey);
             this.mapViewState.drawingInput?.up(this.viewId,point);this.drawingHeightStart=undefined;
         }).catch(error=>{this.drawingAcquisitionError(error);this.mapViewState.drawingInput?.cancel(this.viewId);});

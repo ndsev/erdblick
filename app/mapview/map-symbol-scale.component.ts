@@ -8,7 +8,6 @@ import {MapViewState} from "./mapview.state";
 @Component({
     selector: "map-symbol-scale",
     imports: [FormsModule, SliderModule],
-    styleUrl: "../scss/map-symbol-scale.component.scss",
     template: `
         <label [id]="inputId() + '-label'" [for]="inputId()" (click)="slider.sliderHandle?.nativeElement.focus()">
             Map symbol scale (all views)

@@ -1,3 +1,4 @@
+import type {GpuLabelReplacement} from './deck/gpu-scene.visualization';
 import type {DrawingPosition, DrawingHandle} from '../drawing/drawing.model';
 import { type PointCloudPolicy, pointCloudPolicySchema } from "./point-cloud-policy.model";
 import { Injectable } from "@angular/core";
@@ -132,7 +133,7 @@ export class MapViewService implements AppActionContributor {
         releaseInput(): void;
     }>();
     drawingInput?: {
-        labelReplacement?(viewId: string): import('./deck/gpu-scene.visualization').GpuLabelReplacement | undefined;
+        labelReplacement?(viewId: string): GpuLabelReplacement | undefined;
         configuration(viewId: string): {epoch:number;freehand?:boolean;active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; tolerance: number; excludeEditedObject?: boolean; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; fallbackHeight: number; snapEligible: boolean; handles: DrawingHandle[];
             heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
         placementHint?(message:string):void;

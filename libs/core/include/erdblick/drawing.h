@@ -184,7 +184,7 @@ std::string drawingEvaluate(std::string const& text);
 
 /** Horizontal WGS84 ellipsoidal distance in meters; boundary arguments are longitude/latitude. */
 double drawingDistance(double lon1, double lat1, double lon2, double lat2);
-/** Physical chord used only for pointer spacing and duplicate suppression, not path measurement. */
+/** Physical chord exclusively for pointer spacing and duplicate suppression. */
 double drawingPointDistance(double lon1, double lat1, double height1,
                             double lon2, double lat2, double height2);
 

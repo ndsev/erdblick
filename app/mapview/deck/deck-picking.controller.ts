@@ -392,8 +392,8 @@ export class DeckPicking {
         const deck = this.deck, scene = this.gpuScene, viewport = deck?.getViewports()[0];
         const layerIds = this.eligiblePickLayerIds("geometryPickEligible");
         if (!deck || !scene || !viewport || !layerIds.length) return {};
-        // Use the rendered camera, not the retained map camera. Pixel projection
-        // and origin also detect resizes/offset changes during a sample lookup.
+        // Use the rendered camera; pixel projection and origin also detect resize and offset
+        // changes during lookup.
         const viewportKey = (view?: Viewport) => view && `${view.x},${view.y}:${view.pixelProjectionMatrix.join(',')}`;
         const matrix = viewportKey(viewport);
         const owners = new Map<number, object>();

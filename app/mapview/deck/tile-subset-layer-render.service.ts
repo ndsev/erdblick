@@ -224,25 +224,55 @@ export class TileSubsetLayerRenderService implements OnDestroy {
     /** Notify views when the requested point-cloud sampling changes. */
     readonly pointCloudPolicyChanged = new Subject<void>();
     private readonly workerHeapBytes: number[] = [];
-    private readonly sampleQueries=new Map<string,{worker:number;resolve:(point:[number,number,number]|undefined)=>void;reject:(error:Error)=>void}>();
+    private readonly sampleQueries = new Map<
+        string,
+        {
+            worker: number;
+            resolve: (point: [number, number, number] | undefined) => void;
+            reject: (error: Error) => void;
+        }
+    >();
     /** Resolve one exact source sample on the render owner, reacquiring its immutable input when needed. */
-    pointCloudPoint(visualizationId:string,cacheKey:string,lookup:PointCloudSampleLookup,input:NonNullable<PointCloudSampleRequest['input']>):Promise<[number,number,number]|undefined>{
-        const index=this.pointCloudWorkerByVisualization.get(visualizationId);
-        if(index===undefined||!this.workers[index]||!this.catalogKeysByWorker[index]?.has(`${input.catalogRevision}:${input.mapId}`))return Promise.reject(new Error('Point-cloud source is not ready.'));
-        const reuse=this.workerInputKeys[index]===cacheKey&&!this.runningTaskIdByWorker[index];
-        const requestId=crypto.randomUUID();
+    pointCloudPoint(
+        visualizationId: string,
+        cacheKey: string,
+        lookup: PointCloudSampleLookup,
+        input: NonNullable<PointCloudSampleRequest['input']>
+    ): Promise<[number, number, number] | undefined> {
+        const index = this.pointCloudWorkerByVisualization.get(visualizationId);
+        if (
+            index === undefined ||
+            !this.workers[index] ||
+            !this.catalogKeysByWorker[index]?.has(`${input.catalogRevision}:${input.mapId}`)
+        )
+            return Promise.reject(new Error('Point-cloud source is not ready.'));
+        const reuse = this.workerInputKeys[index] === cacheKey && !this.runningTaskIdByWorker[index];
+        const requestId = crypto.randomUUID();
         // A queued normal render must not reuse memory that this request can replace.
-        this.workerInputKeys[index]=undefined;
-        return new Promise((resolve,reject)=>{
-            this.sampleQueries.set(requestId,{worker:index,resolve,reject});
-            try{this.workers[index]!.postMessage({type:'PointCloudSampleRequest',requestId,cacheKey,lookup,...(reuse?{}:{input})} satisfies PointCloudSampleRequest);}
-            catch(error){this.sampleQueries.delete(requestId);reject(error instanceof Error?error:new Error(String(error)));}
+        this.workerInputKeys[index] = undefined;
+        return new Promise((resolve, reject) => {
+            this.sampleQueries.set(requestId, {worker: index, resolve, reject});
+            try {
+                this.workers[index]!.postMessage({
+                    type: 'PointCloudSampleRequest',
+                    requestId,
+                    cacheKey,
+                    lookup,
+                    ...(reuse ? {} : {input})
+                } satisfies PointCloudSampleRequest);
+            } catch (error) {
+                this.sampleQueries.delete(requestId);
+                reject(error instanceof Error ? error : new Error(String(error)));
+            }
         });
     }
-    private pointCloudResult(index:number,result:PointCloudSampleResult):void{
-        const query=this.sampleQueries.get(result.requestId);if(!query||query.worker!==index)return;
-        this.sampleQueries.delete(result.requestId);this.workerInputKeys[index]=result.cacheKey;
-        if(result.error)query.reject(new Error(result.error));else query.resolve(result.position);
+    private pointCloudResult(index: number, result: PointCloudSampleResult): void {
+        const query = this.sampleQueries.get(result.requestId);
+        if (!query || query.worker !== index) return;
+        this.sampleQueries.delete(result.requestId);
+        this.workerInputKeys[index] = result.cacheKey;
+        if (result.error) query.reject(new Error(result.error));
+        else query.resolve(result.position);
     }
     private readonly workerInputKeys: Array<string | undefined> = [];
     private readonly pointCloudWorkerByVisualization = new Map<string, number>();

@@ -220,13 +220,19 @@ export async function navigateToArea(page: Page, lon: number, lat: number, level
     await jumpToWGS84.click({ force: true });
 }
 
+/** Open Maps with the control exposed by the current menu layout. */
 export async function openLayerDialog(page: Page): Promise<void> {
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
-    const toolbarButton = page.getByTestId('maps-toggle').getByRole('button');
-    await expect(toolbarButton).toBeVisible();
-    const openButton = page.getByRole('button', {name: 'Open maps configuration panel', exact: true});
-    if (await openButton.isVisible()) {
-        await openButton.click();
+    if (!(await dialog.isVisible())) {
+        const mainBar = page.locator('.main-bar').first();
+        const navigation = mainBar.getByRole('button', {name: 'Navigation', exact: true});
+        if (await navigation.isVisible()) {
+            const maps = mainBar.getByRole('menuitem', {name: /Maps$/});
+            if (!(await maps.isVisible())) await navigation.click();
+            await maps.click();
+        } else {
+            await page.getByRole('button', {name: 'Open maps configuration panel', exact: true}).click();
+        }
     }
     await expect(dialog).toBeVisible();
 }
