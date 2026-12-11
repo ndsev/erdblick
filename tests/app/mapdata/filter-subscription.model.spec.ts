@@ -66,6 +66,19 @@ function acceptedInstall(valueVersion = 1) {
 describe("FilterSubscriptionRef", () => {
     afterEach(() => vi.restoreAllMocks());
 
+    it("refreshes viewport-dependent local decorations without changing object coverage", () => {
+        const owner={updateFilterSubscription:vi.fn(),releaseFilterSubscription:vi.fn()};
+        const partitions=[objectPartition('0')];
+        const drawingViewport={west:0,south:0,width:1,height:1,metersPerPixel:10,measurementBasis:'ground' as const};
+        const ref=new FilterSubscriptionRef(owner,'local',definition(),{partitions,drawingViewport},{onTile:acceptedInstall()});
+        ref.setCoverage({partitions,drawingViewport:{...drawingViewport}});
+        expect(ref.generation).toBe(1);expect(owner.updateFilterSubscription).not.toHaveBeenCalled();
+        ref.setCoverage({partitions,drawingViewport:{...drawingViewport,west:40,metersPerPixel:1}});
+        expect(ref.generation).toBe(2);
+        expect(ref.requestJson()).toMatchObject({partitions,drawingViewport:{west:40,metersPerPixel:1}});
+        expect(owner.updateFilterSubscription).toHaveBeenCalledWith(ref,true);
+    });
+
     it("projects only pending outputs while keeping priorities and roots aligned", () => {
         const updateFilterSubscription = vi.fn();
         const onTile = acceptedInstall();

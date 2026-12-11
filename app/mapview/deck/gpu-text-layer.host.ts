@@ -22,7 +22,7 @@ import {
     GpuLabelSizeUnit,
     GpuLabelWordBreak
 } from "./gpu-render-packet.model";
-import type {GpuScene, GpuSceneLabel} from "./gpu-scene.visualization";
+import type {GpuScene, GpuSceneLabel, GpuLabelReplacement} from "./gpu-scene.visualization";
 
 const NO_DEPTH_PARAMETERS = {
     depthCompare: "always",
@@ -46,6 +46,7 @@ interface GpuTextBucket {
     pickable: boolean;
     background: boolean;
     collision: boolean;
+    collisionPadding: number;
     fontFamily: string;
     fontWeight: number;
     sizeUnits: "pixels" | "meters" | "common";
@@ -67,6 +68,8 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
     scene: GpuScene;
     flattenZ: boolean;
     drillPickEligible?: boolean;
+    presentationDomain?: "map" | "drawing";
+    labelReplacement?: () => GpuLabelReplacement | undefined;
 }> {
     static override layerName = "GpuTextLayerHost";
 
@@ -97,7 +100,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
 
     /** Materialize one TextLayer per low-cardinality compatibility key, never per tile. */
     override renderLayers(): TextLayer<GpuTextDatum>[] {
-        return this.buckets(this.props.scene.labels())
+        return this.buckets(this.props.scene.labels(this.props.presentationDomain ?? "map", this.props.labelReplacement?.()))
             .sort((left, right) => left.styleOrder - right.styleOrder ||
                 left.renderOrder - right.renderOrder ||
                 left.key.localeCompare(right.key))
@@ -120,9 +123,9 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 getAlignmentBaseline: (label: GpuTextDatum) => label.alignmentBaseline < 0
                     ? "top"
                     : label.alignmentBaseline > 0 ? "bottom" : "center",
-                getBackgroundColor: (label: GpuTextDatum) => label.backgroundColor,
+                getBackgroundColor: (label: GpuTextDatum) => bucket.background ? label.backgroundColor : [0, 0, 0, 0],
                 getBorderColor: (label: GpuTextDatum) => label.borderColor,
-                getBorderWidth: (label: GpuTextDatum) => label.borderWidth,
+                getBorderWidth: (label: GpuTextDatum) => bucket.background ? label.borderWidth : 0,
                 sizeUnits: bucket.sizeUnits,
                 sizeScale: bucket.sizeScale,
                 sizeMinPixels: bucket.sizeMinPixels,
@@ -131,7 +134,10 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 fontWeight: bucket.fontWeight,
                 lineHeight: bucket.lineHeight,
                 billboard: bucket.billboard,
-                background: bucket.background,
+                // CollisionFilter samples the geographic anchor, which may sit outside
+                // an offset label. A transparent background also gives unboxed labels
+                // a solid collision footprint (spaces between glyphs must not be holes).
+                background: bucket.background || bucket.collision,
                 backgroundPadding: bucket.backgroundPadding,
                 backgroundBorderRadius: bucket.backgroundBorderRadius,
                 outlineColor: bucket.outlineColor,
@@ -152,9 +158,17 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 ],
                 getZIndexOffset: (label: GpuTextDatum) => label.zIndexOffset,
                 collisionEnabled: bucket.collision,
-                collisionGroup: `${this.props.id}-labels`,
+                collisionGroup: `gpu-scene-${this.props.scene.generation}-labels`,
                 getCollisionPriority: (label: GpuTextDatum) =>
                     label.collisionPriority,
+                // Extension props must be set on TextLayer: Deck forwards them
+                // after _subLayerProps, overriding a background-only assignment.
+                collisionTestProps: bucket.collision ? {
+                    padding: bucket.backgroundPadding.map(value => value + bucket.collisionPadding),
+                    borderRadius: 0
+                } : {},
+                _subLayerProps: !bucket.background && bucket.collision
+                    ? {background: {parameters: NO_DEPTH_PARAMETERS}} : {},
                 characterSet: "auto",
                 parameters: bucket.depthTest ? {} : NO_DEPTH_PARAMETERS,
                 pickable: bucket.pickable,
@@ -230,6 +244,7 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                     pickable,
                     background,
                     collision,
+                    collisionPadding: 3,
                     fontFamily: label.fontFamily,
                     fontWeight: label.fontWeight,
                     sizeUnits,
@@ -247,6 +262,10 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
                 };
                 result.set(key, bucket);
             }
+            // Radial padding also covers rotated text and non-centred anchors. It
+            // applies only to Deck's collision pass, never to the visible rectangle.
+            bucket.collisionPadding = Math.max(bucket.collisionPadding,
+                Math.hypot(...label.pixelOffset) + 3);
             bucket.data.push({
                 ...label,
                 zIndexOffset: (zRank.get(label.zIndex) ?? 0) * zStep
@@ -289,7 +308,8 @@ export class GpuTextLayerHost extends CompositeLayer<LayerProps & {
 export function isDeckScreenOverlayLayer(layer: Layer): boolean {
     // A depth-tested preview must draw into the scene while the bridge/terrain depth is present.
     if (layer.id === VERTEX_HOVER_LAYER_ID) return layer.props.parameters?.depthCompare === "always";
-    return layer instanceof GpuTextLayerHost || layer instanceof TextLayer;
+    return layer instanceof GpuTextLayerHost || layer instanceof TextLayer ||
+        (layer.props as {drawingPass?: string}).drawingPass === "labels";
 }
 
 /**
@@ -352,12 +372,16 @@ export class DeckScreenOverlayService implements Effect {
 export function createGpuTextLayerHost(
     id: string,
     scene: GpuScene,
-    flattenZ: boolean
+    flattenZ: boolean,
+    presentationDomain: "map" | "drawing" = "map",
+    labelReplacement?: () => GpuLabelReplacement | undefined
 ): GpuTextLayerHost {
     return new GpuTextLayerHost({
         id,
         data: [],
         scene,
+        presentationDomain,
+        labelReplacement,
         flattenZ,
         // Deck evaluates layerFilter against the root composite layer. Keep
         // the host pickable so its eligible TextLayer children participate in

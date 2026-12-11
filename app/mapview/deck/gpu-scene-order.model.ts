@@ -197,6 +197,7 @@ export interface GpuLookupUpdate {
 interface SharedOrder {
   key: string;
   entry: GpuZIndexEntryView;
+  domain: "map" | "drawing";
   slot: number;
   references: number;
   published?: Float32Array;
@@ -261,25 +262,25 @@ export class GpuSceneOrder {
   private needsRanking = false;
 
   /** Reserve references when a complete contribution replaces its predecessor. */
-  add(firstSlot: number, entries: readonly GpuZIndexEntryView[]): void {
+  add(firstSlot: number, entries: readonly GpuZIndexEntryView[], domain: "map" | "drawing" = "map"): void {
     if (this.contributions.has(firstSlot)) {
       throw new Error("GPU order address range is already active.");
     }
     // Only count new distinct orders if the upper bound could exhaust R32F.
     // Reject the entire addition before taking references to an earlier entry.
     if (this.orders.size + entries.length > MAX_ORDER_COUNT) {
-      const newKeys = new Set(entries.map(zIndexOrderSignature).filter(key => !this.orders.has(key)));
+      const newKeys = new Set(entries.map(entry => domain + ":" + zIndexOrderSignature(entry)).filter(key => !this.orders.has(key)));
       if (this.orders.size + newKeys.size > MAX_ORDER_COUNT) {
         throw new Error("GPU scene exhausted its exact order addresses.");
       }
     }
     const addresses = new Float32Array(entries.length);
     for (const [index, entry] of entries.entries()) {
-      const key = zIndexOrderSignature(entry);
+      const key = domain + ":" + zIndexOrderSignature(entry);
       let order = this.orders.get(key);
       if (!order) {
         const slot = this.freeSlots.pop() ?? this.slots.length;
-        order = { key, entry, slot, references: 0 };
+        order = { key, entry, domain, slot, references: 0 };
         this.orders.set(key, order);
         this.slots[slot] = order;
         this.needsRanking = true;
@@ -331,6 +332,7 @@ export class GpuSceneOrder {
     }
     this.needsRanking = false;
     const { allocations, step, groups } = layoutFor(this.orders.values());
+    const hasDrawings = [...this.orders.values()].some(order => order.domain === "drawing");
     for (const order of this.orders.values()) {
       const { entry } = order;
       const authored = Number.isFinite(entry.value);
@@ -338,7 +340,10 @@ export class GpuSceneOrder {
       const allocation = allocations.get(value)!;
       // The low tie bits contain the native renderer's Morton tile phase.
       const tie = authored ? entry.tieBreaker & (allocation.tieBucketCount - 1) : 0;
-      const depth = Math.fround((allocation.firstSlot + tie) * step);
+      const rankDepth = (allocation.firstSlot + tie) * step;
+      const depth = Math.fround(hasDrawings
+        ? rankDepth / 2 + (order.domain === "drawing" ? MAX_LOCAL_CLIP_SPACE_BIAS / 2 : 0)
+        : rankDepth);
       const group = groups.get(entry.semanticGroup);
       const groupId = group?.id ?? 0;
       const groupDepth = group?.depths.get(value) ?? 0;

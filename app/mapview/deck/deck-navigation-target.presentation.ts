@@ -4,12 +4,10 @@
  * calculations stay beside the DOM presentation that uses them.
  */
 import type {WebMercatorViewport} from "@deck.gl/core";
-import {addMetersToLngLat} from "@math.gl/web-mercator";
 
 import type {
     NavigationAnchor,
     NavigationScreenPosition,
-    NavigationSurfaceNormal,
     NavigationVisualTarget
 } from "./navigation/feature-navigation.model";
 import {longitudeInNearestWorld} from "./navigation/web-mercator-feature-navigation.adapter";
@@ -106,15 +104,7 @@ export class NavigationTargetOverlay {
     }
 }
 
-/**
- * Projects a fixed-size ring into the target's surface plane.
- *
- * For an oriented surface, the local tangent basis is projected with deck's
- * active viewport and normalized by its largest singular value. The major
- * radius is therefore exactly eight CSS pixels while the minor radius retains
- * the correct perspective foreshortening. Targets without a surface normal use
- * a screen-facing circle.
- */
+/** Project a physical target to a screen-facing ring with a fixed CSS-pixel radius. */
 export function projectNavigationTarget(
     target: NavigationVisualTarget,
     viewport: WebMercatorViewport,
@@ -131,114 +121,18 @@ export function projectNavigationTarget(
     }
     const projectedCenter = targetInfo.projectedPosition;
     const center: NavigationScreenPosition = [projectedCenter[0], projectedCenter[1]];
-    const projectedBasis = target.surfaceNormal
-        ? surfacePlaneScreenBasis(position, target.surfaceNormal, viewport)
-        : null;
-    const first: NavigationScreenPosition = projectedBasis?.[0] ?? [TARGET_RADIUS_PX, 0];
-    const second: NavigationScreenPosition = projectedBasis?.[1] ?? [0, TARGET_RADIUS_PX];
+    const radius = TARGET_RADIUS_PX * symbolScale;
     const ring: NavigationScreenPosition[] = [];
     for (let index = 0; index < TARGET_RING_SEGMENTS; ++index) {
         const angle = index / TARGET_RING_SEGMENTS * Math.PI * 2;
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);
         ring.push([
-            center[0] + symbolScale * (first[0] * cos + second[0] * sin),
-            center[1] + symbolScale * (first[1] * cos + second[1] * sin)
+            center[0] + radius * cos,
+            center[1] + radius * sin
         ]);
     }
     return {center, ring};
-}
-
-/** Returns two projected tangent-plane axes normalized to a fixed major radius. */
-function surfacePlaneScreenBasis(
-    position: NavigationAnchor,
-    normal: NavigationSurfaceNormal,
-    viewport: WebMercatorViewport
-): [NavigationScreenPosition, NavigationScreenPosition] | null {
-    const basis = targetPlaneBasis(normal);
-    if (!basis) {
-        return null;
-    }
-    const center = viewport.project(position);
-    const firstPoint = viewport.project(offsetAnchor(position, basis[0]));
-    const secondPoint = viewport.project(offsetAnchor(position, basis[1]));
-    const first: NavigationScreenPosition = [
-        firstPoint[0] - center[0],
-        firstPoint[1] - center[1]
-    ];
-    const second: NavigationScreenPosition = [
-        secondPoint[0] - center[0],
-        secondPoint[1] - center[1]
-    ];
-    const scale = largestSingularValue(first, second);
-    if (!Number.isFinite(scale) || scale <= 1e-6) {
-        return null;
-    }
-    const factor = TARGET_RADIUS_PX / scale;
-    return [
-        [first[0] * factor, first[1] * factor],
-        [second[0] * factor, second[1] * factor]
-    ];
-}
-
-/** Returns two orthonormal east/north/up axes spanning a surface plane. */
-function targetPlaneBasis(
-    normal: NavigationSurfaceNormal
-): [NavigationSurfaceNormal, NavigationSurfaceNormal] | null {
-    const normalLength = Math.hypot(normal[0], normal[1], normal[2]);
-    if (!Number.isFinite(normalLength) || normalLength <= 1e-6) {
-        return null;
-    }
-    const unitNormal: NavigationSurfaceNormal = [
-        normal[0] / normalLength,
-        normal[1] / normalLength,
-        normal[2] / normalLength
-    ];
-    const reference: NavigationSurfaceNormal = Math.abs(unitNormal[2]) < 0.9
-        ? [0, 0, 1]
-        : [1, 0, 0];
-    const first: NavigationSurfaceNormal = [
-        reference[1] * unitNormal[2] - reference[2] * unitNormal[1],
-        reference[2] * unitNormal[0] - reference[0] * unitNormal[2],
-        reference[0] * unitNormal[1] - reference[1] * unitNormal[0]
-    ];
-    const firstLength = Math.hypot(first[0], first[1], first[2]);
-    if (!Number.isFinite(firstLength) || firstLength <= 1e-6) {
-        return null;
-    }
-    first[0] /= firstLength;
-    first[1] /= firstLength;
-    first[2] /= firstLength;
-    const second: NavigationSurfaceNormal = [
-        unitNormal[1] * first[2] - unitNormal[2] * first[1],
-        unitNormal[2] * first[0] - unitNormal[0] * first[2],
-        unitNormal[0] * first[1] - unitNormal[1] * first[0]
-    ];
-    return [first, second];
-}
-
-/** Returns the largest singular value of a two-axis screen-space transform. */
-function largestSingularValue(
-    first: NavigationScreenPosition,
-    second: NavigationScreenPosition
-): number {
-    const firstSquared = first[0] ** 2 + first[1] ** 2;
-    const secondSquared = second[0] ** 2 + second[1] ** 2;
-    const dot = first[0] * second[0] + first[1] * second[1];
-    const largestEigenvalue = 0.5 * (
-        firstSquared + secondSquared
-        + Math.sqrt((firstSquared - secondSquared) ** 2 + 4 * dot ** 2)
-    );
-    return Math.sqrt(Math.max(0, largestEigenvalue));
-}
-
-/** Applies one local east/north/up metre offset to a WGS84 position. */
-function offsetAnchor(
-    position: NavigationAnchor,
-    offset: NavigationSurfaceNormal
-): NavigationAnchor {
-    const result = addMetersToLngLat(position, offset);
-    return [result[0], result[1], result[2]];
 }
 
 /** Serializes a closed screen-space polyline for the SVG target ring. */

@@ -1,3 +1,4 @@
+import type {PointCloudSampleRange,PointCloudSampleLookup} from './tile-subset-layer-render.worker.protocol';
 /**
  * Retained render contributions and their GPU representation for one scene.
  * The current Deck view owns the scene lifetime; contribution replacement
@@ -5,7 +6,8 @@
  */
 import { Texture, type Device } from "@luma.gl/core";
 import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.model";
-import { featurePickIdentityKey, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
+import { featurePickIdentityKey, stripFeatureInspectionTarget, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
+import { sipHash64Hex } from "../../utils/hash.util";
 import {
     GpuMaterialFlag,
     GpuRenderPacketView,
@@ -51,9 +53,12 @@ interface ContributionEntry {
 interface InstalledSpan {
   store: GpuPrimitiveStore;
   range: GpuRecordRange;
+  sourceFirstRecord:number;
+  sourceMaterialKey:string;
 }
 
 interface InstalledContribution {
+  presentationDomain: GpuPresentationDomain;
   identity: string;
   revision: number;
   contributionSlot: number;
@@ -71,6 +76,9 @@ interface InstalledContribution {
   resolvedPickIndices: number[];
   /** Targets whose marker, label and other matching rows have all been looked up in this revision. */
   indexedInteractionTargets?: Set<string>;
+  snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
 }
@@ -94,6 +102,7 @@ interface StagedRender {
 }
 
 interface ReservedContribution {
+  presentationDomain: GpuPresentationDomain;
   identity: string;
   key: bigint;
   slot: number;
@@ -101,6 +110,9 @@ interface ReservedContribution {
   revision: number;
   mapTileKey: string;
   styleOrder: number;
+  snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
   installed: boolean;
@@ -122,10 +134,14 @@ export interface GpuSceneRenderReservation {
 
 /** One independently replaceable subset/style input prepared for a render task. */
 export interface GpuSceneContributionInput {
+  presentationDomain?: GpuPresentationDomain;
   identity: string;
   mapTileKey: string;
   styleOrder: number;
   lod: number;
+  snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick?: GpuScenePickResolver;
   findPickReferences?: GpuScenePickFinder;
 }
@@ -158,8 +174,15 @@ const NO_PICK_REFERENCES: GpuScenePickFinder = () => [];
 
 /** Deck text datum retained outside the direct vector-buffer upload path. */
 export interface GpuSceneLabel extends GpuLabelRecordView {
+  presentationDomain?: GpuPresentationDomain;
   globalPickIndex: number | null;
   styleOrder: number;
+}
+
+/** A transient contribution replaces one accepted feature's text in this view. */
+export interface GpuLabelReplacement {
+  target: TileFeatureId;
+  previewMapTileKey: string;
 }
 
 /** Small result returned after atomically installing a validated packet. */
@@ -194,6 +217,7 @@ export interface GpuSceneSnapshot {
 
 /** One persistent primitive/material buffer consumed by the vector layer. */
 export interface GpuSceneMaterialStore {
+  presentationDomain?: GpuPresentationDomain;
   kind: number;
   flags: number;
   styleOrder: number;
@@ -203,6 +227,9 @@ export interface GpuSceneMaterialStore {
   atlasPage: number;
   store: GpuPrimitiveStore;
 }
+
+/** Browser presentation ownership; packet/model formats remain unchanged. */
+export type GpuPresentationDomain = "map" | "drawing";
 
 /** One exact semantic scene object selected for a transient GPU mask. */
 export interface GpuSceneInteractionPick {
@@ -506,6 +533,7 @@ export class GpuScene {
       kind: number;
       flags: number;
       styleOrder: number;
+      presentationDomain: GpuPresentationDomain;
       renderOrder: number;
       stride: number;
       glowColor: [number, number, number, number];
@@ -668,6 +696,8 @@ export class GpuScene {
           revision: entry.expectedRevision,
           mapTileKey: input.mapTileKey,
           styleOrder: input.styleOrder,
+          presentationDomain: input.presentationDomain ?? "map",
+          snapGeometry: input.snapGeometry,cloudRanges:input.cloudRanges,cloudPoint:input.cloudPoint,
           resolvePick: input.resolvePick ?? NO_RESOLVED_PICK,
           findPickReferences: input.findPickReferences ?? NO_PICK_REFERENCES,
           installed: false,
@@ -829,6 +859,7 @@ export class GpuScene {
               activationToken: descriptor.activationToken,
               mapTileKey: reserved.mapTileKey,
               styleOrder: reserved.styleOrder,
+              presentationDomain: reserved.presentationDomain,
               lod: entry.lod,
               origin,
               spans: [],
@@ -838,6 +869,7 @@ export class GpuScene {
               labels: [],
               pickTables: [],
               resolvedPickIndices: [],
+              snapGeometry: reserved.snapGeometry,cloudRanges:reserved.cloudRanges,cloudPoint:reserved.cloudPoint,
               resolvePick: reserved.resolvePick,
               findPickReferences: reserved.findPickReferences,
             },
@@ -853,7 +885,7 @@ export class GpuScene {
         }
         for (const span of descriptor.spans) {
           const stream = packet.streams[span.streamIndex];
-          const store = this.storeFor(stream, reserved.styleOrder);
+          const store = this.storeFor(stream, reserved.styleOrder, reserved.presentationDomain);
           const previousBufferRevision = store.bufferRevision;
           const range = store.allocate(span.recordCount);
           if (store.bufferRevision !== previousBufferRevision) {
@@ -864,7 +896,8 @@ export class GpuScene {
             this._revision += 1;
             this.requestRedraw("GPU material buffer replaced");
           }
-          item.installed.spans.push({ store, range });
+          const sourceFirstRecord=item.installed.spans.filter(span=>span.store===store).reduce((sum,span)=>sum+span.range.recordCount,0);
+          item.installed.spans.push({store,range,sourceFirstRecord,sourceMaterialKey:stream.materialKey.toString()});
           const firstByte = span.firstRecord * stream.recordStride;
           store.write(
             range,
@@ -956,6 +989,7 @@ export class GpuScene {
         item.installed.labels = item.labels.map((label) => ({
           ...label,
           styleOrder: item.reserved.styleOrder,
+          presentationDomain: item.reserved.presentationDomain,
           globalPickIndex:
             item.installed.pickingRange &&
             label.localPickIndex < item.installed.pickingRange.recordCount
@@ -969,7 +1003,7 @@ export class GpuScene {
         // Take the new references first. Identical orders survive a tile refresh
         // even when that tile was their only owner.
         if (item.installed.zIndexRange) {
-          this.sceneOrder.add(item.installed.zIndexRange.firstRecord, item.installed.zIndices);
+          this.sceneOrder.add(item.installed.zIndexRange.firstRecord, item.installed.zIndices, item.installed.presentationDomain);
         }
         const previous = item.entry.active;
         if (previous) {
@@ -1159,10 +1193,77 @@ export class GpuScene {
     }
   }
 
+  /** Original subset geometry from the still-installed owner; no requests or stylized offsets. */
+  snapGeometry(globalPickIndex: number): string {
+    const owned = this.ownedSnapPick(globalPickIndex);
+    return owned?.installed.snapGeometry?.(owned.record) ?? '{"parts":[],"surface":false,"surfaceHasHeight":false}';
+  }
+
+  /** Small material windows for a second, sample-ordinal pick pass. */
+  cloudSampleStores(globalPickIndex:number):{key:bigint;first:number;end:number}[]{
+    const owned=this.ownedSnapPick(globalPickIndex);if(!owned)return [];
+    const ranges=owned.installed.cloudRanges?.().filter(range=>range.channelOrdinal===owned.record.channelOrdinal&&range.entryOrdinal===owned.record.entryOrdinal&&range.endpointRole===owned.record.endpointRole)??[];
+    const stores=new Map<bigint,{key:bigint;first:number;end:number}>();
+    for(const span of owned.installed.spans){
+      if(!ranges.some(range=>range.materialKey===span.sourceMaterialKey&&range.firstRecord<span.sourceFirstRecord+span.range.recordCount&&range.firstRecord+range.recordCount>span.sourceFirstRecord))continue;
+      const key=span.store.materialKey,previous=stores.get(key),first=span.range.firstRecord,end=first+span.range.recordCount;
+      stores.set(key,{key,first:Math.min(previous?.first??first,first),end:Math.max(previous?.end??end,end)});
+    }
+    return [...stores.values()];
+  }
+
+  /** Resolve one GPU ordinal against the still-installed contribution and source generation. */
+  async cloudSample(
+    globalPickIndex: number,
+    materialKey: bigint,
+    record: number
+  ): Promise<[number, number, number] | undefined> {
+    const owned = this.ownedSnapPick(globalPickIndex);
+    if (!owned) return undefined;
+    const span = owned.installed.spans.find(
+      span =>
+        span.store.materialKey === materialKey &&
+        record >= span.range.firstRecord &&
+        record < span.range.firstRecord + span.range.recordCount
+    );
+    if (!span) return undefined;
+    const sourceRecord = span.sourceFirstRecord + record - span.range.firstRecord;
+    const range = owned.installed
+      .cloudRanges?.()
+      .find(
+        range =>
+          range.materialKey === span.sourceMaterialKey &&
+          range.channelOrdinal === owned.record.channelOrdinal &&
+          range.entryOrdinal === owned.record.entryOrdinal &&
+          range.endpointRole === owned.record.endpointRole &&
+          sourceRecord >= range.firstRecord &&
+          sourceRecord < range.firstRecord + range.recordCount
+      );
+    if (!range) return undefined;
+    const position = await owned.installed.cloudPoint?.({
+      ...range,
+      ordinal: sourceRecord - range.firstRecord
+    });
+    return this.ownedSnapPick(globalPickIndex)?.installed === owned.installed ? position : undefined;
+  }
+
+  /**
+   * Key snap geometry by immutable publication identity so it survives unrelated preview updates.
+   */
+  snapGeometryOwner(globalPickIndex: number): object | undefined {
+    return this.ownedSnapPick(globalPickIndex)?.installed;
+  }
+
+  /** Retired buffers can outlive their logical source until the next GPU publication. */
+  private ownedSnapPick(index: number): OwnedPackedPick | undefined {
+    const owned=this.ownedPackedPick(index);
+    return owned && this.contributionByIdentity.get(owned.installed.identity)?.active===owned.installed ? owned : undefined;
+  }
+
   /** Return the authored z-index and fixed primitive pass of one rendered pick. */
   pickOrder(
     globalPickIndex: number,
-  ): { zIndex: number; primitiveOrder: number; styleOrder: number } | undefined {
+  ): { zIndex: number; primitiveOrder: number; styleOrder: number; presentationOrder?: number } | undefined {
     const owned = this.ownedPackedPick(globalPickIndex);
     if (!owned) {
       return undefined;
@@ -1182,6 +1283,7 @@ export class GpuScene {
       zIndex: Number.isFinite(zIndex) ? (zIndex === 0 ? 0 : zIndex) : 0,
       primitiveOrder: record.presentationPrimitiveOrder,
       styleOrder: installed.styleOrder,
+      ...(installed.presentationDomain === "drawing" ? {presentationOrder: 1} : {}),
     };
   }
 
@@ -1380,15 +1482,39 @@ export class GpuScene {
     }
   }
 
-  /** Return all active labels as one logical snapshot for the bounded TextLayer host. */
-    labels(): GpuSceneLabel[] {
+  private readonly labelExclusions = new WeakMap<InstalledContribution, {featureId: string; indices: Set<number>}>();
+
+  /** Resolve one replacement per accepted contribution, never once per pointer/preview revision. */
+  private excludedLabels(active: InstalledContribution, target: TileFeatureId): Set<number> {
+    let cached = this.labelExclusions.get(active);
+    if (cached?.featureId !== target.featureId) {
+      const indices = new Set<number>();
+      // Resolve decorations through attribute-validity picks. Decode accepted labels once and reuse
+      // the set across preview revisions.
+      for (const label of active.labels) {
+        const index = label.globalPickIndex;
+        if (index !== null && this.scenePick(index)?.featureIds.some(id =>
+          typeof id === 'string' && stripFeatureInspectionTarget(id) === target.featureId)) indices.add(index);
+      }
+      cached = {featureId: target.featureId, indices};
+      this.labelExclusions.set(active, cached);
+    }
+    return cached.indices;
+  }
+
+  /** One snapshot replaces accepted text only while its preview is actually admitted. */
+    labels(domain?: GpuPresentationDomain, replacement?: GpuLabelReplacement): GpuSceneLabel[] {
         const result: GpuSceneLabel[] = [];
+        const replacing = replacement && [...this.contributionByIdentity.values()].some(entry =>
+            entry.active?.mapTileKey === replacement.previewMapTileKey && (!domain || entry.active.presentationDomain === domain));
         for (const entry of this.contributionByIdentity.values()) {
             const active = entry.active;
-            if (active) {
+            if (active && (!domain || active.presentationDomain === domain)) {
+                const excluded = replacing && active.mapTileKey === replacement.target.mapTileKey
+                    ? this.excludedLabels(active, replacement.target) : undefined;
                 result.push(
                     ...active.labels.filter(
-                        (label) => label.minLod <= Math.ceil(active.lod),
+                        (label) => label.minLod <= Math.ceil(active.lod) && !excluded?.has(label.globalPickIndex ?? -1),
                     ),
                 );
             }
@@ -1521,14 +1647,16 @@ export class GpuScene {
   }
 
   /** Expose live material stores and immutable layouts to the vector layer. */
-  materialStores(): readonly GpuSceneMaterialStore[] {
+  materialStores(domain?: GpuPresentationDomain): readonly GpuSceneMaterialStore[] {
     const result: GpuSceneMaterialStore[] = [];
     for (const [materialKey, store] of this.storesByMaterial) {
       const layout = this.streamLayoutByMaterial.get(materialKey);
       if (!layout) {
         throw new Error("GPU material store has no stream layout.");
       }
+      if (domain && layout.presentationDomain !== domain) continue;
       result.push({
+        presentationDomain: layout.presentationDomain,
         kind: layout.kind,
         flags: layout.flags,
         styleOrder: layout.styleOrder,
@@ -1607,6 +1735,7 @@ export class GpuScene {
   private storeFor(
     stream: GpuRenderPacketView["streams"][number],
     styleOrder: number,
+    presentationDomain: GpuPresentationDomain,
   ): GpuPrimitiveStore {
     if (
       !Number.isSafeInteger(styleOrder) ||
@@ -1619,7 +1748,10 @@ export class GpuScene {
     // order is a separate bounded draw bucket: unlike tiles, it must remain a
     // model boundary because no-depth and translucent records cannot recover
     // authored paint order from clip-space bias alone.
-    const drawMaterialKey = (stream.materialKey << 32n) | BigInt(styleOrder);
+    // A physical store cannot mix records consumed by different visible hosts.
+    // The additional bit is browser-local, above the native uint64 material key.
+    const drawMaterialKey = (stream.materialKey << 32n) | BigInt(styleOrder) |
+      (presentationDomain === "drawing" ? 1n << 96n : 0n);
     const existingLayout = this.streamLayoutByMaterial.get(drawMaterialKey);
     if (
       existingLayout &&
@@ -1649,6 +1781,7 @@ export class GpuScene {
         kind: stream.kind,
         flags: stream.flags,
         styleOrder,
+        presentationDomain,
         renderOrder: stream.renderOrder,
         stride: stream.recordStride,
         glowColor: [...stream.glowColor],

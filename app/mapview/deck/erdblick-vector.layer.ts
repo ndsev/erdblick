@@ -288,12 +288,14 @@ export interface ErdblickVectorPickObject {
 
 /** Stable layer shell around one view-owned persistent GPU scene. */
 export type ErdblickVectorLayerProps = LayerProps & {
+  presentationDomain?: "map" | "drawing";
   scene: GpuScene;
   flattenZ: boolean;
   primitiveKinds?: readonly GpuPrimitiveKind[];
   sharedDisabledPickIndices?: Set<number>;
   drillPickEligible?: boolean;
   navigationAnchorEligible?: boolean;
+  geometryPickEligible?: "source" | "surface";
   markerAnchorEligible?: boolean;
   renderMode?: ErdblickVectorRenderMode;
   minimumStyleOrder?: number;
@@ -328,6 +330,8 @@ function sameSceneShaderProps(
     left.flattenZ === right.flattenZ &&
     left.primitiveDepthBias === right.primitiveDepthBias &&
     left.semanticRole === right.semanticRole &&
+    left.samplePick === right.samplePick &&
+    left.sampleBase === right.sampleBase &&
     left.disabledPickIndices.length === right.disabledPickIndices.length &&
     left.disabledPickIndices.every(
       (value, index) => value === right.disabledPickIndices[index],
@@ -683,6 +687,13 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
       props.sharedDisabledPickIndices ?? new Set<number>();
   }
 
+  private samplePick?:{key:bigint;index:number;base:number};
+  /** Scope a synchronous Deck pick to one material and one semantic cloud entry. */
+  setSamplePick(value?:{key:bigint;index:number;base:number}):void{
+    this.samplePick=value;this.sceneShaderProps=null;this.sceneShaderPropsRevision++;
+    this.bindSceneShaderProps();
+  }
+
   /** Disable Deck's geometry-sized attribute manager; scene buffers are authoritative. */
   protected override _getAttributeManager(): null {
     return null;
@@ -790,6 +801,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
     for (const item of [...this.materialModels.values()].sort(
       compareMaterialModels,
     )) {
+      if (this.samplePick&&item.source.store.materialKey!==this.samplePick.key)continue;
       if (item.source.store.presentedHighWaterRecord <= 0) {
         continue;
       }
@@ -857,6 +869,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
       primitiveDepthBias: 0,
       semanticRole: 0,
       disabledPickIndices: [...this.disabledPickIndices],
+      samplePick:this.samplePick?.index??-1,sampleBase:this.samplePick?.base??0,
     };
     if (!sameSceneShaderProps(this.sceneShaderProps, next)) {
       this.sceneShaderProps = next;
@@ -874,7 +887,7 @@ export class ErdblickVectorLayer extends Layer<ErdblickVectorLayerProps> {
       return;
     }
     const desired = new Set<bigint>();
-    for (const source of this.props.scene.materialStores()) {
+    for (const source of this.props.scene.materialStores(this.props.presentationDomain)) {
       if (!this.acceptsRenderMode(source.flags)) {
         continue;
       }
@@ -1262,6 +1275,7 @@ export function createErdblickVectorLayers(
   scene: GpuScene,
   flattenZ: boolean,
   sharedDisabledPickIndices = new Set<number>(),
+  presentationDomain: "map" | "drawing" = "map",
 ): readonly [
   ErdblickVectorLayer,
   ErdblickVectorLayer,
@@ -1282,6 +1296,7 @@ export function createErdblickVectorLayers(
       id: `${id}-${suffix}`,
       data: [],
       scene,
+      presentationDomain,
       flattenZ,
       primitiveKinds,
       ...styleOrderRange,
@@ -1292,6 +1307,8 @@ export function createErdblickVectorLayers(
       pickable: true,
       drillPickEligible: true,
       navigationAnchorEligible: true,
+      geometryPickEligible: styleOrderRange.minimumStyleOrder === undefined
+        ? primitiveKinds.includes(GpuPrimitiveKind.SurfaceTriangle) ? "surface" : "source" : undefined,
       markerAnchorEligible: true,
     });
   return [

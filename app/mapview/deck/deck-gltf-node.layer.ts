@@ -341,6 +341,7 @@ export type DeckGltfNodeLayerProps = LayerProps & {
     asset: DeckTileGltfAsset;
     placement: DeckGltfPlacement;
     navigationAnchorEligible?: boolean;
+    geometryPickEligible?: "source" | "surface";
     markerAnchorEligible?: boolean;
     hoverIdentityEligible?: boolean;
 };
@@ -367,6 +368,7 @@ export type DeckGltfPickProxyLayerProps = LayerProps & {
     subsetPickResolver?: (pickIndex: number) => unknown;
     hoverIdentityEligible?: boolean;
     navigationAnchorEligible?: boolean;
+    geometryPickEligible?: "source" | "surface";
     markerAnchorEligible?: boolean;
     drillPickEligible?: boolean;
 };

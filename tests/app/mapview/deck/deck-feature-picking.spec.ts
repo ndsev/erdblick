@@ -1,7 +1,6 @@
 import "@angular/compiler";
 import { Subject } from "rxjs";
 import { WebMercatorViewport } from "@deck.gl/core";
-import { addMetersToLngLat } from "@math.gl/web-mercator";
 import { describe, expect, it, vi } from "vitest";
 import type { TileFeatureId } from "../../../../app/inspection/inspection.model";
 import { DeckMapView2D } from "../../../../app/mapview/deck/deck-view2d.controller";
@@ -9,11 +8,6 @@ import { DeckMapView3D } from "../../../../app/mapview/deck/deck-view3d.controll
 import { ErdblickVectorLayer } from "../../../../app/mapview/deck/erdblick-vector.layer";
 import { DeckGltfNodeLayer, DeckGltfPickProxyLayer } from "../../../../app/mapview/deck/deck-gltf-node.layer";
 import { VIEW_VERTEX_STYLE_ORDER } from "../../../../app/mapview/deck/tile-subset-interaction.model";
-import {
-    DECK_MAP_FAR_Z_MULTIPLIER,
-    DECK_MAP_FOV_DEGREES,
-    DECK_MAP_NEAR_Z_MULTIPLIER
-} from "../../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter";
 
 function createView() {
     const view = new DeckMapView2D(
@@ -25,10 +19,14 @@ function createView() {
         {} as never,
         {} as never,
         {} as never,
-        { state: {} } as never,
+        {state: {}} as never,
         {} as never,
         {} as never,
-        {} as never, Object.assign({} as never, { viewIdAt: (index: number) => String(index), viewIds: ["0", "1"] }) as never, { state: {} } as never, {} as never as never, {} as never
+        {} as never,
+        {viewIdAt: (index: number) => String(index), viewIds: ["0", "1"], focusedView: 0} as never,
+        {state: {}} as never,
+        {} as never,
+        {} as never
     );
     return view;
 }
@@ -44,10 +42,20 @@ function create3DView(viewIds = ["0", "1"]) {
         {} as never,
         {} as never,
         {} as never,
-        { state: {} } as never,
+        {state: {}} as never,
         {} as never,
         {} as never,
-        {} as never, Object.assign({} as never, { viewIdAt: (index: number) => viewIds[index], viewIds, mapZoomStep: 0.2 }) as never, { state: {} } as never, {} as never as never, {} as never
+        {} as never,
+        {
+            viewIdAt: (index: number) => viewIds[index],
+            viewIds,
+            mapZoomStep: 0.2,
+            focusedView: 0,
+            focusedViewIdState: new Subject<string>()
+        } as never,
+        {state: {}} as never,
+        {} as never,
+        {} as never
     );
 }
 
@@ -607,6 +615,7 @@ describe("Deck rendered-feature picking", () => {
         view.inspectionState = { state: { drillPickRadius: 6 } };
         view.deck = {
             props: { layers: [baseLayer] },
+            getViewports: () => [viewport],
             pickObject
         };
         view.picking.groundNavigationTarget = vi.fn();
@@ -706,8 +715,6 @@ describe("Deck rendered-feature picking", () => {
         view.viewSettings.featureZoomClearanceMeters = 20;
 
         expect(view.minimumTargetDistanceForOrigin("feature")).toBe(20);
-        expect(view.minimumTargetDistanceForOrigin("path")).toBe(20);
-        expect(view.minimumTargetDistanceForOrigin("gltf-proxy")).toBe(20);
         expect(view.minimumTargetDistanceForOrigin("ground")).toBeUndefined();
         expect(view.minimumTargetDistanceForOrigin("unknown")).toBeUndefined();
 
@@ -736,276 +743,6 @@ describe("Deck rendered-feature picking", () => {
         }
     });
 
-    it("snaps a thick picked path ribbon to its base XYZ centerline", () => {
-        const view = createView();
-        const origin: [number, number, number] = [11, 48, 100];
-        const positions = new Float32Array([
-            0, 0, 0,
-            100, 0, 0
-        ]);
-        const pathLayer = {
-            id: "base-path",
-            props: {
-                navigationAnchorEligible: true,
-                tileKey: "map/tile",
-                featureAddressesByPath: [12],
-                subsetPickResolver: subsetPickResolver("map/tile"),
-                pathCenterline: {
-                    positions,
-                    startIndices: new Uint32Array([0, 2]),
-                    coordinateOrigin: origin
-                }
-            }
-        };
-        const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
-        });
-        (pathLayer as any).projectPosition = (position: number[]) =>
-            viewport.projectPosition(addMetersToLngLat(origin, position));
-        const ribbonCoordinate = addMetersToLngLat(origin, [50, 8, 0]);
-        const expected = addMetersToLngLat(origin, [50, 0, 0]);
-        const cursor = viewport.project(expected);
-        const pickMultipleObjects = vi.fn(() => [{
-            layer: pathLayer,
-            index: 0,
-            coordinate: ribbonCoordinate,
-            viewport,
-            x: cursor[0],
-            y: cursor[1]
-        }]);
-        (view as any).deck = { pickMultipleObjects };
-
-        const target = view.pickNavigationTarget({ x: cursor[0], y: cursor[1] });
-
-        expect(target?.featureIds).toEqual([
-            { mapTileKey: "map/tile", featureId: "feature-12" }
-        ]);
-        expect(target?.position[0]).toBeCloseTo(expected[0], 7);
-        expect(target?.position[1]).toBeCloseTo(expected[1], 7);
-        expect(target?.position[2]).toBeCloseTo(expected[2], 7);
-        expect(target?.origin).toBe("path");
-        expect(pickMultipleObjects).toHaveBeenCalledWith({
-            x: cursor[0],
-            y: cursor[1],
-            radius: 4,
-            depth: 32,
-            unproject3D: true
-        });
-    });
-
-    it("rejects a thick ribbon hit outside the configured centreline tolerance", () => {
-        const view = createView();
-        const origin: [number, number, number] = [11, 48, 100];
-        const pathLayer = {
-            id: "base-path",
-            props: {
-                navigationAnchorEligible: true,
-                tileKey: "map/tile",
-                featureAddressesByPath: [12],
-                subsetPickResolver: subsetPickResolver("map/tile"),
-                pathCenterline: {
-                    positions: new Float32Array([
-                        0, 0, 0,
-                        100, 0, 0
-                    ]),
-                    startIndices: new Uint32Array([0, 2]),
-                    coordinateOrigin: origin
-                }
-            }
-        };
-        const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
-        });
-        (pathLayer as any).projectPosition = (position: number[]) =>
-            viewport.projectPosition(addMetersToLngLat(origin, position));
-        const ribbonCoordinate = addMetersToLngLat(origin, [50, 20, 0]);
-        const cursor = viewport.project(ribbonCoordinate);
-        (view as unknown as { deck: unknown }).deck = {
-            pickMultipleObjects: vi.fn(() => [{
-                layer: pathLayer,
-                index: 0,
-                coordinate: ribbonCoordinate,
-                viewport,
-                x: cursor[0],
-                y: cursor[1]
-            }])
-        };
-
-        const target = view.pickNavigationTarget({ x: cursor[0], y: cursor[1] });
-
-        expect(target).toBeUndefined();
-    });
-
-    it("uses the configured pick radius when snapping a path navigation target", () => {
-        const view = createView();
-        const origin: [number, number, number] = [11, 48, 100];
-        const pathLayer = {
-            id: "base-path",
-            props: {
-                navigationAnchorEligible: true,
-                featureAddressesByPath: [12],
-                subsetPickResolver: subsetPickResolver("map/tile"),
-                pathCenterline: {
-                    positions: new Float32Array([0, 0, 0, 100, 0, 0]),
-                    startIndices: new Uint32Array([0, 2]),
-                    coordinateOrigin: origin
-                }
-            }
-        };
-        const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
-        });
-        (pathLayer as any).projectPosition = (position: number[]) =>
-            viewport.projectPosition(addMetersToLngLat(origin, position));
-        const expected = addMetersToLngLat(origin, [50, 0, 0]);
-        const projected = viewport.project(expected);
-        const firstProjected = viewport.project(origin);
-        const secondProjected = viewport.project(
-            addMetersToLngLat(origin, [100, 0, 0])
-        );
-        const direction = [
-            secondProjected[0] - firstProjected[0],
-            secondProjected[1] - firstProjected[1]
-        ];
-        const directionLength = Math.hypot(direction[0], direction[1]);
-        const cursor = [
-            projected[0] - direction[1] * 8 / directionLength,
-            projected[1] + direction[0] * 8 / directionLength
-        ];
-        const pickMultipleObjects = vi.fn(() => [{
-            layer: pathLayer,
-            index: 0,
-            viewport,
-            x: cursor[0],
-            y: cursor[1]
-        }]);
-        (view as any).inspectionState = { state: { drillPickRadius: 10 } };
-        (view as any).deck = { pickMultipleObjects };
-
-        const target = view.pickNavigationTarget({ x: cursor[0], y: cursor[1] });
-
-        expect(target?.position[0]).toBeCloseTo(expected[0], 7);
-        expect(target?.position[1]).toBeCloseTo(expected[1], 7);
-        expect(pickMultipleObjects).toHaveBeenCalledWith({
-            x: cursor[0],
-            y: cursor[1],
-            radius: 10,
-            depth: 32,
-            unproject3D: true
-        });
-    });
-
-    it("snaps a path correctly when its other endpoint is behind the camera", () => {
-        const view = createView();
-        const origin: [number, number, number] = [11.62353515625, 48.27392578125, 0];
-        const pathLayer = {
-            id: "base-path",
-            props: {
-                navigationAnchorEligible: true,
-                featureAddressesByPath: [12],
-                subsetPickResolver: subsetPickResolver("map/tile"),
-                pathCenterline: {
-                    positions: new Float32Array([
-                        361.51239013671875, -6038.67333984375, 536.7999877929688,
-                        375.9411926269531, -5995.0078125, 536.75
-                    ]),
-                    startIndices: new Uint32Array([0, 2]),
-                    coordinateOrigin: origin
-                }
-            }
-        };
-        const viewport = new WebMercatorViewport({
-            width: 1555,
-            height: 1391,
-            longitude: 11.625705744539573,
-            latitude: 48.231868116614734,
-            zoom: 16.173423152264448,
-            pitch: 68.44308175262151,
-            bearing: 350.39624489258654,
-            fovy: DECK_MAP_FOV_DEGREES,
-            nearZMultiplier: DECK_MAP_NEAR_Z_MULTIPLIER,
-            farZMultiplier: DECK_MAP_FAR_Z_MULTIPLIER
-        });
-        (pathLayer as any).projectPosition = (position: number[]) =>
-            viewport.projectPosition(addMetersToLngLat(origin, position));
-        const coordinate: [number, number, number] = [
-            11.628603850518628,
-            48.21999052746244,
-            536.7616557379134
-        ];
-        const expected = addMetersToLngLat(origin, [
-            375.9411926269531,
-            -5995.0078125,
-            536.75
-        ]);
-        const cursor = viewport.project(expected);
-        (view as unknown as { deck: unknown }).deck = {
-            pickMultipleObjects: vi.fn(() => [{
-                layer: pathLayer,
-                index: 0,
-                coordinate,
-                viewport,
-                x: cursor[0],
-                y: cursor[1]
-            }])
-        };
-
-        const target = view.pickNavigationTarget({ x: cursor[0], y: cursor[1] });
-        const projected = viewport.project(target!.position);
-
-        expect(Math.hypot(projected[0] - cursor[0], projected[1] - cursor[1])).toBeLessThanOrEqual(4);
-        expect(projected[2]).toBeGreaterThan(0);
-        expect(projected[2]).toBeLessThan(1);
-    });
-
-    it("returns the normalized surface orientation with an ordinary surface target", () => {
-        const view = createView();
-        const surfaceLayer = {
-            id: "base-surface",
-            props: {
-                navigationAnchorEligible: true,
-                tileKey: "map/tile",
-                featureAddresses: [12],
-                surfaceNormals: new Float32Array([0, -2, 2]),
-                subsetPickResolver: subsetPickResolver("map/tile")
-            }
-        };
-        const coordinate: [number, number, number] = [11, 48, 120];
-        (view as unknown as { deck: unknown }).deck = {
-            pickMultipleObjects: vi.fn(() => [{
-                layer: surfaceLayer,
-                index: 0,
-                coordinate
-            }])
-        };
-
-        const target = view.pickNavigationTarget({ x: 500, y: 350 });
-
-        expect(target?.position).toEqual(coordinate);
-        expect(target?.surfaceNormal?.[0]).toBe(0);
-        expect(target?.surfaceNormal?.[1]).toBeCloseTo(-Math.SQRT1_2, 6);
-        expect(target?.surfaceNormal?.[2]).toBeCloseTo(Math.SQRT1_2, 6);
-        expect(target?.origin).toBe("feature");
-    });
-
     it("uses the sampled device pixel when the pick radius reaches a nearby edge", () => {
         const view = create3DView();
         const viewport = new WebMercatorViewport({
@@ -1022,10 +759,11 @@ describe("Deck rendered-feature picking", () => {
             context: {device: {canvasContext: {getDrawingBufferSize: () => [2400, 1800]}}}
         };
         (view as unknown as {deck: unknown}).deck = {
-            pickMultipleObjects: vi.fn(() => [{
+            props: {layers: [layer]},
+            pickObject: vi.fn(() => ({
                 layer, index: 47, viewport, coordinate, pixelRatio: 2,
                 devicePixel: [1326, 896]
-            }])
+            }))
         };
 
         const target = view.pickNavigationTarget({x: viewport.x + cursor[0], y: viewport.y + cursor[1]});
@@ -1038,11 +776,10 @@ describe("Deck rendered-feature picking", () => {
     it("accepts an eligible physical surface without a logical feature identity", () => {
         const view = createView();
         const coordinate: [number, number, number] = [11, 48, 120];
+        const layer = {id: "surface", props: {navigationAnchorEligible: true}};
         (view as unknown as { deck: unknown }).deck = {
-            pickMultipleObjects: vi.fn(() => [{
-                layer: { props: { navigationAnchorEligible: true } },
-                coordinate
-            }])
+            props: {layers: [layer]},
+            pickObject: vi.fn(() => ({layer, coordinate}))
         };
 
         const target = view.pickNavigationTarget({ x: 500, y: 350 });
@@ -1051,69 +788,9 @@ describe("Deck rendered-feature picking", () => {
         expect(target?.featureIds).toEqual([]);
     });
 
-    it("uses a deeper surface orientation for the same topmost path feature", () => {
-        const view = createView();
-        const origin: [number, number, number] = [11, 48, 100];
-        const pathLayer = {
-            id: "base-path",
-            props: {
-                navigationAnchorEligible: true,
-                featureAddressesByPath: [12],
-                subsetPickResolver: subsetPickResolver("map/tile"),
-                pathCenterline: {
-                    positions: new Float32Array([0, 0, 0, 100, 0, 0]),
-                    startIndices: new Uint32Array([0, 2]),
-                    coordinateOrigin: origin
-                }
-            }
-        };
-        const surfaceLayer = {
-            id: "base-surface",
-            props: {
-                navigationAnchorEligible: true,
-                featureAddresses: [12],
-                surfaceNormals: new Float32Array([0, -2, 2]),
-                subsetPickResolver: subsetPickResolver("map/tile")
-            }
-        };
-        const viewport = new WebMercatorViewport({
-            width: 1000,
-            height: 700,
-            longitude: 11,
-            latitude: 48,
-            zoom: 17,
-            pitch: 55,
-            bearing: 30
-        });
-        (pathLayer as any).projectPosition = (position: number[]) =>
-            viewport.projectPosition(addMetersToLngLat(origin, position));
-        const pathCoordinate = addMetersToLngLat(origin, [50, 8, 0]);
-        const expected = addMetersToLngLat(origin, [50, 0, 0]);
-        const cursor = viewport.project(expected);
-        (view as unknown as { deck: unknown }).deck = {
-            pickMultipleObjects: vi.fn(() => [
-                {
-                    layer: pathLayer,
-                    index: 0,
-                    coordinate: pathCoordinate,
-                    viewport,
-                    x: cursor[0],
-                    y: cursor[1]
-                },
-                { layer: surfaceLayer, index: 0, coordinate: [11, 48, 120], viewport }
-            ])
-        };
-
-        const target = view.pickNavigationTarget({ x: cursor[0], y: cursor[1] });
-
-        expect(target?.position[0]).toBeCloseTo(expected[0], 7);
-        expect(target?.position[1]).toBeCloseTo(expected[1], 7);
-        expect(target?.surfaceNormal?.[1]).toBeCloseTo(-Math.SQRT1_2, 6);
-        expect(target?.surfaceNormal?.[2]).toBeCloseTo(Math.SQRT1_2, 6);
-    });
-
     it("skips a nonphysical label and anchors navigation and markers to the feature point", () => {
         const view = createView();
+        Object.assign(view, {inspectionState: {state: {drillPickRadius: 1}}});
         const targetFeature = { mapTileKey: "map/tile", featureId: "feature-12" };
         const labelLayer = {
             id: "base-label",
@@ -1126,7 +803,7 @@ describe("Deck rendered-feature picking", () => {
                 )
             }
         };
-        const origin: [number, number, number] = [11, 48, 100];
+        const coordinate: [number, number, number] = [11.0001, 48.0002, 130];
         const pointLayer = {
             id: "base-point",
             props: {
@@ -1137,18 +814,15 @@ describe("Deck rendered-feature picking", () => {
                 featureAddresses: [12],
                 subsetPickResolver: subsetPickResolver(
                     targetFeature.mapTileKey
-                ),
-                coordinateOrigin: origin,
-                anchorPositions: new Float32Array([10, 20, 30])
+                )
             }
         };
-        const pickMultipleObjects = vi.fn(() => [
-            { layer: labelLayer, index: 0, coordinate: [11, 48, 999] },
-            { layer: pointLayer, index: 0, coordinate: [11, 48, 0] }
-        ]);
+        const pointHit = {layer: pointLayer, index: 0, coordinate};
+        const pickMultipleObjects = vi.fn(() => [pointHit]);
+        const pickObject = vi.fn(() => pointHit);
         (view as any).deck = {
             props: { layers: [labelLayer, pointLayer] },
-            pickMultipleObjects
+            pickObject, pickMultipleObjects
         };
 
         const navigationTarget = view.pickNavigationTarget({ x: 500, y: 350 });
@@ -1159,15 +833,13 @@ describe("Deck rendered-feature picking", () => {
             1,
             10
         );
-        const expected = addMetersToLngLat(origin, [10, 20, 30]);
-
         expect(navigationTarget?.featureIds).toEqual([targetFeature]);
-        expect(navigationTarget?.position[0]).toBeCloseTo(expected[0], 7);
-        expect(navigationTarget?.position[1]).toBeCloseTo(expected[1], 7);
-        expect(navigationTarget?.position[2]).toBeCloseTo(expected[2], 7);
-        expect(position[0]).toBeCloseTo(expected[0], 7);
-        expect(position[1]).toBeCloseTo(expected[1], 7);
-        expect(position[2]).toBeCloseTo(expected[2], 7);
+        expect(navigationTarget?.position).toEqual(coordinate);
+        expect(position).toEqual(coordinate);
+        expect(pickObject).toHaveBeenCalledOnce();
+        expect(pickObject).toHaveBeenCalledWith({
+            x: 500, y: 350, radius: 1, layerIds: ["base-point"], unproject3D: true
+        });
         expect(pickMultipleObjects).toHaveBeenCalledWith({
             x: 500,
             y: 350,

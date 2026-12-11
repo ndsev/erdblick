@@ -243,6 +243,11 @@ struct TileSubsetLayer
      * A missing channel returns undefined. An absent entry leaves only the
      * picking tuple and channel ID in the result, without a feature identity.
      */
+    /** Bounded source points/lines and surface availability; never exports mesh triangles or decorations. */
+    std::string snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const;
+    /** Resolve one rendered sample ordinal to exact source XYZ, without scanning vertices. */
+    std::string pointCloudPoint(std::string const& request) const;
+
     NativeJsValue resolvePick(
         uint32_t channelOrdinal,
         uint32_t entryOrdinal,

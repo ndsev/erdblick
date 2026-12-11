@@ -65,6 +65,9 @@ struct GpuRecordStyle {
     uint8_t minimumLod = 0U;
 };
 
+/** One native stream address, used for compact source-sample provenance. */
+struct GpuInstanceRecordHandle { uint64_t materialKey; uint32_t record; };
+
 /** Final point-instance values before explicit byte packing. */
 struct GpuPointTangent {
     float headingRadians;  // Clockwise from north, including the authored angle.
@@ -193,7 +196,7 @@ public:
     void endContribution();
 
     /** Append one final point instance. */
-    void appendPoint(
+    GpuInstanceRecordHandle appendPoint(
         GpuPointRecordData const& point,
         bool billboard,
         bool depthTest,
@@ -243,7 +246,7 @@ public:
         bool surfaceShading = false);
 
     /** Append one atlas-backed icon instance. */
-    void appendIcon(
+    GpuInstanceRecordHandle appendIcon(
         GpuIconRecordData const& icon,
         bool billboard,
         bool depthTest);

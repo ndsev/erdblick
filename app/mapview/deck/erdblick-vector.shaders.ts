@@ -12,6 +12,7 @@ export interface GpuSceneShaderProps {
   primitiveDepthBias: number;
   semanticRole: number;
   disabledPickIndices: readonly number[];
+  samplePick?:number;sampleBase?:number;
 }
 
 type GpuSceneShaderUniforms = {
@@ -19,6 +20,8 @@ type GpuSceneShaderUniforms = {
   primitiveDepthBias: number;
   semanticRole: number;
   disabledPickCount: number;
+  samplePick: number;
+  sampleBase: number;
   disabledPickIndices0: Matrix4Values;
   disabledPickIndices1: Matrix4Values;
   disabledPickIndices2: Matrix4Values;
@@ -62,6 +65,8 @@ layout(std140) uniform gpuSceneUniforms {
   float primitiveDepthBias;
   float semanticRole;
   float disabledPickCount;
+  float samplePick;
+  float sampleBase;
   mat4 disabledPickIndices0;
   mat4 disabledPickIndices1;
   mat4 disabledPickIndices2;
@@ -224,6 +229,12 @@ vec3 gpuScene_pickingColor(uint localPickIndex, vec4 contribution) {
     return vec3(0.0);
   }
   uint encoded = globalPickIndex + 1u;
+  if(gpuScene.samplePick>=0.0){
+    if(globalPickIndex!=uint(gpuScene.samplePick+0.5))return vec3(0.0);
+    int ordinal=gl_InstanceID-int(gpuScene.sampleBase);
+    if(ordinal<0||ordinal>=16777214)return vec3(0.0);
+    encoded=uint(ordinal)+1u;
+  }
   return vec3(
     float(encoded & 255u),
     float((encoded >> 8u) & 255u),
@@ -341,7 +352,7 @@ export const gpuSceneShaderModule = {
     flattenZ: "f32",
     primitiveDepthBias: "f32",
     semanticRole: "f32",
-    disabledPickCount: "f32",
+    disabledPickCount: "f32",samplePick:"f32",sampleBase:"f32",
     disabledPickIndices0: "mat4x4<f32>",
     disabledPickIndices1: "mat4x4<f32>",
     disabledPickIndices2: "mat4x4<f32>",
@@ -365,7 +376,7 @@ export const gpuSceneShaderModule = {
       flattenZ: props.flattenZ ? 1 : 0,
       primitiveDepthBias: props.primitiveDepthBias,
       semanticRole: props.semanticRole,
-      disabledPickCount: disabled.length,
+      disabledPickCount: disabled.length,samplePick:props.samplePick??-1,sampleBase:props.sampleBase??0,
       disabledPickIndices0: disabledMatrix(disabled, 0),
       disabledPickIndices1: disabledMatrix(disabled, 16),
       disabledPickIndices2: disabledMatrix(disabled, 32),

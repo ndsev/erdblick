@@ -1,5 +1,5 @@
 /**
- * Navigation anchors, surface normals and visual target values.
+ * Navigation anchors and visual target values.
  * These contracts are shared by projection and input adapters without owning
  * a camera, component or active navigation operation.
  */
@@ -12,16 +12,12 @@ export type NavigationAnchor = [
     altitude: number
 ];
 
-/** Local east/north/up direction used only to orient an Erdblick navigation visual. */
-export type NavigationSurfaceNormal = [east: number, north: number, up: number];
-
 /** Semantic source retained by Erdblick without crossing deck.gl's public lifecycle state. */
 export type NavigationTargetOrigin = RenderNavigationTargetOrigin;
 
-/** Physical target plus optional renderer-owned orientation metadata. */
+/** Physical target and its renderer-owned origin. */
 export interface NavigationVisualTarget {
     position: NavigationAnchor;
-    surfaceNormal?: NavigationSurfaceNormal;
     origin?: NavigationTargetOrigin;
 }
 

@@ -12,6 +12,7 @@ import {
     type GpuSceneRenderReservation
 } from "../../../../app/mapview/deck/gpu-scene.visualization";
 import { gpuSceneShaderModule } from "../../../../app/mapview/deck/erdblick-vector.shaders";
+import { formatFeatureInspectionTarget } from "../../../../app/inspection/feature-identity.model";
 import {
     GPU_PICK_RECORD_BYTES,
     GPU_RENDER_PACKET_ABI_VERSION,
@@ -167,6 +168,7 @@ class FakeDevice {
 interface PacketOptions {
   featureId?: string;
   label?: string;
+  labelPick?: boolean;
   materialKey?: bigint;
   materialFlags?: number;
   /** A second authored style channel labels the same semantic target as the marker. */
@@ -297,7 +299,7 @@ function pointPacket(
   }
   if (labelCount) {
     view.setUint32(labelOffset, 0, true);
-    view.setUint32(labelOffset + 4, pickCount === 2 ? 1 : 0xffffffff, true);
+    view.setUint32(labelOffset + 4, options.labelPick ? 0 : pickCount === 2 ? 1 : 0xffffffff, true);
     view.setFloat64(labelOffset + 8, 11, true);
     view.setFloat64(labelOffset + 16, 48, true);
     view.setUint32(labelOffset + 32, 0, true);
@@ -2017,4 +2019,81 @@ describe("GpuScene contribution lifecycle", () => {
     expect(scene.applyPacket(pointPacket(zero), zero)).not.toBeNull();
     scene.finishRender(zero);
   });
+});
+
+
+describe("Drawing scene domains", () => {
+  it("replaces only the edited feature's labels while a preview is present and restores them on removal", () => {
+    const {scene} = createScene();
+    const target={mapTileKey:'Features:Local:Drawing:object/0',featureId:'DrawingFeature.1'};
+    const replacement={target,previewMapTileKey:'Features:Preview:Drawing:object/0'};
+    const install=(identity:string,mapTileKey:string,featureId:string,text:string)=>{
+      const reservation=scene.prepareRender(identity,[0,0,0],[{identity,mapTileKey,styleOrder:0,lod:7,presentationDomain:'drawing'}]);
+      scene.applyPacket(pointPacket(reservation,{featureId,label:text,labelPick:true}),reservation);scene.finishRender(reservation);
+    };
+    const decoration=(featureId:string)=>formatFeatureInspectionTarget({scope:'attribute',baseFeatureId:featureId,attributeIndex:2,validityIndex:0});
+    install('accepted',target.mapTileKey,decoration(target.featureId),'Old area');
+    install('other',target.mapTileKey,decoration('DrawingFeature.2'),'Other area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Old area','Other area']);
+    install('preview',replacement.previewMapTileKey,'DrawingFeature.1','New area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Other area','New area']);
+    expect(scene.labels('drawing').map(label=>label.text)).toEqual(['Old area','Other area','New area']);
+    install('preview',replacement.previewMapTileKey,'DrawingFeature.1','Moved area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Other area','Moved area']);
+    scene.removeContribution('preview');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Old area','Other area']);
+    install('accepted',target.mapTileKey,target.featureId,'Accepted area');
+    expect(scene.labels('drawing',replacement).map(label=>label.text)).toEqual(['Accepted area','Other area']);
+  });
+  it("separates identical materials while retaining one scene and global pick allocation", () => {
+    const {scene} = createScene();
+    for (const presentationDomain of ["map", "drawing"] as const) {
+      const reservation = scene.prepareRender("origin", [0, 0, 0], [{
+        identity: presentationDomain, mapTileKey: "Features:" + presentationDomain + ":Layer:1:0",
+        styleOrder: 0, lod: 7, presentationDomain
+      }]);
+      scene.applyPacket(pointPacket(reservation, {featureId: "Point.1"}), reservation);
+    }
+    expect(scene.materialStores("map")).toHaveLength(1);
+    expect(scene.materialStores("drawing")).toHaveLength(1);
+    expect(scene.materialStores()).toHaveLength(2);
+    expect(scene.materialStores("map")[0].store).not.toBe(scene.materialStores("drawing")[0].store);
+    expect(scene.snapshot().activeContributionCount).toBe(2);
+  });
+});
+
+it('keeps snap owners distinct across channels and stable through unrelated previews, then retires them',()=>{
+    const {scene}=createScene();
+    const install=(identity:string)=>{
+        const reservation=scene.prepareRender(identity,[11,48,0],[{identity,mapTileKey:'Features:Map:Lane:1:0',styleOrder:0,lod:7}]);
+        scene.applyPacket(pointPacket(reservation,{featureId:'Lane.1'}),reservation);scene.finishRender(reservation);
+    };
+    install('feature-channel');const first=scene.snapGeometryOwner(0);expect(first).toBeDefined();
+    install('validity-channel');expect(scene.snapGeometryOwner(1)).toBeDefined();expect(scene.snapGeometryOwner(1)).not.toBe(first);
+    install('preview');expect(scene.snapGeometryOwner(0)).toBe(first);
+    scene.removeContributions(['feature-channel']);expect(scene.snapGeometryOwner(0)).toBeUndefined();
+    expect(JSON.parse(scene.snapGeometry(0))).toEqual({parts:[],surface:false,surfaceHasHeight:false});
+});
+
+it('resolves cloud samples after GPU relocation and rejects a retired source reply',async()=>{
+    const {scene}=createScene();
+    const install=(identity:string,cloudPoint?: (lookup:any)=>Promise<[number,number,number]|undefined>)=>{
+        const reservation=scene.prepareRender(identity,[11,48,0],[{
+            identity,mapTileKey:'Features:Map:Cloud:1:0',styleOrder:0,lod:7,
+            cloudRanges:()=>[{materialKey:'7',firstRecord:0,recordCount:1,sourceCount:1000000,channelOrdinal:0,entryOrdinal:0,endpointRole:0,geometryName:null}],
+            cloudPoint
+        }]);
+        scene.applyPacket(pointPacket(reservation,{featureId:identity}),reservation);scene.finishRender(reservation);
+    };
+    install('unrelated');
+    let release!:(point:[number,number,number])=>void;
+    const lookup=vi.fn(()=>new Promise<[number,number,number]>(resolve=>{release=resolve;}));
+    install('cloud',lookup);
+    const [window]=scene.cloudSampleStores(1);
+    expect(window.first).toBeGreaterThan(0);
+    const pending=scene.cloudSample(1,window.key,window.first);
+    expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ordinal:0,sourceCount:1000000}));
+    scene.removeContributions(['cloud']);release([11,48,32.125]);
+    expect(await pending).toBeUndefined();
+    expect(scene.cloudSampleStores(1)).toEqual([]);
 });

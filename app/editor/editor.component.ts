@@ -33,6 +33,7 @@ import {oneDark} from '@codemirror/theme-one-dark';
 import {Subscription} from 'rxjs';
 import * as jsyaml from 'js-yaml';
 import {EditorRevealRequest, EditorService} from './editor.service';
+import {applySourceChanges} from './editor-source.util';
 
 import {styleAuthoringCompletions} from "../mapstyle/style-authoring-schema.adapter";
 
@@ -91,8 +92,11 @@ export class EditorComponent implements AfterViewInit, OnChanges, OnDestroy {
     private sessionSourceSubscription?: Subscription;
     private sessionChangedSubscription?: Subscription;
     private revealRequestedSubscription?: Subscription;
+    private readOnlySubscription?: Subscription;
+    private resizeObserver?: ResizeObserver;
     private modeObserver?: MutationObserver;
     private themeComp = new Compartment();
+    private readOnlyComp = new Compartment();
     private viewReady = false;
     private readonly DARK_MODE_CLASS = 'erdblick-dark';
 
@@ -114,6 +118,11 @@ export class EditorComponent implements AfterViewInit, OnChanges, OnDestroy {
             }
         });
         this.initializeEditor();
+        this.readOnlySubscription = this.editorService.readOnlyChanged$.subscribe(id => {
+            if (id === this.sessionId) this.editorView?.dispatch({effects: this.readOnlyComp.reconfigure(this.readOnlyExtensions())});
+        });
+        this.resizeObserver = new ResizeObserver(() => this.editorView?.requestMeasure());
+        this.resizeObserver.observe(this.editorRef.nativeElement);
     }
 
     /** Rebuilds the editor when the bound session id changes. */
@@ -128,15 +137,21 @@ export class EditorComponent implements AfterViewInit, OnChanges, OnDestroy {
 
     /** Disposes editor-owned subscriptions, observers, and CodeMirror state. */
     ngOnDestroy(): void {
+        this.resizeObserver?.disconnect();
         this.modeObserver?.disconnect();
         this.sessionSourceSubscription?.unsubscribe();
         this.sessionChangedSubscription?.unsubscribe();
         this.revealRequestedSubscription?.unsubscribe();
+        this.readOnlySubscription?.unsubscribe();
         this.editorView?.destroy();
+        this.editorService.detachState(this.sessionId);
     }
 
     /** Recreates the CodeMirror instance for the currently selected editor session. */
+    private attachedSessionId?: string;
     private initializeEditor(): void {
+        if (this.attachedSessionId) this.editorService.detachState(this.attachedSessionId);
+        this.attachedSessionId = this.sessionId;
         const session = this.editorService.getSession(this.sessionId);
         this.sessionSourceSubscription?.unsubscribe();
         this.editorView?.destroy();
@@ -152,16 +167,11 @@ export class EditorComponent implements AfterViewInit, OnChanges, OnDestroy {
 
         this.sessionSourceSubscription = session.source$.subscribe(source => {
             const view = this.editorView;
-            if (!view || view.state.doc.toString() === source) {
+            if (!view || view.state.doc.eq(view.state.toText(source))) {
                 return;
             }
-            view.dispatch({
-                changes: {
-                    from: 0,
-                    to: view.state.doc.length,
-                    insert: source
-                }
-            });
+            const state = this.editorService.editorState(this.sessionId);
+            if (state) view.setState(state);
         });
         this.applyPendingRevealRequest();
 
@@ -201,29 +211,36 @@ export class EditorComponent implements AfterViewInit, OnChanges, OnDestroy {
         const root = document.documentElement;
         const isDark = root.classList.contains(this.DARK_MODE_CLASS);
         const lightTheme = EditorView.theme({}, {dark: false});
-        const languageExtensions = this.languageExtensions(session.language);
+        const languageExtensions = this.languageExtensions(session.language, session.styleCompletions);
 
-        return EditorState.create({
-            doc: session.source$.getValue(),
-            extensions: [
+        return this.editorService.attachState(this.sessionId, [
                 basicSetup,
                 ...languageExtensions,
                 keymap.of([this.saveCmd()]),
                 this.stopMouseWheelClipboard,
                 EditorState.tabSize.of(2),
-                EditorState.readOnly.of(session.readOnly),
+                this.readOnlyComp.of(this.readOnlyExtensions()),
                 highlightedLineField,
                 highlightedLineTheme,
                 EditorView.updateListener.of((update: ViewUpdate) => {
-                    this.editorService.updateSessionSource(this.sessionId, update.state.doc.toString());
+                    if (!update.docChanged) return;
+                    const source = session.preserveLineEndings
+                        ? applySourceChanges(session.source$.value, update.changes) : update.state.doc.toString();
+                    this.editorService.acceptState(this.sessionId, update.state, source);
                 }),
                 this.themeComp.of(isDark ? oneDark : [lightTheme, syntaxHighlighting(defaultHighlightStyle)])
-            ]
-        });
+            ]);
+    }
+
+    /** Reflects write capability in both command handling and native content editing. */
+    private readOnlyExtensions(): Extension[] {
+        const readOnly = this.editorService.getSession(this.sessionId)?.readOnly ?? true;
+        return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
     }
 
     /** Selects language-specific CodeMirror extensions for YAML or JSON editing. */
-    private languageExtensions(language: 'yaml' | 'json'): Extension[] {
+    private languageExtensions(language: 'yaml' | 'json' | 'text', styleCompletions: boolean): Extension[] {
+        if (language === 'text') return [];
         if (language === 'json') {
             return [
                 json(),
@@ -233,7 +250,7 @@ export class EditorComponent implements AfterViewInit, OnChanges, OnDestroy {
         }
         return [
             yaml(),
-            autocompletion({override: [this.styleCompletions]}),
+            ...(styleCompletions ? [autocompletion({override: [this.styleCompletions]})] : []),
             lintGutter(),
             this.yamlLinter
         ];

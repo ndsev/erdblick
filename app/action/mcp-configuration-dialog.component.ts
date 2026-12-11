@@ -71,24 +71,7 @@ import {buildMcpSetup, buildWebMcpSetup, isMcpBrowserAgent, mcpSetupAgents, mcpS
                 }
             </section>
         </app-dialog>
-    `,
-    styles: [`
-        .mcp-setup {display:flex;flex-direction:column;gap:.6rem;min-width:0}
-        .mcp-setup p {margin:0}
-        .mcp-platform-selector {display:flex;flex-wrap:wrap}
-        .mcp-agent-selector {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border:1px solid var(--p-togglebutton-border-color);border-radius:var(--p-selectbutton-border-radius);overflow:hidden;--p-togglebutton-content-sm-padding:.25rem}
-        /* The dialog is appended to body. One outline joins all options into a single control. */
-        ::ng-deep .mcp-setup .mcp-agent-selector.p-selectbutton > .p-togglebutton {width:100%;min-width:0;border:0;border-radius:0}
-        ::ng-deep .mcp-setup .mcp-agent-selector .p-togglebutton:focus-visible {outline-offset:-2px}
-        ::ng-deep .mcp-setup .mcp-agent-selector .p-togglebutton-label {white-space:normal;text-align:center}
-        .mcp-field-heading {display:flex;align-items:center;justify-content:space-between;gap:.5rem;font-size:.875rem}
-        .mcp-setup-field {min-width:0}
-        .mcp-setup-field input,.mcp-setup-field textarea {width:100%;box-sizing:border-box;font-family:monospace;font-size:.8rem}
-        .mcp-setup-field textarea {resize:vertical;min-height:3rem;max-height:12rem;white-space:pre;overflow:auto}
-        .mcp-setup ol {margin:0;padding-left:1.25rem}
-        .mcp-setup ol li {padding:.15rem 0;overflow-wrap:anywhere}
-        .mcp-setup a {color:var(--p-primary-color);align-self:flex-start}
-    `]
+    `
 })
 export class McpConfigurationDialogComponent {
     readonly platformOptions = mcpSetupPlatforms;

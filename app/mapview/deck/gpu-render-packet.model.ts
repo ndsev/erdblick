@@ -146,29 +146,6 @@ interface PickStorage {
   pickCount: number;
 }
 
-/** Validate one string-table reference without materializing a JavaScript string. */
-function validateStringReference(
-  strings: Uint8Array,
-  offset: number,
-  length: number,
-): void {
-  if (offset > strings.byteLength || length > strings.byteLength - offset) {
-    throw new Error("GPU render packet string reference is invalid.");
-  }
-}
-
-/** Decode one UTF-8 string only when semantic picking actually consumes it. */
-function decodeString(
-  strings: Uint8Array,
-  offset: number,
-  length: number,
-): string {
-  validateStringReference(strings, offset, length);
-  return length === 0
-    ? ""
-    : UTF8_DECODER.decode(strings.subarray(offset, offset + length));
-}
-
 /** Bounds-check and return one pick record's byte offset. */
 function pickOffset(storage: PickStorage, index: number): number {
   if (!Number.isInteger(index) || index < 0 || index >= storage.pickCount) {

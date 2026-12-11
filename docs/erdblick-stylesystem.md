@@ -190,6 +190,14 @@ The Style Editor has **Quick** and **Advanced** tabs for every loaded base or
 search style. Its header switch controls current visibility without changing YAML
 `default`. Both tabs edit the same source; Apply updates the stylesheet.
 
+Different styles can remain open together. Each has its own draft and undo
+history, and can float or join the [Editors dock](erdblick-ui-basics.md#editors).
+Opening an already-open style focuses it without resetting the draft. If another
+action changes or removes that style, the editor reports the stale source and
+blocks overwriting it. **Reload current style** explicitly replaces the draft
+after confirmation. A diagnostic from an older source revision opens the editor
+without selecting a potentially incorrect line.
+
 Quick exposes the name and exact layer affinity at the top. No selected layer means
 Any, and a custom regular expression can be edited directly or replaced with exact
 IDs. Common controls include exact native geometry choices, feature and attribute
@@ -204,6 +212,7 @@ local presets, LOD thresholds, and hover/selection effects. Maps & Layers also p
 runtime controls for all non-internal option types. Color text accepts native named
 colors and RGB hex forms. Click the color swatch to open the picker; choosing a
 color writes RGB hex, while opening or dismissing it preserves the authored value.
+Press Escape to dismiss the picker while keeping the editor or Maps panel open.
 Scale rows retain numeric, string, and Boolean category keys and optional fallbacks.
 Numeric entry uses native
 validation rather than search-editor slider limits.
@@ -304,6 +313,12 @@ presets. A map preset applies to the component layers present on the current
 map, with at least one matching component required. If a present layer lacks
 the referenced preset, that composition cannot be applied to the map.
 Selecting a map preset leaves unrelated layers and options alone.
+
+The raw **Edit** action opens one dockable document for the complete map-preset
+catalog. Read-only deployments allow inspection but disable editing and Apply.
+A writable catalog is saved against the revision loaded by that document. If the
+catalog changed in the meantime, the draft stays open; review it before choosing
+**Reload catalog**. Reload asks before replacing unsaved text.
 
 ## Rule channels
 
@@ -772,10 +787,16 @@ Use `label-text` for fixed text or `label-text-expression` for text derived
 from each entry. The remaining `label-*` fields control its appearance.
 
 `label-collision: true` lets Deck hide lower-priority labels that overlap
-inside one rendered style layer. `label-collision-priority` is an integer from
+within the shared scene-label collision group of a view, including different style buckets and drawing labels. `label-collision-priority` is an integer from
 `-1000` to `1000`; larger values win. Collision filtering is intentionally
 opt-in because diagnostic labels often need to remain visible even when they
 overlap.
+
+Collision testing includes a solid, invisible text footprint and padding back
+to offset anchors; visible background padding and text positions stay as authored.
+It uses Deck's GPU anchor test, not exact rectangle packing, so occasional edge
+overlap is still possible. The bundled Deck fix keeps that test aligned with
+erdblick's actual rendering resolution on scaled displays.
 
 Label presentation maps directly to Deck's `TextLayer` vocabulary, with a
 `label-` prefix to keep it separate from geometry presentation:
@@ -783,8 +804,8 @@ Label presentation maps directly to Deck's `TextLayer` vocabulary, with a
 | Style field | Deck `TextLayer` property |
 |---|---|
 | `label-text`, `label-text-expression` | `getText` |
-| `label-color` | `getColor` |
-| `label-size` | `getSize` |
+| `label-color`, `label-color-expression` | `getColor` |
+| `label-size`, `label-size-expression` | `getSize`; an expression supplies the per-object size with the static value as fallback. |
 | `label-angle` | `getAngle` |
 | `label-text-anchor` | `getTextAnchor` (`start`, `middle`, `end`) |
 | `label-alignment-baseline` | `getAlignmentBaseline` (`top`, `center`, `bottom`) |

@@ -494,7 +494,7 @@ private:
     [[nodiscard]] JsValue pickResultsToJs(bool includeReferences = false) const;
 
     /** Append one point instance after local-coordinate projection. */
-    void appendPoint(
+    GpuInstanceRecordHandle appendPoint(
         mapget::Point const& point,
         FeatureStyleRule const& rule,
         BoundEvalFun const& evalFun,
@@ -513,7 +513,7 @@ private:
         uint32_t pickIndex);
 
     /** Append or request one style icon without falling back to point geometry. */
-    void appendIcon(
+    std::optional<GpuInstanceRecordHandle> appendIcon(
         mapget::Point const& point,
         std::string const& uri,
         FeatureStyleRule const& rule,
@@ -666,6 +666,7 @@ private:
     uint64_t gpuOriginKey_ = 0U;
     FeatureStyleRule::Arrow defaultLineArrow_ = FeatureStyleRule::NoArrow;
     double lineSimplificationToleranceMeters_ = 0.0;
+    nlohmann::json pointCloudRanges_ = nlohmann::json::array();
     bool pointCloudEnabled_ = true;
     bool hasPointCloudRules_ = false;
     uint32_t pointCloudMaxPoints_ = mapget::DefaultPointCloudMaxPoints;

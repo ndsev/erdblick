@@ -1,3 +1,4 @@
+import {AppResizeController} from './app-resize.controller';
 import { NgTemplateOutlet } from '@angular/common';
 import {
     Component,
@@ -25,18 +26,6 @@ import {
 import { AppDialogLayout } from "./layout.model";
 import { LayoutService } from "./layout.service";
 import { AppStateService } from "../appstate/appstate.service";
-
-interface AppDialogResizeSession {
-    pointerId: number;
-    corner: AppDialogResizeHandle;
-    startPointerX: number;
-    startPointerY: number;
-    startBounds: AppDialogBounds;
-    limits: AppDialogResizeLimits;
-    handle: HTMLElement;
-    bodyCursor: string;
-    bodyUserSelect: string;
-}
 
 @Component({
     selector: 'app-dialog',
@@ -107,6 +96,9 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
     @Input() closable = true;
     @Input() draggable = true;
     @Input() resizable = true;
+    /** Optional minimum floating dimensions, reduced when the viewport is smaller. */
+    @Input() minWidthPx = 1;
+    @Input() minHeightPx = 1;
     @Input() resizeFrom: readonly AppDialogResizeHandle[] = ["nw", "ne", "sw", "se"];
     @Input() style: { [key: string]: any } = {};
     @Input() position: any = null;
@@ -146,7 +138,8 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
     private detachDockCuePointerUp?: () => void;
     private resizeHandles: HTMLElement[] = [];
     private detachResizeHandleListeners: Array<() => void> = [];
-    private resizeSession?: AppDialogResizeSession;
+    private readonly resizeController = new AppResizeController();
+    private get resizeSession(): boolean { return this.resizeController.active; }
     private unregisterResizeTarget?: () => void;
     private resizedLayout?: AppDialogLayout;
 
@@ -159,7 +152,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
 
     /** Refreshes dialog layout style when inputs change. */
     ngOnChanges(changes: SimpleChanges): void {
-        if (changes['style'] || changes['layoutId'] || changes['persistLayout'] || changes['persistOpenState'] || changes['resizable'] || changes['visible']) {
+        if (changes['style'] || changes['layoutId'] || changes['persistLayout'] || changes['persistOpenState'] || changes['resizable'] || changes['visible'] || changes['minWidthPx'] || changes['minHeightPx']) {
             const becameVisible = changes['visible']?.currentValue === true;
             this.refreshEffectiveStyle(becameVisible);
         }
@@ -326,93 +319,28 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
 
     /** Starts one pointer-captured corner-resize gesture from the current rendered bounds. */
     private beginResize(event: PointerEvent, corner: AppDialogResizeHandle, handle: HTMLElement): void {
-        if (event.button !== 0 || this.resizeSession) {
-            return;
-        }
-        const container = this.container();
-        if (!container) {
-            return;
-        }
-
-        event.preventDefault();
-        event.stopPropagation();
-        const rect = container.getBoundingClientRect();
-        const computedStyle = window.getComputedStyle(container);
-        const body = document.body;
-        this.resizeSession = {
-            pointerId: event.pointerId,
-            corner,
-            startPointerX: event.clientX,
-            startPointerY: event.clientY,
-            startBounds: {
-                left: rect.left,
-                top: rect.top,
-                width: rect.width,
-                height: rect.height
-            },
-            limits: this.resizeLimits(computedStyle),
-            handle,
-            bodyCursor: body.style.cursor,
-            bodyUserSelect: body.style.userSelect
-        };
-
-        this.applyPosition(container, { left: rect.left, top: rect.top });
-        container.style.width = `${rect.width}px`;
-        container.style.height = `${rect.height}px`;
-        body.style.cursor = window.getComputedStyle(handle).cursor;
-        body.style.userSelect = "none";
-        handle.setPointerCapture(event.pointerId);
+        const container=this.container();if(!container)return;
+        const rect=container.getBoundingClientRect();
+        if(!this.resizeController.begin(event,handle,corner,rect))return;
+        this.applyPosition(container,{left:rect.left,top:rect.top});
+        container.style.width=`${rect.width}px`;container.style.height=`${rect.height}px`;
         this.onResizeInit.emit(event);
     }
-
-    /** Applies the latest pointer delta to the active resize session. */
     private continueResize(event: PointerEvent): void {
-        const session = this.resizeSession;
-        if (!session || session.pointerId !== event.pointerId) {
-            return;
-        }
-        const container = this.container();
-        if (!container) {
-            return;
-        }
-
-        event.preventDefault();
-        const bounds = resizeAppDialogBounds(
-            session.startBounds,
-            event.clientX - session.startPointerX,
-            event.clientY - session.startPointerY,
-            session.corner,
-            {
-                ...session.limits,
-                viewportWidth: window.innerWidth,
-                viewportHeight: window.innerHeight
-            }
-        );
-        container.style.left = `${bounds.left}px`;
-        container.style.top = `${bounds.top}px`;
-        container.style.width = `${bounds.width}px`;
-        container.style.height = `${bounds.height}px`;
+        const container=this.container();if(!container)return;
+        const bounds=this.resizeController.move(event,this.resizeLimits(getComputedStyle(container)));
+        if(!bounds)return;
+        container.style.left=`${bounds.left}px`;container.style.top=`${bounds.top}px`;
+        container.style.width=`${bounds.width}px`;container.style.height=`${bounds.height}px`;
     }
-
-    /** Completes or cancels the active resize gesture and preserves the final valid rectangle. */
     private finishResize(event: PointerEvent): void {
-        const session = this.resizeSession;
-        if (!session || session.pointerId !== event.pointerId) {
-            return;
-        }
-        this.resizeSession = undefined;
-        if (session.handle.hasPointerCapture(session.pointerId)) {
-            session.handle.releasePointerCapture(session.pointerId);
-        }
-        document.body.style.cursor = session.bodyCursor;
-        document.body.style.userSelect = session.bodyUserSelect;
-        this.handleOnResizeEnd(event);
+        if(this.resizeController.finish(event))this.handleOnResizeEnd(event);
     }
 
     /** Reads finite CSS resize constraints and clamps them to the current viewport. */
     private resizeLimits(computedStyle: CSSStyleDeclaration): AppDialogResizeLimits {
-        const minWidth = resolveAppDialogCssLength(computedStyle.minWidth, window.innerWidth, 1);
-        const minHeight = resolveAppDialogCssLength(computedStyle.minHeight, window.innerHeight, 1);
+        const minWidth = Math.min(window.innerWidth, Math.max(this.minWidthPx, resolveAppDialogCssLength(computedStyle.minWidth, window.innerWidth, 1)));
+        const minHeight = Math.min(window.innerHeight, Math.max(this.minHeightPx, resolveAppDialogCssLength(computedStyle.minHeight, window.innerHeight, 1)));
         const maxWidth = resolveAppDialogCssLength(
             computedStyle.maxWidth,
             window.innerWidth,
@@ -435,12 +363,7 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
 
     /** Removes custom handles and restores body interaction styles if a resize was interrupted. */
     private removeResizeHandles(): void {
-        const session = this.resizeSession;
-        if (session) {
-            this.resizeSession = undefined;
-            document.body.style.cursor = session.bodyCursor;
-            document.body.style.userSelect = session.bodyUserSelect;
-        }
+        this.resizeController.finish();
         this.detachResizeHandleListeners.forEach(detach => detach());
         this.detachResizeHandleListeners = [];
         for (const handle of this.resizeHandles) {
@@ -534,12 +457,12 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
         };
     }
 
-    /** Clamps a persisted dialog layout to the current viewport. */
+    /** Applies usable minimum dimensions before clamping size and position to the viewport. */
     private normalizeLayout(layout: AppDialogLayout): AppDialogLayout {
         const viewportWidth = window.innerWidth;
         const viewportHeight = window.innerHeight;
-        const width = Math.max(1, Math.min(Math.round(layout.size.width), viewportWidth));
-        const height = Math.max(1, Math.min(Math.round(layout.size.height), viewportHeight));
+        const width = Math.max(1, Math.min(Math.max(this.minWidthPx, Math.round(layout.size.width)), viewportWidth));
+        const height = Math.max(1, Math.min(Math.max(this.minHeightPx, Math.round(layout.size.height)), viewportHeight));
         const maxLeft = Math.max(0, viewportWidth - width);
         const maxTop = Math.max(0, viewportHeight - height);
         const left = Math.min(Math.max(0, Math.round(layout.position.left)), maxLeft);
@@ -569,6 +492,8 @@ export class AppDialogComponent implements OnChanges, OnDestroy {
     /** Rebuilds the style object passed to the wrapped dialog. */
     private refreshEffectiveStyle(hideUntilApplied: boolean = false, layoutOverride?: AppDialogLayout): void {
         const nextStyle = { ...this.style };
+        if (this.minWidthPx > 1) nextStyle['min-width'] = `min(${this.minWidthPx}px, 100vw)`;
+        if (this.minHeightPx > 1) nextStyle['min-height'] = `min(${this.minHeightPx}px, 100vh)`;
         const layout = layoutOverride ?? (this.persistLayout && this.layoutId
             ? this.layout.getDialogLayout(this.layoutId)
             : this.resizedLayout);

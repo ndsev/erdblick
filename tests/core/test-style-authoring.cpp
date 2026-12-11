@@ -11,7 +11,7 @@ using namespace erdblick;
 namespace {
 
 /** Builds two ranges, an attribute without validity, and two excluded matches. */
-mapget::PartitionFeatureLayer::Ptr searchStyleSource(bool includeSingleValueAttributes = true)
+mapget::PartitionFeatureLayer::Ptr searchStyleSource(bool includeSingleValueAttributes = true, bool elevated = false)
 {
     auto info = mapget::LayerInfo::fromJson(nlohmann::json::parse(R"json({
         "layerId":"Road", "type":"Features", "featureTypes":[
@@ -25,7 +25,7 @@ mapget::PartitionFeatureLayer::Ptr searchStyleSource(bool includeSingleValueAttr
     for (auto type : {"Road", "Other"}) {
         auto feature = source->newFeature(type, {{"id", int64_t{1}}});
         auto line = feature->geom()->newGeometry(mapget::GeomType::Line, 5, true);
-        for (int i = 0; i < 5; ++i) line->append({11. + i * .001, 48., 0.});
+        for (int i = 0; i < 5; ++i) line->append({11. + i * .001, 48., elevated ? double(i*i) : 0.});
         auto layer = feature->attributeLayers()->newLayer("rules");
         auto speed = layer->newAttribute("speed");
         speed->addField("speedLimitKmh", source->newValue(int64_t{90}));
@@ -202,4 +202,71 @@ rules:
     auto entries = (*result)->at(0);
     REQUIRE(entries->shapePointEntryCount() == 1);
     CHECK(entries->shapePointEntryAt(0)->pointIndex() == 2);
+}
+
+TEST_CASE("Snapping returns the clipped attribute XYZ instead of its full host geometry", "[drawing][drawing-snap]")
+{
+    auto source=searchStyleSource(false,true);
+    FeatureLayerStyle style{SharedUint8Array(std::string(R"yaml(
+name: Elevated validity
+version: 2
+rules:
+  - scope: attribute
+    geometry: line
+    attribute-filter: $name == "speed" and $feature.typeId == "Road"
+    color: blue
+)yaml"))};
+    auto plan=planStyleFilter(style,*source->layerInfo(),FeatureStyleRule::NoHighlight,FeatureStyleRule::kMaximumLod);
+    REQUIRE(plan.valid);
+    mapget::FeatureLayerFilterRequest request{.filterId_="snap",.generation_=1,.channels_=plan.channels};
+    auto filtered=request.filter(*source);REQUIRE(filtered);REQUIRE(*filtered);
+    TileSubsetLayer layer(*filtered);
+    const auto first=nlohmann::json::parse(layer.snapGeometry(0,0))["parts"];
+    REQUIRE(first.size()==1);REQUIRE(first[0]["points"].size()==2);
+    CHECK(first[0]["points"][0][2].get<double>()==Catch::Approx(1));
+    CHECK(first[0]["points"][1][2].get<double>()==Catch::Approx(4));
+    CHECK(first[0]["points"][0][0].get<double>()==Catch::Approx(11.001));
+    const auto second=nlohmann::json::parse(layer.snapGeometry(0,1))["parts"];
+    CHECK(second[0]["points"][0][2].get<double>()==Catch::Approx(9));
+    CHECK(second[0]["points"][1][2].get<double>()==Catch::Approx(16));
+
+    auto drawing=source->newObject();
+    drawing->addField("heightState",source->newValue(std::string("absent")));
+    source->at(0)->attributes()->addField("drawing",drawing);
+    auto& channel=request.channels_[0];
+    const auto slot=channel.featureFields_.size();
+    channel.featureFields_.push_back("attributes.drawing.heightState");
+    channel.entryFields_.resize(slot+1,"'present'");
+    filtered=request.filter(*source);REQUIRE(filtered);REQUIRE(*filtered);
+    TileSubsetLayer unknown(*filtered);
+    const auto xy=nlohmann::json::parse(unknown.snapGeometry(0,0))["parts"];
+    REQUIRE(xy.size()==1);CHECK(xy[0]["points"][0].size()==2);
+}
+
+TEST_CASE("Snap refinement exports surface availability without copying mesh triangles", "[drawing][drawing-snap]")
+{
+    auto source = searchStyleSource();
+    auto mesh = source->at(0)->geom()->newGeometry(mapget::GeomType::Mesh, 21000, true);
+    for (int i = 0; i < 7000; ++i) {
+        mesh->append({11,48,100}); mesh->append({11.001,48,130}); mesh->append({11,48.001,110});
+    }
+    FeatureLayerStyle style{SharedUint8Array(std::string(R"yaml(
+name: Source refinement
+version: 2
+rules:
+  - geometry: [line, mesh]
+    color: blue
+)yaml"))};
+    auto plan = planStyleFilter(style, *source->layerInfo(), FeatureStyleRule::NoHighlight, FeatureStyleRule::kMaximumLod);
+    REQUIRE(plan.valid);
+    auto filtered = mapget::FeatureLayerFilterRequest{.filterId_="surface", .generation_=1, .channels_=plan.channels}.filter(*source);
+    REQUIRE(filtered); REQUIRE(*filtered);
+    TileSubsetLayer layer(*filtered);
+    const auto text = layer.snapGeometry(0,0);
+    const auto result = nlohmann::json::parse(text);
+    CHECK(result["surface"] == true);
+    CHECK(result["surfaceHasHeight"] == true);
+    REQUIRE(result["parts"].size() == 1);
+    CHECK(result["parts"][0]["points"].size() == 5);
+    CHECK(text.size() < 1000);
 }

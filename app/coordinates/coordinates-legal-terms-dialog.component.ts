@@ -5,6 +5,7 @@ import {CoordinatesPolicyService} from "./coordinates-policy.service";
     selector: "coordinates-legal-terms-dialog",
     template: `
         <app-dialog header="Accept Legal Terms"
+                    styleClass="coordinates-legal-terms-dialog"
                     [visible]="policy.legalDialogVisible"
                     [modal]="true"
                     [closable]="false"
@@ -20,20 +21,6 @@ import {CoordinatesPolicyService} from "./coordinates-policy.service";
             </div>
         </app-dialog>
     `,
-    styles: [`
-        .coordinates-legal-terms {
-            max-height: 55vh;
-            overflow: auto;
-            white-space: pre-wrap;
-        }
-
-        .coordinates-legal-terms-actions {
-            display: flex;
-            gap: 0.75rem;
-            justify-content: flex-end;
-            margin-top: 1rem;
-        }
-    `],
     standalone: false
 })
 /** Displays configured coordinate legal text and the explicit consent decision. */

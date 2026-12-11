@@ -870,10 +870,6 @@ function labelColor(color: FeatureSearchColorMode): string {
     return color.fallbackColor ?? color.stops[0]?.color ?? "#ffffff";
 }
 
-function styleWidth(rule: FeatureSearchStyleRule): number {
-    return Number(hasOnlyGeometry(rule, "point") ? rule.pointRadius ?? rule.width ?? 4 : rule.width ?? 4);
-}
-
 function hasOnlyGeometry(rule: FeatureSearchStyleRule, geometry: FeatureSearchGeometryKind): boolean {
     return rule.geometry.length === 1 && rule.geometry[0] === geometry;
 }

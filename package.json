@@ -14,7 +14,8 @@
     "test": "ng test",
     "test:vitest": "vitest run",
     "test:lint-rules": "node --test tools/eslint/*.test.mjs tools/source-structure.test.mjs",
-    "prelint": "npm run generate:viewer-actions && npm run test:lint-rules",
+    "prelint": "npm run generate:viewer-actions && npm run test:lint-rules && npm run test:toolchain",
+    "test:toolchain": "node --test --test-timeout=30000 tools/npm-toolchain.test.mjs",
     "lint": "eslint app tests/app tests/support && npm run lint:structure",
     "lint:structure": "node tools/source-structure.mjs",
     "test:integration": "playwright test",
@@ -42,11 +43,11 @@
     "@codemirror/merge": "^6.12.1",
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.40.0",
-    "@deck.gl/core": "file:vendor/deck-gl/deck.gl-core-9.4.0-beta.4-target-navigation-2ab86ce8.tgz",
-    "@deck.gl/extensions": "file:vendor/deck-gl/deck.gl-extensions-9.4.0-beta.4-target-navigation-2ab86ce8.tgz",
-    "@deck.gl/geo-layers": "file:vendor/deck-gl/deck.gl-geo-layers-9.4.0-beta.4-target-navigation-2ab86ce8.tgz",
-    "@deck.gl/layers": "file:vendor/deck-gl/deck.gl-layers-9.4.0-beta.4-target-navigation-2ab86ce8.tgz",
-    "@deck.gl/mesh-layers": "file:vendor/deck-gl/deck.gl-mesh-layers-9.4.0-beta.4-target-navigation-2ab86ce8.tgz",
+    "@deck.gl/core": "file:vendor/deck-gl/deck.gl-core-9.4.0-beta.4-target-navigation-fe4768dd.tgz",
+    "@deck.gl/extensions": "file:vendor/deck-gl/deck.gl-extensions-9.4.0-beta.4-target-navigation-fe4768dd.tgz",
+    "@deck.gl/geo-layers": "file:vendor/deck-gl/deck.gl-geo-layers-9.4.0-beta.4-target-navigation-fe4768dd.tgz",
+    "@deck.gl/layers": "file:vendor/deck-gl/deck.gl-layers-9.4.0-beta.4-target-navigation-fe4768dd.tgz",
+    "@deck.gl/mesh-layers": "file:vendor/deck-gl/deck.gl-mesh-layers-9.4.0-beta.4-target-navigation-fe4768dd.tgz",
     "@fontsource-variable/inter": "^5.2.8",
     "@fontsource/inter": "^5.2.8",
     "@loaders.gl/textures": "file:vendor/loaders-gl/loaders.gl-textures-4.4.5-erdblick-no-texture-compressor.tgz",
@@ -90,26 +91,36 @@
     "jsdom": "^29.0.0",
     "json-schema-to-typescript": "16.0.0",
     "less": "^4.6.4",
+    "node-gyp": "13.2.0",
+    "pacote": "file:vendor/npm-tooling/pacote-21.5.1-erdblick-tar8.tgz",
     "playwright": "^1.58.2",
     "typescript": "~5.9.3",
     "v8-to-istanbul": "^9.3.0",
     "vitest": "4.1.12"
   },
   "overrides": {
+    "@angular/build": {
+      "beasties": "0.5.7"
+    },
     "@hono/node-server": {
-      "hono": "4.13.11"
+      "hono": "4.13.24"
     },
     "@loaders.gl/compression": {
       "fflate": "0.7.5"
     },
     "@modelcontextprotocol/sdk": {
-      "hono": "4.13.11"
+      "hono": "4.13.24"
     },
-    "glob": "14.0.2",
+    "glob": "14.0.9",
     "jsdom": {
       "undici": "7.30.1"
     },
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.12",
+    "node-gyp": "$node-gyp",
+    "pacote": "$pacote"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0"
   },
   "allowScripts": {
     "@parcel/watcher@2.5.6": true,

@@ -224,6 +224,7 @@ describe("GpuTextLayerHost", () => {
             id: "text",
             data: [],
             scene: {
+                generation: 1,
                 labels: () => [
                     label({
                         flags: GpuLabelFlag.Billboard |
@@ -245,7 +246,7 @@ describe("GpuTextLayerHost", () => {
         };
 
         expect(props.collisionEnabled).toBe(true);
-        expect(props.collisionGroup).toBe("text-labels");
+        expect(props.collisionGroup).toBe("gpu-scene-1-labels");
         expect(props.characterSet).toBe("auto");
         expect(props.getCollisionPriority(props.data[0], {}))
             .toBe(17);
@@ -254,6 +255,23 @@ describe("GpuTextLayerHost", () => {
         // hook into that pass, or the collision map rejects every label.
         expect(props.extensions.map(extension => extension!.constructor.name))
             .toEqual(["ScreenSpaceSizeExtension", "CollisionFilterExtension"]);
+    });
+
+    it("covers offset anchors only during collision testing, including unboxed decorations", () => {
+        const host = new GpuTextLayerHost({id: "text", data: [], flattenZ: false,
+            scene: {generation: 1, labels: () => [label({flags: GpuLabelFlag.Billboard | GpuLabelFlag.Collision,
+                globalPickIndex: null, pixelOffset: [0, -14], backgroundPadding: [5, 3, 5, 3],
+                backgroundColor: [10, 20, 30, 255], borderWidth: 3})]} as never});
+        const [layer] = host.renderLayers();
+        const props = layer.props as any;
+        expect(props.background).toBe(true);
+        expect(props.pickable).toBe(false);
+        expect(props.getPixelOffset(props.data[0])).toEqual([0, -14]);
+        expect(props.backgroundPadding).toEqual([5, 3, 5, 3]);
+        expect(props.collisionTestProps.padding).toEqual([22, 20, 22, 20]);
+        expect(props.getBackgroundColor(props.data[0])).toEqual([0, 0, 0, 0]);
+        expect(props.getBorderWidth(props.data[0])).toBe(0);
+        expect(props._subLayerProps.background.parameters.depthWriteEnabled).toBe(false);
     });
 
     it("retains label order below Float32 precision", () => {
@@ -296,7 +314,7 @@ describe("GpuTextLayerHost", () => {
         const point = new Float64Array([11, 48, 840]);
         expect(isDeckScreenOverlayLayer(vertexHoverLayer(point, false, false, true))).toBe(true);
         expect(isDeckScreenOverlayLayer(vertexHoverLayer(point, false, false, false))).toBe(false);
-        expect(isDeckScreenOverlayLayer({id: "vector"} as never)).toBe(false);
+        expect(isDeckScreenOverlayLayer({id: "vector", props: {}} as never)).toBe(false);
     });
 
     it("renders text after compositing while preserving scene color", () => {
@@ -329,7 +347,7 @@ describe("GpuTextLayerHost", () => {
             clearStack: true
         });
         expect(options.layerFilter({layer: host})).toBe(true);
-        expect(options.layerFilter({layer: {id: "vector"}})).toBe(false);
+        expect(options.layerFilter({layer: {id: "vector", props: {}}})).toBe(false);
     });
 
     it("maps TextLayer-local objects back to scene-global pick indices", () => {

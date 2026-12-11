@@ -71,17 +71,14 @@ export class ErdblickTargetNavigationAdapter {
         const position: NavigationAnchor = [...info.target];
         this.pendingTarget = {
             position,
-            ...(target.surfaceNormal
-                ? {surfaceNormal: [...target.surfaceNormal]}
-                : {}),
             origin: target.origin ?? "unknown"
         };
         const minimumTargetDistance =
             this.options.getMinimumTargetDistance(this.pendingTarget);
         return {
             coordinate: [...position],
-            // Erdblick anchors can be snapped from a pick proxy or path ribbon. Preserve the
-            // snapped coordinate's actual projected pixel rather than claiming the raw pointer.
+            // The picking radius can reach a nearby device pixel; preserve that physical hit's
+            // projected pixel.
             screenPosition: [info.projectedPosition[0], info.projectedPosition[1]],
             ...(minimumTargetDistance === undefined || minimumTargetDistance === 0
                 ? {}

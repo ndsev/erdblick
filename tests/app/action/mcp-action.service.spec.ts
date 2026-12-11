@@ -834,7 +834,7 @@ describe("McpActionService", () => {
         const result = read(service);
         expect(result.values).toHaveLength(32);
         const omission = result.omissions.find(item => item.omittedCount);
-        expect(omission?.omittedCount).toBe(35);
+        expect(omission?.omittedCount).toBe(67);
         expect(result.values.some(item => JSON.stringify(item.target) === JSON.stringify(omission?.target))).toBe(false);
         expect(result.complete).toBe(false);
     });
@@ -964,6 +964,7 @@ describe("McpActionService", () => {
         await vi.waitFor(() => expect(service.hasPendingAction).toBe(false));
         expect(inspections.inspectFeatureIds).not.toHaveBeenCalled();
         expect(stream.sendActionControl).toHaveBeenCalledTimes(operation === "disconnect" ? 0 : 1);
+        if(operation!=="disconnect")expect(stream.sendActionControl).toHaveBeenLastCalledWith(expect.anything(),expect.objectContaining({error:expect.objectContaining({outcome:'unknown'})}));
     });
 
     it("navigates explicit bounds but cancels a pending fit on a human gesture", async () => {

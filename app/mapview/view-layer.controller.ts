@@ -129,7 +129,13 @@ export class ViewLayerController {
         this.coverage = new ViewLayerCoverage(
             (layer, level) => viewState.visibleLayerTileIds(viewIndex, layer.mapId, layer.layerId, level),
             (layer, tiles, context) => tileStream.discoverObjectPartitions(layer, tiles, context),
-            () => this.scheduleReconcile()
+            () => this.scheduleReconcile(),
+            () => {
+                const state = viewState.viewStateFor(this.viewIndex), view = state?.viewport;
+                return view ? {west: view.west, south: view.south, width: view.width, height: view.height,
+                    metersPerPixel: state?.metersPerPixel ?? 1,
+                    measurementBasis: viewState.state.mode2dState.getValue(this.viewIndex) ? 'ground' : 'physical'} : undefined;
+            }
         );
         this.unregisterDiagnostics = diagnostics.register(
             viewIndex,
@@ -446,6 +452,8 @@ export class ViewLayerController {
     private viewportPresentationSignature(): string {
         const viewState = this.viewState.viewStateFor(this.viewIndex);
         const parts = [String(viewState?.coverageVersion ?? -1)];
+        if ([...this.mapInfo.mapgetLayers()].some(layer => layer.origin === 'virtual'))
+            parts.push(JSON.stringify(viewState?.viewport), String(viewState?.metersPerPixel),String(this.viewState.state.mode2dState.getValue(this.viewIndex)));
         const orderedStyles = [...this.styleService.styles.values()]
             .filter(style => style.visible);
         for (const mapgetLayer of this.mapInfo.mapgetLayers()) {
@@ -1475,9 +1483,24 @@ export class ViewLayerController {
         if (!this.sceneHandle) {
             return;
         }
+        // A busy map/file render pool must not hold up the bounded cursor tail.
+        const previewLayers = [...this.styledLayers.values()].filter(owned =>
+            owned.layer?.mapgetLayer.renderLane === "drawing-preview");
+        const previewRenders = [...this.pendingVisualizationRenders].filter(item =>
+            item.owner?.mapgetLayer.renderLane === "drawing-preview");
+        if (previewLayers.length || previewRenders.length) {
+            const renderer = this.renderService.previewRenderer();
+            while (renderer.availableWorkerSlots() > 0) {
+                const rerender = previewRenders.shift();
+                if (rerender) {
+                    this.pendingVisualizationRenders.delete(rerender);
+                    this.startVisualizationRender(rerender);
+                } else if (!previewLayers.some(owned => this.dispatchOnePendingTile(owned))) break;
+            }
+        }
         while (this.renderService.availableWorkerSlots() > 0) {
-            const rerender = this.pendingVisualizationRenders.values()
-                .next().value as TileSubsetLayerVisualization | undefined;
+            const rerender = [...this.pendingVisualizationRenders].find(item =>
+                item.owner?.mapgetLayer.renderLane !== "drawing-preview");
             if (rerender) {
                 this.pendingVisualizationRenders.delete(rerender);
                 this.startVisualizationRender(rerender);
@@ -1491,7 +1514,8 @@ export class ViewLayerController {
 
     /** Dispatches one tile while rotating fairly across all active styled layers. */
     private dispatchOnePendingStyledLayerTile(): boolean {
-        const layers = [...this.styledLayers.values()];
+        const layers = [...this.styledLayers.values()].filter(owned =>
+            owned.layer?.mapgetLayer.renderLane !== "drawing-preview");
         if (!layers.length) {
             this.nextStyledLayerDispatchIndex = 0;
             return false;
@@ -1535,7 +1559,8 @@ export class ViewLayerController {
                 pending.state,
                 visualizationKey,
                 coordinateOrigin,
-                this.renderService,
+                owned.layer.mapgetLayer.renderLane === "drawing-preview"
+                    ? this.renderService.previewRenderer() : this.renderService,
                 this.styleValidationReports,
                 pending.lod,
                 pending.lineSimplificationToleranceMeters,
@@ -1549,28 +1574,6 @@ export class ViewLayerController {
             return true;
         }
         return false;
-    }
-
-    /** Remove one tile and its exact GPU contribution without touching siblings. */
-    private removeTileVisualization(
-        owned: OwnedStyledLayer,
-        key: string
-    ): void {
-        this.discardPendingTile(owned, key);
-        const visualizationKey = owned.visualizationKeyByPartition.get(key);
-        if (!visualizationKey) {
-            return;
-        }
-        owned.visualizationKeyByPartition.delete(key);
-        const visualization = owned.visualizations.get(visualizationKey);
-        if (!visualization) {
-            return;
-        }
-        owned.visualizations.delete(visualizationKey);
-        this.pendingVisualizationRenders.delete(visualization);
-        this.localInteractionVisualizationsWithOverlays.delete(visualization);
-        visualization.destroy(this.sceneHandle);
-        this.scheduleInteractionPresenceReconcile(owned.layer, key);
     }
 
     /**

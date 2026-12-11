@@ -1,3 +1,4 @@
+import {validateShaderModuleUniformLayout} from "@luma.gl/shadertools";
 import {
     describe,
     expect,
@@ -654,4 +655,12 @@ describe("ErdblickVectorLayer model order", () => {
       Array.from({ length: 64 }, (_, index) => index),
     );
   });
+});
+
+// Exercise luma's real parser: model mocks cannot detect a rejected uniform block.
+it('accepts scene and picking uniform layouts in luma before creating GPU models', () => {
+    for (const module of [gpuSceneShaderModule, gpuSceneMaskShaderModule, gpuSceneSemanticOverlayShaderModule]) {
+        expect(() => validateShaderModuleUniformLayout(module, 'vertex')).not.toThrow();
+        expect(() => validateShaderModuleUniformLayout(module, 'fragment')).not.toThrow();
+    }
 });

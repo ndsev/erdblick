@@ -118,15 +118,43 @@ Feature-relative navigation is split into generic camera behavior and Erdblick r
 - deck.gl's base `Controller` owns target acquisition, gesture lifetime, input origins and public numeric state behind the experimental `_targetNavigation` option. Concrete states and viewports own camera invariants; target-aware transitions reuse that geometry. Erdblick uses `MapController`: pan translates the common-space viewport centre only in Web Mercator X/Y, while rotate/zoom use the radius-aware orbit transform. The fork also supports Globe and Terrain composition, but Erdblick does not enable those controllers.
 - `app/mapview/deck/navigation/erdblick-target-navigation.adapter.ts` uses the package-root `InteractionTarget` and `InteractionTargetContext<WebMercatorViewport>` contracts to map Erdblick's rich feature target to a numeric snapshot and public `interactionTargetPosition` changes back to the product indicator lifecycle. No deep imports or downstream controller subclass are needed.
 - `app/mapview/deck/navigation/web-mercator-feature-navigation.adapter.ts` owns Erdblick's settled ground-centre conversion and shared map-projection contract. Erdblick chooses the minimum-distance preference; deck.gl applies its analytical metric clamp, without a downstream scalar zoom search. `ErdblickMapView` and direct viewport consumers use the same custom `WebMercatorViewport`: the ordinary far-plane margin is supplemented by a physical -100 m altitude floor for close below-sea-level geometry, while Erdblick's longer bounded horizon cap prevents grazing views from being cut off by math.gl's short default cap. Active camera reconstruction is delegated to deck.gl's public `WebMercatorViewport` planar-pan and orbit/zoom operations.
-- `app/mapview/deck/navigation/erdblick-navigation-anchor.util.ts` owns deep picking, eligible-representation traversal, path snapping, point anchors, and coordinate conversion.
+- `app/mapview/deck/deck-picking.controller.ts` owns eligible-layer traversal and the single physical-depth query shared by explicit navigation targets, controller acquisition and drawing surfaces. `navigation/erdblick-navigation-anchor.util.ts` gates navigation/marker capabilities and delegates physical XYZ decoding to `deck-geometry.util.ts`; source-line refinement belongs to drawing acquisition. The navigation indicator is a fixed-size screen circle.
 - `app/mapview/deck/deck-viewport-coverage.util.ts` owns the geographic footprint calculation used for tile coverage. It consumes the shared projection viewport so every renderable ground point is requestable, while keeping geographic normalization and padding separate from navigation math.
-- `app/mapview/deck/deck-view.controller.ts` owns one provider-time filtered physical pick, feature identity, retained pointerless-command policy, the navigation indicator, first-person switching, and controller wiring. It does not cache a DOM pointer/touch target for controller acquisition.
+- `app/mapview/deck/deck-view.controller.ts` wires the picker, retained pointerless-command policy, navigation indicator and first-person switching to the controller. It does not cache a DOM pointer/touch target for controller acquisition.
 - `CameraViewState.position` may be nonzero in active target-relative Deck state and is accepted for backward-compatible exact input. When interaction settles, Erdblick re-expresses the equivalent camera with a ground-centred `[0, 0, 0]` offset for TileLayer LOD, persistence, and view synchronization; longitude/latitude/zoom may change while the projected camera pose remains equivalent. Orthographic views use zero explicitly.
 
-Erdblick passes deck.gl only `[longitude, latitude, altitude]` and view-local screen coordinates. Deck reconstructs pointer/touch gesture origins and owns view-to-canvas offsets; the provider uses the supplied viewport for one synchronous filtered pick and returns the target's honest projected view-local pixel. Feature IDs, picking records, surface normals, and rendered layer objects remain application state because their lifetime is tied to tile and visualization updates.
+Erdblick passes deck.gl only `[longitude, latitude, altitude]` and view-local screen coordinates. Deck reconstructs pointer/touch gesture origins and owns view-to-canvas offsets; the provider uses the supplied viewport for one synchronous filtered pick and returns the target's honest projected view-local pixel. Feature IDs, target origin, picking records and rendered layer objects remain application state because their lifetime is tied to tile and visualization updates.
 
 ## Not in first delivery parity scope
 - OSM base map parity
 - search marker parity
 - zoom-to-rectangle animation parity
 - right-click tile outline parity
+
+## Drawing and measurement presentation
+
+Each drawing session captures a stable view ID and 2D/3D space. A projection
+change or view removal pauses incompatible input. `DrawingToolsService` owns
+objects/gestures; Deck receives narrow semantic hooks, projected handles and
+working-plane configuration. Pointer placement consumes both pointerdown and
+pointerup so navigation cannot retain half a gesture. Handles capture the pointer;
+a completed drag commits one native edit, while previews coalesce independently.
+
+`deck-drawing.util.ts` inverts the actual Mercator camera on the physical ECEF
+plane and shares projected segment picking with navigation. Snapping reads
+original geometry through an installed subset's `snapGeometry`; scene revision
+invalidates the bounded cache. It never asks for datasource geometry on pointer
+motion. First-person pointer drawing is unavailable. Polar data remains native;
+Mercator presentation omissions and fit limits are explicit.
+
+Geometry candidates must satisfy the active Shift constraint. Exclude the edited
+vertex and incident segments, retaining other self-geometry. Off-plane projection
+requires an explicit option and displays both targets and their displacement.
+Local filter subscriptions include the viewport for marker selection: native
+filtering reuses cached evaluated paths to distribute at most 1,000 markers over
+the visible path. It does not change accepted source, physical metrics or save
+state. Remote coverage-only subscription behavior remains unchanged.
+
+Map scale uses the current viewport's projected ground reference, updates on
+camera/resize changes and has one owner per view. It makes no data requests and
+is hidden when a meaningful ground projection is unavailable.

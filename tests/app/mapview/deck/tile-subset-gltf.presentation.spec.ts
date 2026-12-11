@@ -223,11 +223,15 @@ describe("TileSubsetGltfPresentation", () => {
         };
         const first = await install(13, 1);
         const token = presentation.installInteraction(registry as any, first,
-            {id: "selection", effect: {opacity: 1, tintMix: 1, edgeWidth: 0, haloRadius: 0, haloOpacity: 0,
+            {id: "selection", effect: {tint: [220, 140, 40, 128], opacity: 0.5, tintMix: 0.25, edgeWidth: 0, haloRadius: 0, haloOpacity: 0,
                 stripeSpacing: 0, stripeWidth: 0, stripeOpacity: 0, stripeAngle: 0, stripeOffset: 0, stripeSoftness: 0},
             order: 2}, () => true)!;
         expect(registry.upsertShared.mock.calls.at(-1)![0]).toBe(first.key);
         expect(registry.upsertShared.mock.calls.at(-1)![2].placement).toEqual(first.placement);
+        expect(registry.upsertShared.mock.calls.at(-1)![2].data).toEqual([expect.objectContaining({
+            color: [220, 140, 40, 64], tintMix: 0.25, flatTint: true, depthTest: false
+        })]);
+        expect(first.data[0].color).toEqual([10, 20, 30, 255]);
         const next = await install(14, 0.01);
         expect(assetStore.retain.mock.calls[0][0].cacheKey).toBe(assetStore.retain.mock.calls[1][0].cacheKey);
         expect(next.key).not.toBe(first.key);

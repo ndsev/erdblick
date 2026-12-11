@@ -54,6 +54,8 @@ export interface FilterSubscriptionDefinition {
 
 /** Mutable output demand for one filter definition. Order is significant. */
 export interface FilterSubscriptionCoverage {
+    /** Client-only derived drawing demand; never changes accepted GeoJSON or remote filters. */
+    drawingViewport?: {west:number;south:number;width:number;height:number;metersPerPixel:number;measurementBasis:'ground'|'physical'};
     partitions: PartitionId[];
     priorityPartitions?: PartitionId[];
     roots?: Array<{
@@ -154,6 +156,7 @@ function cloneDefinition(definition: FilterSubscriptionDefinition): FilterSubscr
 
 function cloneCoverage(coverage: FilterSubscriptionCoverage): FilterSubscriptionCoverage {
     return {
+        ...(coverage.drawingViewport ? {drawingViewport:{...coverage.drawingViewport}} : {}),
         partitions: coverage.partitions.map(partitionJson),
         ...(coverage.priorityPartitions ? {
             priorityPartitions: coverage.priorityPartitions.map(partitionJson)
@@ -219,7 +222,7 @@ export function filterSubscriptionCoverageEqual(
     left: FilterSubscriptionCoverage,
     right: FilterSubscriptionCoverage
 ): boolean {
-    return orderedPartitionsEqual(left.partitions, right.partitions) &&
+    return JSON.stringify(left.drawingViewport) === JSON.stringify(right.drawingViewport) && orderedPartitionsEqual(left.partitions, right.partitions) &&
         orderedPartitionsEqual(
             left.priorityPartitions,
             right.priorityPartitions
@@ -353,7 +356,8 @@ export class FilterSubscriptionRef {
         this.assertLive();
         if (filterSubscriptionCoverageEqual(coverage, this.coverageValue)) return;
         const nextCoverage = cloneCoverage(coverage);
-        const rootsChanged = !rootsEqual(nextCoverage.roots, this.coverageValue.roots);
+        const rootsChanged = !rootsEqual(nextCoverage.roots, this.coverageValue.roots)
+            || JSON.stringify(nextCoverage.drawingViewport) !== JSON.stringify(this.coverageValue.drawingViewport);
         const previousPartitions = this.coveredPartitions;
         ++this.revision;
         this.coverageValue = nextCoverage;
@@ -448,6 +452,11 @@ export class FilterSubscriptionRef {
         this.owner.releaseFilterSubscription(this);
     }
 
+    /** A local document edit prepares replacement bytes for every covered partition, including delivered ones. */
+    fullCoverageRequestJson(): Record<string, unknown> {
+        return this.requestJson(this.coverageValue.partitions);
+    }
+
     /** UTF-8 bytes for the immutable definition, filter identity and empty partition array. */
     requestHeaderBytes(): number {
         return this.headerBytes ??= jsonBytes({
@@ -486,6 +495,7 @@ export class FilterSubscriptionRef {
         const roots = indices(this.rootOrder);
         return {
             ...cloneDefinition(this.definitionValue),
+            ...(this.coverageValue.drawingViewport ? {drawingViewport:{...this.coverageValue.drawingViewport}} : {}),
             partitions: partitions.map(partitionJson),
             ...(priorities.length ? {
                 priorityPartitions: priorities.map(i => partitionJson(this.coverageValue.priorityPartitions![i]))

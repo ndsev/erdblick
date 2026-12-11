@@ -13,7 +13,7 @@ import type {
     TileSubsetLayerRenderer
 } from "../../../build/libs/core/erdblick-core";
 import type {
-    TileSubsetLayerRenderResult,
+    TileSubsetLayerRenderResult,PointCloudSampleResult,
     TileSubsetLayerRenderCatalogInstall,
     TileSubsetLayerRenderCatalogInstalled,
     TileSubsetLayerRenderTask,
@@ -101,7 +101,7 @@ function installCatalog(message: TileSubsetLayerRenderCatalogInstall): void {
 }
 
 /** Rendering only consumes catalogs whose installation has been acknowledged. */
-function parserFor(task: TileSubsetLayerRenderTask): ParserCacheEntry {
+function parserFor(task: Pick<TileSubsetLayerRenderTask,'mapId'|'catalogRevision'>): ParserCacheEntry {
     const key = `${task.catalogRevision}:${task.mapId}`;
     const cached = parserCache.get(key);
     if (!cached) throw new Error(`Subset render worker has no installed catalog '${key}'.`);
@@ -117,7 +117,7 @@ function parserFor(task: TileSubsetLayerRenderTask): ParserCacheEntry {
  */
 function installFieldDict(
     entry: ParserCacheEntry,
-    task: TileSubsetLayerRenderTask
+    task: Pick<TileSubsetLayerRenderTask,'stringPoolId'|'fieldDictBlob'>
 ): void {
     const previousSize = entry.fieldDictSizes.get(task.stringPoolId);
     if (!task.fieldDictBlob) {
@@ -363,6 +363,23 @@ self.onmessage = async (event: MessageEvent<TileSubsetLayerRenderWorkerInbound>)
         installed.catalogKeys = [...parserCache.keys()];
         self.postMessage(installed);
         return;
+    }
+    if(event.data.type==='PointCloudSampleRequest'){
+        const request=event.data,result:PointCloudSampleResult={type:'PointCloudSampleResult',requestId:request.requestId};
+        try{
+            await initializeLibrary();
+            if(cachedPointCloudInput?.key!==request.cacheKey){
+                if(!request.input)throw new Error('Point-cloud input changed before acquisition.');
+                const parser=parserFor(request.input);installFieldDict(parser,request.input);
+                cachedPointCloudInput?.subset.delete();cachedPointCloudInput=null;
+                const subset=uint8ArrayToWasmOrThrow(data=>parser.parser.readTileSubsetLayer(data),request.input.subsetBlob);
+                if(!subset)throw new Error('Point-cloud source is unavailable.');
+                cachedPointCloudInput={key:request.cacheKey,subset};
+            }
+            const source=cachedPointCloudInput.subset;
+            result.position=JSON.parse(source.pointCloudPoint(JSON.stringify(request.lookup)))??undefined;
+        }catch(error){result.error=String(error);}
+        result.cacheKey=cachedPointCloudInput?.key;self.postMessage(result);return;
     }
     let result: TileSubsetLayerRenderResult;
     try {

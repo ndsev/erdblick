@@ -1,0 +1,13 @@
+.location-terms-dialog {
+  .location-terms-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin: 1rem 0;
+  }
+  .location-terms-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+}

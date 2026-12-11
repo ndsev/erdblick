@@ -82,7 +82,7 @@ export class DeckSpatialExtentOverlay {
         }
     }
 
-    /** Hit the displayed tile first, then return its complete original extent rather than the clipped quad. */
+    /** Hit the displayed tile, then return its complete original extent. */
     hit(longitude: number, latitude: number): RenderRectangle | null {
         const hit = this.pick(longitude, latitude);
         return hit ? spatialExtentEnvelope(this.queries.bounds(hit.layer, hit.region)) : null;

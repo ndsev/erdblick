@@ -3,13 +3,14 @@
  * Streaming packets can arrive between frames. Publish them as a batch, and keep
  * retired buffers alive until Deck has rebound every model to the new generation.
  */
+import {DrawingLayer} from "./drawing.layer";
 import type {Device} from "@luma.gl/core";
 import type {DeckInteractionOutline} from "./deck-interaction-outline.visualization";
 import type {DeckLayerRegistry} from "./deck-layer-registry.util";
 import type {DeckSemanticZIndex} from "./deck-semantic-z-index.visualization";
 import {createErdblickVectorLayers, type ErdblickVectorLayer} from "./erdblick-vector.layer";
 import {GpuSceneMaskController} from "./gpu-scene-mask.controller";
-import {GpuScene} from "./gpu-scene.visualization";
+import {GpuScene, type GpuLabelReplacement} from "./gpu-scene.visualization";
 import {createGpuTextLayerHost, type GpuTextLayerHost} from "./gpu-text-layer.host";
 
 export class DeckGpuPresentation {
@@ -19,6 +20,7 @@ export class DeckGpuPresentation {
     vectors: readonly ErdblickVectorLayer[] = [];
     private readonly gpuVectorDisabledPickIndices = new Set<number>();
     text: GpuTextLayerHost | null = null;
+    private drawings: DrawingLayer[] = [];
     mask: GpuSceneMaskController | null = null;
     private gpuSceneRedrawTimer: ReturnType<typeof setTimeout> | null = null;
     private gpuSceneRedrawBurstStartedAtMs = 0;
@@ -29,7 +31,9 @@ export class DeckGpuPresentation {
         private readonly layerRegistry: DeckLayerRegistry,
         private readonly semanticZIndex: DeckSemanticZIndex,
         private readonly interactionOutline: DeckInteractionOutline,
-        private readonly requestRender: (reason: string) => void
+        private readonly requestRender: (reason: string) => void,
+        private readonly labelReplacement: () => GpuLabelReplacement | undefined = () => undefined,
+        private readonly onSceneChanged: () => void = () => {}
     ) {}
 
     /** Publish the scene only after Deck has supplied the device that owns its resources. */
@@ -65,6 +69,18 @@ export class DeckGpuPresentation {
             this.scene,
             is2d
         );
+        this.drawings = (["geometry", "interaction", "labels"] as const).map(drawingPass =>
+            new DrawingLayer({
+                id: `builtin/drawing-${viewIndex}-${drawingPass}`,
+                data: [], scene: this.scene!, flattenZ: is2d, drawingPass,
+                labelReplacement: this.labelReplacement,
+                disabledPickIndices: this.gpuVectorDisabledPickIndices,
+                pickable: true, drillPickEligible: true, navigationAnchorEligible: false,
+                geometryPickEligible: drawingPass === "geometry" ? "source" : undefined
+            })
+        );
+        this.drawings.forEach((layer, index) =>
+            this.layerRegistry.upsert(layer.id, layer, [450, 4_002, 476][index]));
         this.mask = new GpuSceneMaskController(
             device,
             this.scene,
@@ -108,6 +124,8 @@ export class DeckGpuPresentation {
         if (this.text) {
             this.layerRegistry.remove(this.text.id);
         }
+        for (const layer of this.drawings) this.layerRegistry.remove(layer.id);
+        this.drawings = [];
         this.vectors = [];
         this.text = null;
     }
@@ -157,8 +175,10 @@ export class DeckGpuPresentation {
             layer.sceneChanged();
         }
         this.text?.sceneChanged();
+        for (const layer of this.drawings) layer.sceneChanged();
         this.mask?.sceneChanged();
         this.semanticZIndex.sceneChanged();
+        this.onSceneChanged();
         // Keep the previous lookup generation alive through one complete
         // follow-up frame. Optional post-processing can make Deck draw again
         // before every retained model has observed the new presentation.

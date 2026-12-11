@@ -1,0 +1,10 @@
+{
+  "numberOfViews": 1,
+  "focus": 0,
+  "cameraView": [{"lon": 11, "lat": 48, "alt": 800, "h": 0, "p": -0.5235987755982988, "r": 0}],
+  "mode2d": [false],
+  "osm": ["0~0"],
+  "tileBorders": [false],
+  "selected": [],
+  "marker": false
+}

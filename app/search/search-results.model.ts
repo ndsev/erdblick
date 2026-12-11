@@ -127,10 +127,10 @@ export class SearchResults {
     progressByRequestKey = new Map<string, SearchRequestProgress>();
     searchResultTilesBySourceKey = new Map<string, SearchResultTileContribution>();
     searchResultPointsByFeatureKey = new Map<string, SearchResultPoint>();
-    searchResultPointsCache: SearchResultPoint[] = [];
     searchResultPointBucketsCache: SearchResultPointBucket[] = [];
     searchResultPointBucketIndexBySourceKey = new Map<string, number>();
-    searchResultPointsCacheDirty = false;
+    /** Even an empty rebuild must publish one subsequent clear. */
+    private searchResultPointsChangedSinceClear = false;
     searchResultPointsVersion = 0;
     readonly searchResultDensityIndex: SearchResultDensity;
 
@@ -304,7 +304,7 @@ export class SearchResults {
         this.searchResultPointsByFeatureKey = nextPoints;
         this.searchResultPointBucketsCache = nextBuckets;
         this.searchResultPointBucketIndexBySourceKey = this.searchResultPointBucketIndex(nextBuckets);
-        this.searchResultPointsCacheDirty = true;
+        this.searchResultPointsChangedSinceClear = true;
         this.searchResultPointsVersion += 1;
     }
 
@@ -338,7 +338,7 @@ export class SearchResults {
             pointsChanged = true;
         }
         if (pointsChanged || batch.results.length > 0) {
-            this.searchResultPointsCacheDirty = this.searchResultPointsCacheDirty || pointsChanged;
+            this.searchResultPointsChangedSinceClear = this.searchResultPointsChangedSinceClear || pointsChanged;
             this.searchResultPointsVersion += pointsChanged ? 1 : 0;
         }
     }
@@ -398,7 +398,7 @@ export class SearchResults {
             }
         }
         if (pointsChanged || densityChanged) {
-            this.searchResultPointsCacheDirty = this.searchResultPointsCacheDirty || pointsChanged;
+            this.searchResultPointsChangedSinceClear = this.searchResultPointsChangedSinceClear || pointsChanged;
             this.searchResultPointsVersion += 1;
         }
     }
@@ -438,34 +438,23 @@ export class SearchResults {
         };
     }
 
-    /** Returns one session's cached marker list, rebuilding it only after mutations. */
-    getSessionSearchResultPoints(): SearchResultPoint[] {
-        if (this.searchResultPointsCacheDirty) {
-            this.searchResultPointsCache = Array.from(this.searchResultPointsByFeatureKey.values());
-            this.searchResultPointsCacheDirty = false;
-        }
-        return this.searchResultPointsCache;
-    }
-
-    /** Returns one session's cached marker list grouped by source map/layer/tile. */
+    /** Returns one session's marker buckets grouped by source map/layer/tile. */
     getSessionSearchResultPointBuckets(): SearchResultPointBucket[] {
         return this.searchResultPointBucketsCache;
     }
 
-    /** Clears one session's marker caches and returns whether anything changed. */
+    /** Clears one session's marker bookkeeping and returns whether anything changed. */
     private clearSessionSearchResultPoints(): boolean {
         if (!this.searchResultPointsByFeatureKey.size
-            && !this.searchResultPointsCache.length
             && !this.searchResultPointBucketsCache.length
             && !this.searchResultPointBucketIndexBySourceKey.size
-            && !this.searchResultPointsCacheDirty) {
+            && !this.searchResultPointsChangedSinceClear) {
             return false;
         }
         this.searchResultPointsByFeatureKey.clear();
-        this.searchResultPointsCache = [];
         this.searchResultPointBucketsCache = [];
         this.searchResultPointBucketIndexBySourceKey.clear();
-        this.searchResultPointsCacheDirty = false;
+        this.searchResultPointsChangedSinceClear = false;
         this.searchResultPointsVersion += 1;
         this.searchResultDensityIndex.clear();
         return true;

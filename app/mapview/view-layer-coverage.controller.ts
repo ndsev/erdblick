@@ -3,6 +3,7 @@
  * visible-tile array. Object layers discover members asynchronously at the
  * datasource’s association level, with expiry and retry scoped to this view.
  */
+import type {FilterSubscriptionCoverage} from "../mapdata/filter-subscription.model";
 import type {SpatialRequestContext} from "../mapdata/spatial-extent.model";
 import type {MapgetLayer} from "../mapdata/mapget-layer.model";
 import type {MapTileStreamService} from "../mapdata/map-tile-stream.service";
@@ -23,7 +24,8 @@ export class ViewLayerCoverage {
     constructor(
         private readonly visibleTiles: (layer: MapgetLayer, level: number) => readonly number[],
         private readonly discover: MapTileStreamService["discoverObjectPartitions"],
-        private readonly scheduleReconcile: () => void
+        private readonly scheduleReconcile: () => void,
+        private readonly drawingViewport: () => FilterSubscriptionCoverage["drawingViewport"] = () => undefined
     ) {}
 
     dispose(): void {
@@ -59,6 +61,7 @@ export class ViewLayerCoverage {
     objectPartitionsForViewport(
         layer: MapgetLayer, context: SpatialRequestContext
     ): readonly PartitionId[] {
+        if (layer.origin === "virtual") return [{kind: "object", id: "0"}];
         const level = layer.tileAssociationLevel;
         if (level === null) {
             return [];
@@ -158,11 +161,12 @@ export class ViewLayerCoverage {
         priorityPartitions: readonly PartitionId[]
     ): void {
         const previous = this.regularCoverageByLayer.get(layer);
-        if (previous?.partitions === partitions &&
+        if (layer.mapgetLayer.origin !== "virtual" && previous?.partitions === partitions &&
             previous.priorityPartitions === priorityPartitions) {
             return;
         }
-        layer.setPartitionCoverage(partitions, priorityPartitions);
+        layer.setPartitionCoverage(partitions, priorityPartitions, undefined,
+            layer.mapgetLayer.origin === "virtual" ? this.drawingViewport() : undefined);
         this.regularCoverageByLayer.set(layer, {
             partitions,
             priorityPartitions

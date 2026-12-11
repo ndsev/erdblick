@@ -52,6 +52,16 @@ specs and `support/` helpers; `tsconfig.eslint.json` also keeps those files in t
 typed lint checks. Playwright specs have their own runner and are not part of
 this discovery glob.
 
+## npm tooling
+
+`npm run test:toolchain` checks the archive consumers and Angular's
+critical CSS integration. It uses disposable local files, caches and loopback
+HTTP fixtures; it does not fetch packages or Node.js headers from the internet.
+These checks also run in `npm run lint` through its `prelint` hook. See
+[npm tooling patches](../vendor/npm-tooling/README.md) for provenance and rebuild
+instructions. Re-run them after `npm ci` when changing the patches or their
+dependency versions.
+
 ## Native core
 
 ```bash

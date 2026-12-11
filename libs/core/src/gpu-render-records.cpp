@@ -748,7 +748,7 @@ void GpuRenderPacketBuilder::endContribution()
     impl_->contributionStreamStarts.clear();
 }
 
-void GpuRenderPacketBuilder::appendPoint(
+GpuInstanceRecordHandle GpuRenderPacketBuilder::appendPoint(
     GpuPointRecordData const& point,
     bool billboard,
     bool depthTest,
@@ -784,6 +784,7 @@ void GpuRenderPacketBuilder::appendPoint(
         appendScalar(bytes, stroke->angleFromSourceRadians);
         appendScalar(bytes, stroke->offsetAlongLinePixels);
     }
+    return {impl_->packet.streams[streamIndex].materialKey,impl_->recordCount(streamIndex)-1};
 
 }
 
@@ -1380,7 +1381,7 @@ void GpuRenderPacketBuilder::appendTriangleMesh(
     }
 }
 
-void GpuRenderPacketBuilder::appendIcon(
+GpuInstanceRecordHandle GpuRenderPacketBuilder::appendIcon(
     GpuIconRecordData const& icon,
     bool billboard,
     bool depthTest)
@@ -1408,6 +1409,7 @@ void GpuRenderPacketBuilder::appendIcon(
     for (auto const value : icon.pixelOffset) appendScalar(bytes, value);
     for (auto const value : icon.uv) appendScalar(bytes, value);
     impl_->appendCommon(bytes, icon.style, icon.flags | 1U);
+    return {impl_->packet.streams[streamIndex].materialKey,impl_->recordCount(streamIndex)-1};
 
 }
 

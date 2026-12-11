@@ -29,6 +29,7 @@ const char *__asan_default_options() {
 
 #include "aabb.h"
 #include "buffer.h"
+#include "drawing.h"
 #include "interop/js-object.h"
 #include "mapget/model/info.h"
 #include "mapget/model/point.h"
@@ -565,6 +566,40 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("getSize", &SharedUint8Array::getSize)
         .function("getPointer", &SharedUint8Array::getPointer);
 
+    ////////// Browser-owned drawing models; no service or HTTP dependency.
+    em::class_<DrawingSource>("DrawingSource")
+        .constructor<std::string>()
+        .function("replace", &DrawingSource::replace)
+        .function("preview", &DrawingSource::preview)
+        .function("rows", &DrawingSource::rows)
+        .function("describe", &DrawingSource::describe)
+        .function("source", &DrawingSource::source)
+        .function("exportGeoJson", &DrawingSource::exportGeoJson)
+        .function("checkpoint", &DrawingSource::checkpoint)
+        .function("restore", &DrawingSource::restore)
+        .function("editDescription", &DrawingSource::editDescription)
+        .function("editObjects", &DrawingSource::editObjects)
+        .function("stage", &DrawingSource::stage)
+        .function("commitStage", &DrawingSource::commitStage)
+        .function("cancelStage", &DrawingSource::cancelStage)
+        .function("object", &DrawingSource::object)
+        .function("branch", &DrawingSource::branch)
+        .function("append", &DrawingSource::append)
+        .function("join", &DrawingSource::join)
+        .function("schema", &DrawingSource::schema)
+        .function("dictionary", &DrawingSource::dictionary)
+        .function("filter", &DrawingSource::filter)
+        .function("snapshot", &DrawingSource::snapshot);
+    em::function("drawingDistance", &drawingDistance);
+    em::function("drawingFormatJson", &drawingFormatJson);
+    em::function("drawingCoordinatesToGeoJson", &drawingCoordinatesToGeoJson);
+    em::function("drawingToOrdinary", &drawingToOrdinary);
+    em::function("drawingEvaluate", &drawingEvaluate);
+    em::function("drawingPointDistance", &drawingPointDistance);
+    em::function("drawingToolGeoJson", &drawingToolGeoJson);
+    em::function("drawingMetrics", &drawingMetrics);
+    em::function("drawingSnap", &drawingSnap);
+
     ////////// Point
     em::value_object<mapget::Point>("Point")
         .field("x", &mapget::Point::x)
@@ -753,6 +788,8 @@ EMSCRIPTEN_BINDINGS(erdblick)
         .function("channelSchema", &TileSubsetLayer::channelSchema)
         .function("entryRange", &TileSubsetLayer::entryRange)
         .function("valueSummaries", &TileSubsetLayer::valueSummaries)
+        .function("snapGeometry", &TileSubsetLayer::snapGeometry)
+        .function("pointCloudPoint", &TileSubsetLayer::pointCloudPoint)
         .function("resolvePick", &TileSubsetLayer::resolvePick)
         .function("findPickReferences", &TileSubsetLayer::findPickReferences)
         .function("findShapePointPickReferences", &TileSubsetLayer::findShapePointPickReferences)

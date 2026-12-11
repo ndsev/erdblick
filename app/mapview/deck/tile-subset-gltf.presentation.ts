@@ -484,6 +484,7 @@ export class TileSubsetGltfPresentation {
                         placement: first.placement,
                         pickable: hasPickableSurface,
                         navigationAnchorEligible: hasPickableSurface,
+                        geometryPickEligible: hasPickableSurface ? "surface" : undefined,
                         markerAnchorEligible: hasPickableSurface,
                         hoverIdentityEligible: false,
                         modelMatrix

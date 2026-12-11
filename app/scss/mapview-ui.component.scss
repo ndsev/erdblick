@@ -16,6 +16,7 @@
   }
 
   .scene-mode-toggle {
+    position: relative;
     .p-selectbutton {
       .p-togglebutton {
         padding: 0;
@@ -292,4 +293,24 @@
   }
 
   @include value-bubble.variants;
+}
+
+// Local ground scale follows each view and its display units.
+.map-scale-bar {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 0;
+  color: var(--p-text-color);
+  background: var(--p-content-background);
+  border: 1px solid var(--p-content-border-color);
+  border-radius: 4px;
+  font-size: 11px;
+  padding: 4px 6px;
+  white-space: nowrap;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.view-ui-container.mirrored .map-scale-bar {
+  left: calc(100% + 8px);
+  right: auto;
 }

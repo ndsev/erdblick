@@ -1,3 +1,7 @@
+import {DrawingDocumentsService} from './drawing/drawing-documents.service';
+import {DrawingToolsService} from './drawing/drawing-tools.service';
+import {DrawingState} from "./drawing/drawing.state";
+import {EditorWorkspaceState} from "./editor/editor-workspace.state";
 import { Injector } from "@angular/core";
 import { AppActionRegistry } from "./action/action-registry.service";
 import { AppActionContributor } from "./action/action-contributor.model";
@@ -38,8 +42,12 @@ import { MapStyleService } from "./mapstyle/mapstyle.service";
 export function registerApplication(injector: Injector): AppActionRegistry {
     // The palette owns persistence but contributes no domain actions itself.
     injector.get(OmnibarState);
+    injector.get(EditorWorkspaceState);
+    injector.get(DrawingState);
     const controllers: AppActionContributor[] = [
         injector.get(UiAutomationService),
+        injector.get(DrawingDocumentsService),
+        injector.get(DrawingToolsService),
         injector.get(CoordinatesService),
         injector.get(DiagnosticsFacadeService),
         injector.get(InspectionSelectionService),

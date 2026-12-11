@@ -63,6 +63,7 @@ type SemanticPickingLayerProps = LayerProps & {
     sharedDisabledPickIndices: Set<number>;
     drillPickEligible?: boolean;
     navigationAnchorEligible?: boolean;
+    geometryPickEligible?: "source" | "surface";
     markerAnchorEligible?: boolean;
 };
 
@@ -354,6 +355,7 @@ export class DeckSemanticZIndex implements Effect {
             pickable: true,
             drillPickEligible: true,
             navigationAnchorEligible: true,
+            geometryPickEligible: "surface",
             markerAnchorEligible: true
         }), 425);
     }

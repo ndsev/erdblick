@@ -1,3 +1,4 @@
+import {DrawingDocumentsService} from './drawing/drawing-documents.service';
 import { DiagnosticsState } from "./diagnostics/diagnostics.state";
 import { HttpClient } from "@angular/common/http";
 import {
@@ -45,8 +46,8 @@ declare let window: DebugWindow;
     template: `
         <dockable-layout></dockable-layout>
         @if (!environment.visualizationOnly) {
-            <datasources></datasources>
-            <advanced-preferences></advanced-preferences>
+            <editor-workspace/>
+            <drawing-workspace/>
             <map-panel (generalPreferencesRequested)="preferences.openTab('general')"></map-panel>
             @if (layout.isDialogOpen(cacheResetDialogLayoutId)) {
                 <cache-reset-dialog></cache-reset-dialog>
@@ -94,12 +95,13 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     protected readonly featureSearchExportDialogLayoutId = FEATURE_SEARCH_EXPORT_DIALOG_LAYOUT_ID;
 
     @ViewChild('preferences') private preferences?: Pick<PreferencesComponent, 'openTab'>;
-    protected readonly notificationActions: InfoMessageActions = {
+    protected get notificationActions(): InfoMessageActions { return {
+        ...this.drawingDocuments.messageActions,
         [GPU_BUFFER_RENDERING_ACTION]: () => {
             if (!this.preferences) throw new Error('Rendering preferences are unavailable.');
             this.preferences.openTab("rendering");
         }
-    };
+    }; }
     private readonly configurationNotices: InfoMessageRef[] = [];
     private readonly releaseAlertContainer: () => void;
     private destroyed = false;
@@ -116,7 +118,7 @@ export class AppComponent implements AfterViewInit, OnDestroy {
      * Install application-wide dialog behavior, diagnostics and debug access on
      * the root component; domain startup remains in the app initializer.
      */
-    constructor(public stateService: AppStateService,
+    constructor(private readonly drawingDocuments: DrawingDocumentsService, public stateService: AppStateService,
         private httpClient: HttpClient,
         private mapInfo: MapDataService,
         private tileStream: MapTileStreamService,

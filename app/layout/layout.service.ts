@@ -1,4 +1,5 @@
 import { Injectable } from "@angular/core";
+import {Subject} from 'rxjs';
 import { InspectionDialogLayout } from "../inspection/inspection.model";
 import { AppStateService } from "../appstate/appstate.service";
 import {
@@ -16,6 +17,9 @@ import { LayoutState } from "./layout.state";
  */
 @Injectable({ providedIn: "root" })
 export class LayoutService {
+    /** The layout host publishes usable map space independently of the focused canvas. */
+    mapAreaBounds?:()=>DOMRect;
+    readonly mapAreaChanged=new Subject<void>();
     constructor(private readonly persistence: AppStateService,
         public readonly state: LayoutState) {
         persistence.snapshotReplaced.subscribe(() => this.pendingOpenDialogs.clear());
@@ -26,6 +30,21 @@ export class LayoutService {
     get baseFontSize(): number {
         return parseFloat(window.getComputedStyle(document.documentElement).fontSize);
     }
+
+    private readonly dockTabCounts = new Map<string, number>();
+
+    /** Publish each dock tab's current runtime content count. */
+    setDockTabCount(tab: string, count: number): void {
+        const previous = this.dockTabCounts.get(tab) ?? 0;
+        this.dockTabCounts.set(tab, count);
+        if (previous > 0 && count === 0) queueMicrotask(() => {
+            // Allow other domains to publish their next counts before collapsing.
+            if (this.state.isDockAutoCollapsible && !this.hasDockedSurface()) this.state.isDockOpen = false;
+        });
+    }
+
+    /** Returns whether any registered domain still owns docked content. */
+    hasLiveDockedSurfaces(): boolean { return [...this.dockTabCounts.values()].some(count => count > 0); }
 
     private readonly pendingOpenDialogs = new Set<string>();
 
@@ -130,8 +149,10 @@ export class LayoutService {
 
     /** Returns whether any generic surface is docked, optionally filtered by tab id. */
     hasDockedSurface(tabId?: string): boolean {
+        if (tabId && this.dockTabCounts.has(tabId)) return this.dockTabCounts.get(tabId)! > 0;
+        if (!tabId && this.hasLiveDockedSurfaces()) return true;
         return Object.values(this.state.dialogLayoutsState.getValue()).some(
-            (layout) => (layout.docked ?? false) && (tabId === undefined || layout.dockTab === tabId)
+            layout => layout.docked && !this.dockTabCounts.has(layout.dockTab ?? '') && (tabId === undefined || layout.dockTab === tabId)
         );
     }
 

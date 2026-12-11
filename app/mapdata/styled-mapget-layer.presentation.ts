@@ -184,7 +184,8 @@ export class StyledMapgetLayer {
     setPartitionCoverage(
         partitions: readonly PartitionId[],
         priorityPartitions: readonly PartitionId[] = [],
-        roots: FilterSubscriptionCoverage["roots"] = undefined
+        roots: FilterSubscriptionCoverage["roots"] = undefined,
+        drawingViewport?: FilterSubscriptionCoverage['drawingViewport']
     ): void {
         this.assertLive();
         if (!this.explicitRequestContext)
@@ -198,6 +199,7 @@ export class StyledMapgetLayer {
         ).map(partition => ({...partition}));
         const admitted = new Set(orderedPartitions.map(partitionKey));
         const nextCoverage: FilterSubscriptionCoverage = {
+            ...(drawingViewport && this.mapgetLayer.origin === 'virtual' ? {drawingViewport} : {}),
             partitions: orderedPartitions,
             ...(priorityPartitions.length ? {
                 priorityPartitions: priorityPartitions.filter(partition => admitted.has(partitionKey(partition))).map(partition => ({

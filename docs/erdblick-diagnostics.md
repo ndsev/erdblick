@@ -22,7 +22,8 @@ The top-right side of the main bar contains the diagnostics indicator:
 - A green dot means the backend is connected with no current datasource/catalog failure.
 - A yellow dot means the backend is connected but a datasource or its browser schema is unavailable, or catalog metadata needs attention. This also applies when every configured datasource has failed; the tooltip says **No datasource available**.
 - A red dot means the backend connection is unavailable or its stream protocol is incompatible.
-- The loading spinner always stays blue, regardless of warning or error status. Waiting for a retry alone does not show a spinner; colors stay steady, including with reduced motion.
+- The loading spinner always stays blue, regardless of warning or error status. Waiting for a retry alone does not show a spinner.
+- While automatic reconnection or datasource/catalog recovery is retrying, the status dot pulses without changing its status color. It becomes steady after recovery or when retries stop. With reduced motion enabled, the dot stays steady throughout; the tooltip still describes recovery.
 - If erdblick has seen tile errors or log entries with error level, an extra error badge appears next to the indicator.
 
 Click the indicator to open the progress popover. It shows:

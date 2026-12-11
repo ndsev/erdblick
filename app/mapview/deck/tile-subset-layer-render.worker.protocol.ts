@@ -158,6 +158,38 @@ export interface PointCloudPickResult extends TileSubsetPickResult {
     endpointRole: number;
 }
 
+/** One contiguous native stream range; cardinality is per style/entry, never per sample. */
+export interface PointCloudSampleRange {
+    materialKey: string;
+    firstRecord: number;
+    recordCount: number;
+    sourceCount: number;
+    channelOrdinal: number;
+    entryOrdinal: number;
+    endpointRole: number;
+    geometryName: string | null;
+}
+export interface PointCloudSampleLookup extends PointCloudSampleRange {
+    ordinal: number;
+}
+export interface PointCloudSampleRequest {
+    type: "PointCloudSampleRequest";
+    requestId: string;
+    cacheKey: string;
+    lookup: PointCloudSampleLookup;
+    input?: Pick<
+        TileSubsetLayerRenderTask,
+        "mapId" | "catalogRevision" | "stringPoolId" | "fieldDictBlob" | "subsetBlob"
+    >;
+}
+export interface PointCloudSampleResult {
+    type: "PointCloudSampleResult";
+    requestId: string;
+    cacheKey?: string;
+    position?: [number, number, number];
+    error?: string;
+}
+
 /** Small browser-owned payload that cannot yet be expressed as GPU records. */
 export interface TileSubsetRenderBridge {
     gltfNodes: TileSubsetGltfBuffers;
@@ -165,6 +197,7 @@ export interface TileSubsetRenderBridge {
     coordinateOrigin: Float64Array;
     pickResults: TileSubsetPickResult[];
     pointCloudPicks?: PointCloudPickResult[];
+    pointCloudRanges?:string;
     glbAttachmentName?: string;
     gltfPlacement?: DeckGltfPlacement | null;
 }
@@ -193,11 +226,13 @@ export interface TileSubsetLayerRenderResult extends Partial<TileSubsetLayerRend
 }
 
 export type TileSubsetLayerRenderWorkerInbound =
+    PointCloudSampleRequest |
     TileSubsetLayerRenderCatalogInstall |
     TileSubsetLayerRenderTask |
     TileSubsetLayerRenderWorkerInit;
 
 export type TileSubsetLayerRenderWorkerOutbound =
+    PointCloudSampleResult |
     TileSubsetLayerRenderCatalogInstalled |
     TileSubsetLayerRenderResult |
     TileSubsetLayerRenderWorkerReady;

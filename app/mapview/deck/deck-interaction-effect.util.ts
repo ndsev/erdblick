@@ -81,35 +81,6 @@ export function resolveDeckInteractionEffect(
     };
 }
 
-/** Applies tint and opacity without changing the source array representation. */
-export function interactionColor(
-    source: ArrayLike<number>,
-    offset: number,
-    effect: DeckInteractionEffect,
-    override?: DeckRgba
-): DeckRgba {
-    if (override) {
-        return [
-            override[0],
-            override[1],
-            override[2],
-            Math.round(override[3] * effect.opacity)
-        ];
-    }
-    const mix = effect.tint ? effect.tintMix : 0;
-    const inverse = 1 - mix;
-    return [
-        Math.round(Number(source[offset] ?? 0) * inverse +
-            Number(effect.tint?.[0] ?? 0) * mix),
-        Math.round(Number(source[offset + 1] ?? 0) * inverse +
-            Number(effect.tint?.[1] ?? 0) * mix),
-        Math.round(Number(source[offset + 2] ?? 0) * inverse +
-            Number(effect.tint?.[2] ?? 0) * mix),
-        Math.round(Number(source[offset + 3] ?? 255) * effect.opacity *
-            Number(effect.tint?.[3] ?? 255) / 255)
-    ];
-}
-
 /**
  * Convert the first four finite array/typed-array values to clamped 8-bit RGBA;
  * return undefined when the effect has no usable color.

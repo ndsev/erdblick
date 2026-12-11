@@ -116,8 +116,7 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
             inputDelayMs: probe.inputDelayMs, nextFrameMs: probe.nextFrameMs};
     });
     await testInfo.attach('spatial-extent-interactions', {body: JSON.stringify(result, null, 2), contentType: 'application/json'});
-    // Timing is reported, not asserted on shared CI machines. The stable
-    // regression contract is zero native reads from UI-only updates.
+    // Report timing as diagnostic data on shared CI. Assert zero native reads for UI-only updates.
     if (process.env['EB_SPATIAL_BASELINE'] !== '1') {
         expect(result.calls).toEqual({});
     } else {

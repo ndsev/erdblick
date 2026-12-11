@@ -1634,3 +1634,143 @@ MAPGET_BIN=/path/to/current/mapget EB_MAPGET_CONFIG=tests/playwright/fixtures/ma
 This test enables Chrome's WebMCP feature and uses real `getTools`/`executeTool`
 calls. Its erdblick-owned GridDataSource fixture needs no Python datasource or
 external map service. Run it separately from other integration pipelines.
+
+## Local drawing ownership
+
+Drawing and measurement authoring share `drawing-shape.cpp` and `DrawingSource`.
+
+Native source acceptance normalizes geographic positions to XYZ, using zero for missing Z while preserving exact foreign property values. Authoring version 2 has no space, plane or interpolation constraint. Two projections share the same path: 2D flattens rendering/CPU hit tests and preserves stored height during horizontal edits. 3D placement supports `height` and `map`; next-height changes never rewrite earlier vertices. Ellipses have one constant height; polygons/lines permit independent vertex heights. Derived computational planes remain internal to surface triangulation/picking.
+
+Accepted authored features store `geometry: null` and existing `erdblick:drawing` controls. `DrawingSource::source()` and `Row.feature` expose that compact representation; `Row::geometry()`, metrics and surfaces remain derived native state. Ordinary imports retain their source geometry. Supplied complete geometry is validated against supported controls before compaction. Recovery normalizes valid source, draft and saved baseline before attaching CodeMirror history, preserving invalid raw drafts. `exportGeoJson(true)` materializes standard geometry from accepted rows; the default UI export and `viewer_drawing_read` remain compact. Automation opts in with `completeGeometry`, using one revision-keyed temporary export across chunks. The export checkbox is dialog-local and resets on opening. Neither export choice updates the save baseline. Conversion to ordinary geometry materializes missing boundaries before removing controls.
+
+`drawingViewport.measurementBasis` selects ground or physical measurements per view/filter subscription, independent of source identity and camera pitch. Native rows cache ground metrics/decorations separately from accepted physical samples; camera movement does not reparse or resample source. Object/branch APIs accept a stable view or explicit basis and return it, defaulting to physical without context. Native preview sessions evaluate only the owning view's basis.
+
+`drawing-surface.cpp` owns deterministic Newell/Earcut topology and ECEF area.
+Ordered physical samples and connectivity remain in derived native state before
+camera simplification/clipping. Source acceptance validates any supplied
+`erdblick:drawing.surface` cache against controls, then removes it from source.
+Cached native Mesh geometry subdivides accepted triangles for Mercator
+presentation; no JavaScript tessellator chooses a different interior. Mesh picking
+refines a bounded rendered hit on its physical triangle directly; camera-navigation
+anchor heuristics and average feature heights must not gate drawing placement.
+Local filter requests append
+`attributes.drawing.heightState` after style projection slots (excluding grouped
+channels); canonical local heights are explicit. Remote picks retain their independent unknown-height policy.
+Keep the packaged, example and product Drawing styles accepting `mesh`.
+The surface algorithm, bounds and interoperability limits are documented in the
+[drawing guide](erdblick-drawing.md#implementation-and-limits).
+
+`DrawingState.measurementPreferences` stores browser-local creation defaults using
+validated JSON booleans, excluded from snapshots, URLs and config defaults.
+`drawing-measurements.util.ts` shares display eligibility and normalization.
+Objects keep their own `erdblick:drawing.measurements`: optional `enabled: false`
+suppresses derived measurement labels and marker materialization without erasing
+configured flags, coordinates, annotations or physical metrics. Absent `enabled`
+uses the individual flags. The toolbar updates its captured current object and
+future defaults; Helper/source/history edit only the object. Placement captures its
+settings instead of continually reading mutable defaults. Recovery/continuation
+restore the object's own settings. The status-line document name uses the shared
+active identity and replaces the tray's separate editing strip.
+
+`viewer_drawing_tool` accepts `measurements`, `measurementScope` (`defaults` or
+`current`), optional default `measurementFamily` (`line` or `area`), and a required
+`measurementTarget: {mapId, objectId, revision}` for current-object configuration.
+Omitted scope configures defaults only. Readback includes effective `measurements`
+and `measurementDefaults`; merely reading/configuring preferences never activates
+input. `viewer_drawing_edit` remains object-only. Native display tests, actual-WASM
+lifecycle tests, and `drawing-measurements.spec.ts` qualify these boundaries.
+
+One logical object remains one native feature; labels/ticks are derived attributes
+with their parent identity. `DrawingDocumentsService` owns source revisions,
+one active CodeMirror session, recovery and browser-local Save. Switching automatically saves, closes the old editor and releases its duplicate strings/history/controls; visible native sources stay registered. Only the active session is restored lazily. Failed/incomplete/invalid saves refuse the switch. Pending points use CodeMirror inverted state effects; accepted edits carry a stable object identity, with bounded native reads on Undo/Redo. Explicit Save retains history, while background mutations persist without retaining another editor. UI, source edits,
+viewport handles and public drawing actions call these owners; see
+[the drawing contract](erdblick-drawing.md#implementation-and-limits).
+
+Tool-created documents persist `implicit` provenance with their recovery record.
+Until explicit or switch-triggered Save succeeds, `VirtualSourceService.hidden` publishes map-tree
+`transient` metadata while retaining normal document-worker and native source
+ownership. Do not use the preview flag for hidden documents: it selects a separate
+worker and mutation contract. Document saves reveal sources only
+after durable storage commits, without replacing their parser or map identity.
+Explicit imports remain visible; recovered implicit drafts remain hidden.
+
+`DrawingToolsService.active` is the single input gate for placement and vertex
+editing. Retained edit targets are resume context, not input ownership. Separate
+input epochs reject late recovery, tool changes and edit selections after Pause.
+The view applies tool cursors through `DeckPicking`, retires stale hover/click
+results, hides the navigation target and releases pointer capture on Pause.
+Scene publication resamples a stationary pointer after accepted geometry replaces
+the preview; active tools suppress those inspection readbacks.
+Resuming a new object binds the single active document and its input callbacks. Opening the Editor pauses input; switching documents saves and releases it.
+`drawing-interaction.spec.ts` covers the browser handoff and draft promotion.
+Done editing clears the edit target and handles while retaining the document and
+shared object selection; Pause retains resume context. Map picks reveal the tray
+via one native branch ordinal and a bounded row window, including when the tray
+was hidden or collapsed. Local body picks consume inspection input, including Ctrl-click, and bind read-only selection; Enter activates editing. Remote feature inspection is unchanged. The Maps Edit action opens drawing Select/tray through the same document-switch owner; raw editing is an explicit toolbar/tray action.
+Toolbar/tray Save updates named records directly; only explicit first Save opens a name form. The flat tray shares AppDialog pointer capture/bounds logic, remains at least as wide as the toolbar, and routes Center through the common height-aware fit helper. `drawing-editing.spec.ts` covers these flows.
+Segment diamonds consume native open/closed segment descriptors, including polygon closure. A polyline curve detour retains its tool/document/object identity; **Continue line** drains edits and resumes that object. Enter opens selected helpers. Polygon curves are edited after Finish, with no polygon continuation mode. Native insert/delete handles cyclic indices; ambiguous child addresses fall back to owning-object selection.
+
+`DrawingSelection` supplies typed document/object/kind/path references and one primary target. Read-only picks expose primary handles without authoring metadata changes. Pointer-down captures target/modifiers, and the movement threshold distinguishes Shift selection from dragging. One gesture edits one object; secondary selected descriptors do not load complete geometries. Pointer-up/cancel retires capture even when editing remains active. All selected helpers stay expanded; curve control selections share their edge diamond’s presentation key while retaining separate physical paths. The same canonical key drives focus, dismissal and MCP open-state readback. Only the primary full context and selected/focused secondary controls enter Deck.
+
+Freehand source edits and previews call `filterDrawingStroke` in their respective
+workers. The tool captures a physical tolerance from the canvas projection, only
+reducing it when a later sample has finer resolution. Native filtering retains
+endpoints and deliberate corners, bounds smoothing displacement and simplification
+error, and retains remaining controls when the comparison budget is exhausted.
+Filter options belong to the edit request, not persisted authoring metadata;
+reopening, unit changes or zooming must not smooth the accepted controls again.
+
+Helper placement uses the same `AppDragController` pointer-capture lifecycle as the toolbar. Manual offsets are transient, relative to projected anchors and clamped by the helper host; movement makes no geometry reads or document/history edits. Native angle labels stay on the measured bisector at 15% of the shorter complete arm.
+
+Only placement modes append a cursor tail. Select-mode pointer movement must not preview retained placement controls or replace accepted measurement labels; actual handle/height gestures still use the shared edit preview. Undoing below a shape's minimum control count clears its native object selection while retaining the recoverable pending controls.
+
+`DrawingHelpersController` owns one shared row draft, expanded helpers and a bounded 24-page cache. Native `drawing-controls.cpp` returns semantic control rows (up to 100 / 64 KiB), exact XYZ lexemes, curve pairs, ring aliases and typed handles. XYZ/label/row components are shared by helpers and aggregate/child helpers. Native preview and accepted coordinate edits share `setDrawingValue`, including closed-ring aliases and linked ellipse heights. Field and handle descriptors expose altitude peers for immediate live updates without control reads. Points, filtered freehand polylines and ellipses use the common handle/height path. `setExact` rows use the normal revision-checked `objectEdit`/CodeMirror boundary; parent and child copies cannot double-commit. Save/switch apply valid fields first; invalid/stale drafts block saving. Raw edits stop gestures without discarding fields, which become stale on acceptance. Explicit dismissal discards pending fields.
+
+`DrawingHelpersComponent` owns nonmodal map-anchored surfaces rather than per-item PrimeNG Popovers. One projection frame and ResizeObserver maintain stable offsets and leader lines; movement does not fetch controls or recompute overlap placement. Clean fields share provisional drag positions. Selection/context changes rebuild handle descriptors; pointer frames update the moving record and any linked altitude peers. Focus moves on deliberate activation, not on worker replies. New annotation creation shares the shell/text field but retains Add/Delete rather than existing-label Apply/Close. Text and IME keys remain local.
+
+Dragging conservatively excludes the active object's sampled snap geometry where exact incident-edge provenance is unavailable, including the 3D surface-pick fallback. Other selected objects remain eligible. Numeric fields never apply geometry snapping. Height placement preserves Z, while Map geometry requires known physical height.
+
+Angle decorations use the native tangent bisector; the Drawing style selects their
+zero pixel offset with `attribute-filter` because their role belongs to the
+attribute validity, not the parent feature.
+
+`VirtualSourceService` owns separate document and preview `DrawingWorkerClient`
+instances. `DrawingSource::preview` accepts controls and an optional vertex edit;
+`DrawingShapeSession` retains physical segment samples and simplifies only the
+transient presentation. Do not send that geometry back through `replace`: ordinary
+GeoJSON imports deliberately use coordinate-linear semantics and would sample it
+again. Preview mutations are restricted to transient owners. Worker recovery
+retires only its own sources, dictionaries and subsets. The tools service admits
+replies only for the current input epoch, and publishes scalar changes separately
+from handle/layout changes. `drawing-performance.spec.ts` verifies the real worker
+boundary, bounded outstanding work and cancellation in 2D and 3D.
+
+Preview and document-commit replies include binary subsets for the captured active
+subscriptions. Install their final dictionary before admitting those bytes. A
+changed definition, coverage, suspended/released ref, or retired source rejects
+the captured output and uses the normal filter path. Complete-coverage snapshots
+do not invalidate the displayed revision while evaluation runs. Render scheduling
+prefers an idle worker with the exact source/catalog revision already installed;
+it never waits for catalog affinity. This avoids repeated schema installation on
+successive drawing clicks while retaining point-cloud input affinity and the
+preview lane's independent worker credit.
+
+The action catalog is generated through headless contributor registration. Keep
+registration free of native calls, worker startup or canvas access. Geometry
+snapping consumes existing immutable subset geometry and a scene-revision cache;
+never introduce pointer-driven network fetches. Numeric editing and preservation
+of polar data are separate from the current Web Mercator viewing limitation.
+
+Drawing label replacement stays in the existing coalesced `GpuTextLayerHost` snapshot. The tool supplies the accepted feature and preview partition identities for its owning view; `GpuScene.labels` excludes that feature’s labels only while the preview contribution is present. Measurement decorations carry attribute-validity picks: match their base feature identity, not only the feature-body pick. Sparse exclusions are cached against the accepted contribution lifetime, so moving a preview does not trigger native feature lookup or source/filter reconstruction per frame. Removing the preview restores accepted text. No geometry, packet ABI or persistent style mutation is involved.
+
+Map scale reuses the per-view `mapScale` AppState and its existing snapshot/URL behavior. General Preferences owns its toggles; the view UI anchors the bar beside the projection switch, mirrored with the navigation column. Deck samples nearby ground distance without introducing another scale state. Toolbar status contains operational/document information rather than duplicate metric values.
+
+The GeoJSON Editor has one CodeMirror source view. Native `drawingFormatJson` runs in the existing document worker, validates the depth/byte limits and indents by scanning tokens rather than round-tripping floating-point numbers. Explicit Format is one source history transaction. Imports, generated source and compact file downloads are readable; exact raw recovery and revision-bound MCP reads are retained. The generic native branch/value API remains available although the Quick components have been removed.
+
+`DrawingSource::Row::Derived` owns immutable accepted numeric results, segment samples and lazy alternate-basis results. Staging shares unchanged results and copies only the current segment slots for changed objects. `drawingShapeDisplay` derives labels/units from numeric anchors without re-evaluating geometry. Tick chainages are materialized lazily from those same samples. `evaluationStats` in native source descriptions records evaluated/reused objects, segments and surfaces for structural regression checks.
+
+Drawing and 3D navigation share per-view `DeckPicking` geometry acquisition and `deck-geometry.util.ts` physical-depth decoding. Explicit `geometryPickEligible` capabilities include vector/drawing geometry, semantic picks and actual GLTF surfaces, excluding labels, bounds proxies and interaction overlays; navigation eligibility remains independent. Drawing collects at most 32 identities without depth, refines original source points/lines, and requests one physical surface depth only if needed. Source projection and depth decoding use Deck’s active viewport, including first-person mode. The depth query uses surface-only passes and checks the admitted identities, so a wide ribbon cannot hide or stand in for its own feature’s face. The decoder corrects the winning device pixel, effective rendering ratio and viewport origin. Source refinement reads immutable installed subsets, including attribute `hostValues` height provenance; its 32-entry cache survives unrelated preview publications. Native `snapGeometry` exports bounded points/lines and surface availability, never mesh triangles. Cloud ordinals resolve exact samples on the existing affinity worker, reusing one material-store lookup per candidate and retaining no temporary GPU state across an await. Scene/source/camera/input changes reject stale results; unrelated contributions do not invalidate a live target.
+
+Explicit navigation targets and controller gestures use the same single physical-depth query. Persistent marker placement retains its own feature-matching policy and shares the decoder. There is no separate navigation centerline/point buffer or surface-normal enrichment pass; the indicator stays a fixed-size screen circle. Native drawing evaluation has no working-plane API; meter-exact fixture frames live only in `tests/core/drawing-fixtures.h`, while physical polygon evaluation remains in `drawing-surface.cpp`.
+
+The drawing caller retains control eligibility, self/preview exclusions, fixed 10 CSS-pixel attraction, Shift constraints and ordered accepted input. Source points/lines retain logical vertices, height provenance and perspective-correct interpolation; surfaces use unbiased rendered physical depth instead of a separate CPU intersection algorithm. In 3D a miss retains a grabbed handle's height; in 2D edits preserve its stored Z. New misses use visible reference ground. The only remembered preference is `drawingSnapGeometry`. First selection enters editing and opens the helper; Enter reopens it after dismissal. Camera gestures remain synchronous and do not wait for drawing's cloud worker or borrow its hover state.
