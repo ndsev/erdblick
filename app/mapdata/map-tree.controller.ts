@@ -55,8 +55,6 @@ export class StyleOptionNode {
     value: (boolean | number | string)[] = [];
     shortStyleId: string;
     styleId: string;
-    styleOptionGroupId: string;
-    firstInStyleGroup: boolean;
 
     /** Builds the stable key used by the tree and persisted style option state. */
     constructor(
@@ -64,14 +62,11 @@ export class StyleOptionNode {
         layerId: string,
         definition: FeatureStyleOptionWithStringType,
         styleId: string,
-        shortStyleId: string,
-        firstInStyleGroup: boolean
+        shortStyleId: string
     ) {
         this.id = definition.id;
         this.shortStyleId = shortStyleId;
         this.styleId = styleId;
-        this.styleOptionGroupId = styleId;
-        this.firstInStyleGroup = firstInStyleGroup;
         this.type = definition.type as string;
         this.info = definition;
         this.mapId = mapId;
@@ -80,7 +75,30 @@ export class StyleOptionNode {
     }
 }
 
-/** Tree row that selects and expands eligible presets for one concrete feature layer. */
+/** Shorten catalog captions only at a format boundary. Keys and style IDs remain unchanged. */
+function presetCaption(name: string, format: string): string {
+    if (!format || !name.toLowerCase().startsWith(format.toLowerCase())) return name;
+    const rest = name.slice(format.length);
+    const caption = rest.replace(/^[\s/:–—-]+/, "");
+    return caption && caption !== rest ? caption : name;
+}
+
+function layerPresetOptions(presets: ResolvedLayerPreset[], format: string) {
+    if (!presets.length) return [{label: "Standard Options", value: NO_PRESET_ID}];
+    const names = presets.map(preset => presetCaption(preset.name, format));
+    const byName = Map.groupBy(names, name => name);
+    return [
+        {label: "Custom options", value: NO_PRESET_ID},
+        ...presets.map((preset, index) => {
+            const name = names[index];
+            // Only qualify ambiguous captions in the collapsed layer's combined list.
+            const label = byName.get(name)!.length > 1 ? `${presetCaption(preset.styleId, format)} — ${name}` : name;
+            return {label, value: preset.key};
+        })
+    ];
+}
+
+/** All sheets share one qualified layer preset. Each view folds its own style boxes. */
 export class LayerPresetNode {
     readonly id = "layer-preset";
     readonly type = "Preset";
@@ -90,27 +108,23 @@ export class LayerPresetNode {
     readonly presets: ResolvedLayerPreset[];
     readonly selectOptions: Array<{ label: string; value: string }>;
     selectedPresetKeys: string[] = [];
-    expandedPresetOptions: boolean[] = [];
+    readonly collapsedStyles: Set<string>[] = [];
 
     /** Creates the stable leading control row for one map/layer option list. */
     constructor(
         mapId: string,
         layerId: string,
-        presets: ResolvedLayerPreset[]
+        presets: ResolvedLayerPreset[],
+        readonly styleIds: string[] = [],
+        readonly format = ""
     ) {
         this.mapId = mapId;
         this.layerId = layerId;
         this.key = `${mapId}/${layerId}/layer-preset`;
         this.presets = presets;
-        this.selectOptions = [
-            { label: "Custom options", value: NO_PRESET_ID },
-            ...presets.map(preset => ({ label: `${preset.styleId} — ${preset.name}`, value: preset.key }))
-        ];
+        this.selectOptions = layerPresetOptions(presets, format);
     }
 }
-
-/** Controls how a reconciled preset association changes the compact option projection. */
-export type LayerPresetPresentation = "collapse" | "expand" | "preserve";
 
 /** Identifies one concrete layer in one view for post-transaction preset inference. */
 export function layerPresetInferenceKey(viewIndex: number, mapId: string, layerId: string): string {
@@ -160,7 +174,7 @@ export function layerStyleOptions(layer: LayerTreeNode): StyleOptionNode[] {
     return layer.children.filter(isStyleOptionNode);
 }
 
-/** Returns the leading preset row from one feature-layer node, if options are present. */
+/** Returns the layer-wide preset selector, including layers with standard options only. */
 export function layerPresetNode(layer: LayerTreeNode): LayerPresetNode | undefined {
     return layer.children.find(isLayerPresetNode);
 }
@@ -176,7 +190,7 @@ export class LayerTreeNode {
     key: string;
     viewConfig: LayerViewConfig[] = [];  // This is an array, because the values are stored per MapView.
     children: LayerTreeChildNode[] = [];
-    expanded: boolean = true;
+    expanded = false;
 
     /** Wraps raw layer metadata into the structure consumed by the map tree. */
     constructor(layerInfo: LayerInfoItem, mapId: string) {
@@ -296,7 +310,31 @@ export class GroupTreeNode {
     }
 }
 
-type MapTreeSourceNode = GroupTreeNode | MapTreeNode | LayerTreeNode | LayerPresetNode | StyleOptionNode;
+/** Each stylesheet has its own heading, but the layer still owns one qualified preset selection. */
+export class StylePresetRow {
+    readonly id = "layer-preset";
+    readonly type = "Preset";
+    readonly key: string;
+    readonly selectOptions: Array<{ label: string; value: string }>;
+    readonly selected?: ResolvedLayerPreset;
+    readonly showOptions: boolean;
+
+    constructor(
+        readonly layer: LayerPresetNode,
+        readonly styleId: string,
+        readonly presets: ResolvedLayerPreset[],
+        readonly hasOptions: boolean,
+        viewIndex: number,
+        revealMatch: boolean
+    ) {
+        this.key = `${layer.key}/${styleId}`;
+        this.selectOptions = layerPresetOptions(presets, layer.format);
+        this.selected = presets.find(preset => preset.key === layer.selectedPresetKeys[viewIndex]);
+        this.showOptions = revealMatch || !layer.collapsedStyles[viewIndex]?.has(styleId);
+    }
+}
+
+type MapTreeSourceNode = GroupTreeNode | MapTreeNode | LayerTreeNode | StylePresetRow | StyleOptionNode;
 
 /**
  * Presentation-only tree node consumed by the map panel while a filter is active.
@@ -312,7 +350,7 @@ export interface MapTreeViewNode {
     viewConfig?: LayerViewConfig[];
     value?: Array<boolean | number | string>;
     canFocus?: boolean;
-    rowPreset?: MapTreeViewNode;
+    rowPreset?: LayerPresetNode;
     hasIncompleteSpatialExtent?: boolean;
 }
 
@@ -325,21 +363,19 @@ function mapTreeNodeChildren(
     if (node instanceof LayerTreeNode) {
         const presetNode = layerPresetNode(node);
         const options = layerStyleOptions(node);
-        if (!presetNode || presetNode.presets.length === 0) {
-            return options;
+        if (!presetNode) return options;
+        const presetsBySheet = Map.groupBy(presetNode.presets, preset => preset.styleId);
+        const optionsBySheet = Map.groupBy(options, option => option.styleId);
+        const rows: MapTreeSourceNode[] = [];
+        for (const styleId of presetNode.styleIds) {
+            const sheetOptions = optionsBySheet.get(styleId) ?? [];
+            const revealMatch = !!query && sheetOptions.some(option => mapTreeNodeMatches(option, query));
+            const row = new StylePresetRow(presetNode, styleId, presetsBySheet.get(styleId) ?? [],
+                sheetOptions.length > 0, viewIndex, revealMatch);
+            rows.push(row);
+            if (row.showOptions) rows.push(...sheetOptions);
         }
-        const selectedPreset = presetNode.presets.find(
-            preset => preset.key === presetNode.selectedPresetKeys[viewIndex]);
-        if (!selectedPreset || presetNode.expandedPresetOptions[viewIndex]) {
-            return [presetNode, ...options];
-        }
-        return [
-            presetNode,
-            ...options.filter(option =>
-                !selectedPreset.values.some(value =>
-                    selectedPreset.styleId === option.styleId && value.optionId === option.id)
-                || (!!query && mapTreeNodeMatches(option, query)))
-        ];
+        return rows;
     }
     if (node instanceof MapTreeNode) {
         return [...node.children];
@@ -356,11 +392,10 @@ function mapTreeNodeMatches(node: MapTreeSourceNode, query: string): boolean {
         return node.id.toLocaleLowerCase().includes(query)
             || node.info.label.toLocaleLowerCase().includes(query);
     }
-    if (node instanceof LayerPresetNode) {
-        return node.presets.some(preset =>
+    if (node instanceof StylePresetRow) {
+        return node.styleId.toLocaleLowerCase().includes(query) || node.presets.some(preset =>
             preset.id.toLocaleLowerCase().includes(query)
-            || preset.name.toLocaleLowerCase().includes(query)
-            || preset.styleId.toLocaleLowerCase().includes(query));
+            || preset.name.toLocaleLowerCase().includes(query));
     }
     if (node instanceof MapTreeNode && node.mapPresets.some(preset =>
         preset.id.toLocaleLowerCase().includes(query)
@@ -384,6 +419,7 @@ function cloneMapTreeSubtree(
     }
     return {
         ...node,
+        rowPreset: node instanceof LayerTreeNode ? layerPresetNode(node) : undefined,
         children: children.map(child => cloneMapTreeSubtree(child, viewIndex, query))
     };
 }
@@ -408,9 +444,14 @@ function filterMapTreeNode(
     }
 
     const filteredChildren: MapTreeViewNode[] = [];
+    let heading: StylePresetRow | undefined;
     for (const child of children) {
+        if (child instanceof StylePresetRow) heading = child;
         const filteredChild = filterMapTreeNode(child, query, viewIndex);
         if (filteredChild !== null) {
+            // Keep the sheet title and editor with options found by the filter.
+            if (heading && child instanceof StyleOptionNode) filteredChildren.push({...heading});
+            heading = undefined;
             filteredChildren.push(filteredChild);
         }
     }
@@ -427,7 +468,7 @@ function filterMapTreeNode(
 
 /**
  * Builds the map panel's filtered view without changing datasource or per-view map state.
- * An empty query returns the canonical root nodes so their normal expansion state is restored.
+ * An empty query restores the expansion state of the canonical branch nodes.
  */
 export function filterMapTreeNodes(
     nodes: Array<GroupTreeNode | MapTreeNode>,
@@ -583,34 +624,17 @@ export class MapLayerTree {
     /** Rebuilds the style-option children for every layer from the currently visible style sheets. */
     private initializeStyleOptions(styleSheets: ErdblickStyle[]) {
         for (const map of this.maps.values()) {
+            const format = map.info.mapFormat?.name?.trim() ?? "";
             for (const layer of map.allFeatureLayers()) {
-                const previousPresetNode = layerPresetNode(layer);
-                const options: StyleOptionNode[] = [];
-                for (const style of styleSheets) {
-                    if (style.visible && style.featureLayerStyle?.hasLayerAffinity(layer.id)) {
-                        const visibleOptions = style.options.filter(option => !option.internal);
-                        for (const [index, option] of visibleOptions.entries()) {
-                            options.push(new StyleOptionNode(
-                                layer.mapId,
-                                layer.id,
-                                option,
-                                style.id,
-                                style.shortId,
-                                index === 0));
-                        }
-                    }
-                }
-                if (!options.length) {
-                    layer.children = [];
-                    continue;
-                }
+                // A sheet still has an editor and a heading when it declares no options (e.g. POI).
+                const sheets = styleSheets.filter(style =>
+                    style.visible && style.featureLayerStyle?.hasLayerAffinity(layer.id));
+                const options = sheets.flatMap(style => style.options
+                    .filter(option => !option.internal)
+                    .map(option => new StyleOptionNode(layer.mapId, layer.id, option, style.id, style.shortId)));
                 const presetNode = new LayerPresetNode(
-                    layer.mapId,
-                    layer.id,
-                    this.mapPresetService.presetsForLayer(layer.id, options));
-                presetNode.expandedPresetOptions = previousPresetNode
-                    ? [...previousPresetNode.expandedPresetOptions]
-                    : [];
+                    layer.mapId, layer.id, this.mapPresetService.presetsForLayer(layer.id, options),
+                    sheets.map(style => style.id), format);
                 layer.children = [presetNode, ...options];
             }
             // Partial compositions can become equivalent on maps that omit one of their layers.
@@ -633,7 +657,7 @@ export class MapLayerTree {
             });
             map.mapPresetOptions = [
                 { label: "Custom options", value: NO_PRESET_ID },
-                ...map.mapPresets.map(preset => ({ label: preset.name, value: preset.id }))
+                ...map.mapPresets.map(preset => ({ label: presetCaption(preset.name, format), value: preset.id }))
             ];
         }
     }
@@ -771,9 +795,6 @@ export class MapLayerTree {
                         }
                         return NO_PRESET_ID;
                     });
-                    presetNode.expandedPresetOptions = Array.from(
-                        { length: viewCount },
-                        (_, viewIndex) => presetNode.expandedPresetOptions[viewIndex] ?? false);
                 }
             }
             mapOrGroupItem.updateVisibilityFromChildren(this.viewSettings.numViewsState.getValue());
@@ -1015,6 +1036,10 @@ export class MapLayerTree {
             const node = stack.pop()!;
             if (node.key === key) {
                 node.expanded = expanded;
+                if (expanded && node instanceof LayerTreeNode) {
+                    const preset = layerPresetNode(node);
+                    if (preset) preset.collapsedStyles.length = 0;
+                }
                 return;
             }
             if (node instanceof GroupTreeNode || node instanceof MapTreeNode) {
@@ -1023,13 +1048,12 @@ export class MapLayerTree {
         }
     }
 
-    /** Updates one qualified layer-preset association and its collapsed expansion state. */
+    /** Updates one qualified layer-preset association. */
     setLayerPresetSelection(
         viewIndex: number,
         mapId: string,
         layerId: string,
-        ref: LayerPresetRef | null,
-        presentation: LayerPresetPresentation = "collapse"
+        ref: LayerPresetRef | null
     ): void {
         const layer = this.getFeatureLayer(mapId, layerId);
         const presetNode = layer ? layerPresetNode(layer) : undefined;
@@ -1038,34 +1062,12 @@ export class MapLayerTree {
         }
         const selectedPreset = ref ? presetNode.presets.find(preset =>
             preset.styleId === ref.styleId && preset.id === ref.presetId) : undefined;
-        const normalizedKey = selectedPreset?.key ?? NO_PRESET_ID;
-        if (presetNode.selectedPresetKeys[viewIndex] !== normalizedKey) {
-            if (presentation === "collapse") {
-                presetNode.expandedPresetOptions[viewIndex] = false;
-            } else if (presentation === "expand") {
-                presetNode.expandedPresetOptions[viewIndex] = true;
-            }
-        }
-        presetNode.selectedPresetKeys[viewIndex] = normalizedKey;
+        presetNode.selectedPresetKeys[viewIndex] = selectedPreset?.key ?? NO_PRESET_ID;
         this.layerState.setLayerPresetSelection(
             viewIndex,
             mapId,
             layerId,
             selectedPreset?.ref ?? null);
-    }
-
-    /** Toggles whether options owned by the selected preset are projected into one view's tree. */
-    setLayerPresetExpanded(
-        viewIndex: number,
-        mapId: string,
-        layerId: string,
-        expanded: boolean
-    ): void {
-        const layer = this.getFeatureLayer(mapId, layerId);
-        const presetNode = layer ? layerPresetNode(layer) : undefined;
-        if (presetNode) {
-            presetNode.expandedPresetOptions[viewIndex] = expanded;
-        }
     }
 
     /** Stores or clears one map-preset association after its component values are applied. */
@@ -1104,21 +1106,7 @@ export class MapLayerTree {
                         options,
                         viewIndex,
                         selectedPreset?.key ?? NO_PRESET_ID);
-                    if (matched) {
-                        this.setLayerPresetSelection(
-                            viewIndex,
-                            layer.mapId,
-                            layer.id,
-                            matched.ref,
-                            "expand");
-                    } else {
-                        this.setLayerPresetSelection(
-                            viewIndex,
-                            layer.mapId,
-                            layer.id,
-                            null,
-                            "preserve");
-                    }
+                    this.setLayerPresetSelection(viewIndex, layer.mapId, layer.id, matched?.ref ?? null);
                     continue;
                 }
                 if (selectedPreset && this.mapPresetService.matchesPresetValues(

@@ -116,11 +116,11 @@ Use the **Maps & Layers** panel to:
 
 - turn maps and layers on or off
 - filter the tree while preserving the matching map and layer hierarchy
-- focus a map or layer using the compass button
+- centre the view on a map or layer with **Focus**
 - open **Service metadata** to inspect the available metadata layers
 - choose the loaded tile level for each feature layer
 - enable **AUTO** per layer so erdblick chooses the level automatically
-- adjust **per-layer style options** exposed by active styles; hovering one highlights all options from that style sheet, and the brush button on the first highlighted row opens that sheet in the style editor
+- adjust **per-layer style options** and open the owning stylesheet with its brush button
 - copy one view’s visibility and style-option state with **Sync visualization options**
 - toggle tile borders per view
 - configure tile-grid mode, level, colour, and opacity independently from the feature-layer levels
@@ -132,13 +132,26 @@ Search by caption or by ID. Hover or focus the information icon to see the
 canonical ID used in shared links, inspection and requests. A caption on a map
 inside a group replaces the leaf name. Its group path stays visible.
 
-A map or collapsed layer shows its first available preset at the right. Expand a
-layer to see its preset editor and individual style options. Enable the map or
-layer to change its preset. Switching a map off preserves the branches you opened.
+Layers start collapsed. The preset list combines choices from all stylesheets
+for the layer. **Standard Options** means the layer has no named presets.
+Map and layer preset labels omit a leading map format such as NDS.Live when
+it matches the source. Enable the map or layer to change its preset.
 
-Hover or focus a row to reach its actions. On a narrow panel, open the three-dot
-menu for coverage settings, metadata, or level controls. Drag the right edge to
-give the controls more room. The layer row shows its current level at either width.
+Expand a layer to see its stylesheets and their options. Each sheet opens
+with the layer. Use the button beside the title to fold that sheet or the
+brush to open it in the editor. Even sheets without options have an editor.
+Switching a map off preserves the branches you opened.
+
+The dots beside a checkbox open bulk visibility and scoped search actions.
+The dots at the far right of a map or layer open its actions at any panel width.
+A map offers two independent checkboxes, **Limit data to coverage** and
+**Show coverage**, and a searchable **Service metadata** submenu.
+
+Hover a layer or tab into its controls to reveal the level stepper and **AUTO**
+switch in the row. Both are also in the layer menu. A wide panel adds map
+shortcuts on hover. The level appears next to the preset on a collapsed layer
+and next to the menu on an expanded one.
+
 **Auto** follows camera height and chooses from the levels the source advertises.
 Switch Auto off to keep the current level. The plus and minus controls step between
 supported levels, including when a source skips levels.

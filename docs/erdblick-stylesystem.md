@@ -34,10 +34,9 @@ Built-in styles edited locally show a **Modified** tag whose comparison dialog
 shows the shipped version. Styles supplied through `additionalStyles` show an
 **Additional** tag and can be compared with an overridden base style.
 
-The **Maps & Layers** panel also exposes per-layer style options. Hovering or
-focusing an option highlights the contiguous group supplied by the same style
-sheet. The first visible row in that group has a brush button which opens the
-sheet in the editor.
+Expand a layer in **Maps & Layers** to see a box for each active stylesheet.
+The box groups all of the sheet’s editable options. A sheet with no options
+still has a heading and a shortcut to the editor.
 
 Open **Edit -> Styles Configurator** to manage loaded sheets, enable style
 groups and import additional YAML styles. The **Edit -> Styles** submenu also
@@ -47,12 +46,10 @@ provides a direct path to an individual loaded sheet.
 
 Use the edit button beside a style to open its rules.
 
-From **Maps & Layers**, hover or focus an option group and use the brush on its
-first row to edit the owning sheet directly:
+In **Maps & Layers**, click the brush at the right of a style heading to
+open that sheet directly.
 
 ![Editing the lane style from its option group](screenshots/style-layer-action.png)
-
-The **brush** opens the sheet that owns this group of lane options.
 
 <!-- mcp:
 title: "Bundled style presets for Live Classic and generic maps"
@@ -63,15 +60,15 @@ hint: "Discover available options and presets for the actual map/layer with view
 
 MapViewer ships styles for NDS.Live, NDS.Classic, and generic geometry.
 Their options and named **layer presets** appear in **Maps & Layers**.
-Choose a preset for a useful starting point, then expand it to adjust its
+Choose a preset for a starting point, then expand the layer to adjust its
 options. After an option edit, the selector shows the most specific matching
 preset, or **Custom options** if there is no unambiguous match.
 
 ### NDS.Live lanes
 
 Use **Cinematic** to view lane surfaces and markings, or **Lane Topology**
-to inspect how lane groups connect. Expanding the selected preset exposes
-the individual options:
+to inspect how lane groups connect. Expand the Lane layer to see the individual
+options for the current preset.
 
 ![Cinematic SF lanes and their expanded preset options](screenshots/style-lane-presets.png)
 

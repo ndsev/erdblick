@@ -179,6 +179,19 @@ export async function openOmnibar(page: Page, query: string): Promise<Locator> {
     return page.getByTestId('omnibar-container');
 }
 
+/** Expose style controls hidden under the map and layer disclosure buttons. */
+export async function expandLayerOptions(page: Page, mapId: string, layerId: string, viewIndex = 0): Promise<void> {
+    const tree = page.getByTestId(`map-tree-${viewIndex}`);
+    for (const id of [mapId, mapId + '/' + layerId]) {
+        const node = tree.locator('[role="treeitem"]').filter({
+            has: page.locator(`input[id="${viewIndex}_${id}"]`)
+        }).last();
+        if (await node.getAttribute('aria-expanded') === 'false') {
+            await node.locator(':scope > .p-tree-node-content .p-tree-node-toggle-button').click();
+        }
+    }
+}
+
 export async function enableMapLayer(page: Page, mapLabel: string, layerLabel: string): Promise<void> {
     await openLayerDialog(page);
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
@@ -218,11 +231,16 @@ export async function navigateToArea(page: Page, lon: number, lat: number, level
 
 export async function openLayerDialog(page: Page): Promise<void> {
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
-    const toolbarButton = page.getByTestId('maps-toggle').getByRole('button');
-    await expect(toolbarButton).toBeVisible();
-    const openButton = page.getByRole('button', {name: 'Open maps configuration panel', exact: true});
-    if (await openButton.isVisible()) {
-        await openButton.click();
+    if (!(await dialog.isVisible())) {
+        const mainBar = page.locator('.main-bar').first();
+        const navigation = mainBar.getByRole('button', {name: 'Navigation', exact: true});
+        if (await navigation.isVisible()) {
+            const maps = mainBar.getByRole('menuitem', {name: /Maps$/});
+            if (!(await maps.isVisible())) await navigation.click();
+            await maps.click();
+        } else {
+            await page.getByRole('button', {name: 'Open maps configuration panel', exact: true}).click();
+        }
     }
     await expect(dialog).toBeVisible();
 }
@@ -251,8 +269,11 @@ export async function closeLayerDialog(page: Page): Promise<void> {
         return;
     }
 
-    const mapsButton = page.getByTestId('maps-toggle');
-    await mapsButton.click({ force: true });
+    // The mobile menubar covers the desktop toggle's host without hiding it.
+    // Prefer the panel's visible close control before falling back to that toggle.
+    const close = dialog.locator('.close-maps-button button');
+    if (await close.isVisible()) await close.click();
+    else await page.getByTestId('maps-toggle').click();
     await expect(dialog).toBeHidden();
 }
 

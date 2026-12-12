@@ -46,8 +46,7 @@ function fixture() {
             internal: false
         },
         "Style",
-        "Style",
-        true
+        "Style"
     );
     option.value = [true];
     return {service, option, reconcilePresetSelections, registry, layers: owners.layerState};

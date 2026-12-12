@@ -19,7 +19,8 @@ test.use({stateSnapshot: 'location_navigation'});
 
 test('large coverage stays outside ordinary Maps and menu interactions', async ({page}, testInfo) => {
     // The deliberately slow pre-fix bundle is used only for manual qualification.
-    if (process.env['EB_SPATIAL_BASELINE'] === '1') test.setTimeout(480_000);
+    const baseline = process.env['EB_SPATIAL_BASELINE'] === '1';
+    if (baseline) test.setTimeout(480_000);
     const {MortonCode, PackedTileId, Wgs84} = await import('@ndsev/ndslive-math');
     const coverage = Array.from({length: 2600}, (_, index) => {
         const [x, y] = new Wgs84(index * .05, 20).toNdsCoordinates();
@@ -50,14 +51,21 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
         contentType: 'application/json'
     });
     await openLayerDialog(page);
-    await resizeMapsPanel(page, 850);
+    await resizeMapsPanel(page, baseline ? 850 : 400);
     const mapRow = page.getByTestId('map-tree-0').locator('.map-tree-row').first();
-    await mapRow.hover();
-    const settings = page.getByRole('button', {name: `Map configuration for ${mapId}`, exact: true});
-    await expect(settings).toBeVisible();
-    await settings.click();
-    await expect(page.getByTestId('map-spatial-options')).toBeVisible();
-    await settings.click();
+    // The archived baseline exposes a separate settings popover on wide rows.
+    const settings = mapRow.getByRole('button', {name: baseline ? `Map configuration for ${mapId}` : `Map actions for ${mapId}`, exact: true});
+    const options = baseline ? page.getByTestId('map-spatial-options')
+        : page.getByRole('menuitemcheckbox', {name: 'Limit data to coverage'});
+    async function visitSettings() {
+        await mapRow.hover();
+        await settings.click();
+        await expect(options).toBeVisible();
+        if (baseline) await settings.click();
+        else await page.keyboard.press('Escape');
+        await expect(options).toBeHidden();
+    }
+    await visitSettings();
 
     await page.evaluate(() => {
         const probe: SpatialProbe = {calls: {}, elapsedMs: {}, inputDelayMs: [], nextFrameMs: [], recording: true};
@@ -89,14 +97,9 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
         performance.mark('spatial-ordinary-interactions-start');
     });
 
-    // Thirty settings activations plus Maps, filtering and outside
-    // menus exercise the actual Angular template with a closed or open popover.
+    // Opening row actions, filtering the tree and visiting other menus should leave native coverage idle.
     for (let index = 0; index < 15; ++index) {
-        await mapRow.hover();
-        await settings.click();
-        await expect(page.getByTestId('map-spatial-options')).toBeVisible();
-        await settings.click();
-        await expect(page.getByTestId('map-spatial-options')).toBeHidden();
+        await visitSettings();
         if (index % 5 === 4) {
             await page.getByTestId('map-filter-input').fill('Layer0');
             await expect(page.getByTestId('map-tree-0')).toContainText('Layer0');
@@ -118,12 +121,13 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
     await testInfo.attach('spatial-extent-interactions', {body: JSON.stringify(result, null, 2), contentType: 'application/json'});
     // Timing is reported, not asserted on shared CI machines. The stable
     // regression contract is zero native reads from UI-only updates.
-    if (process.env['EB_SPATIAL_BASELINE'] !== '1') {
+    if (!baseline) {
         expect(result.calls).toEqual({});
     } else {
         expect(result.calls['coverageInfo']).toBeGreaterThan(0);
     }
 
+    await resizeMapsPanel(page, 850);
     await page.evaluate(() => {
         const probe = window.spatialExtentProbe!;
         probe.calls = {}; probe.elapsedMs = {}; probe.recording = true;
@@ -154,5 +158,5 @@ test('large coverage stays outside ordinary Maps and menu interactions', async (
         return {calls: probe.calls, nativeElapsedMs: probe.elapsedMs};
     });
     await testInfo.attach('spatial-extent-cached-focus', {body: JSON.stringify(cached, null, 2), contentType: 'application/json'});
-    if (process.env['EB_SPATIAL_BASELINE'] !== '1') expect(cached.calls).toEqual({});
+    if (!baseline) expect(cached.calls).toEqual({});
 });

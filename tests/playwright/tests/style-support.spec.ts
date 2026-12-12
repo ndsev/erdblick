@@ -2,7 +2,7 @@ import {expect, test} from '../fixtures/test';
 import {installStyleSupportFixture} from '../fixtures/style-support';
 import {requireMapSource} from '../utils/backend-helpers';
 import {TEST_LAYER_NAMES, TEST_MAP_NAMES} from '../utils/test-params';
-import {enableMapLayer, navigateToStateSnapshotRoot, openLayerDialog, openOmnibar, openStylesDialog} from '../utils/ui-helpers';
+import {enableMapLayer, expandLayerOptions, navigateToStateSnapshotRoot, openLayerDialog, openOmnibar, openStylesDialog} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: 'style_editor_state'});
 
@@ -132,6 +132,7 @@ test('Quick edits nested native fields, options and effects without losing sourc
     await styles.getByTestId('styles-close-button').click();
     await openLayerDialog(page);
     const layers = page.getByTestId('map-layer-dialog');
+    await expandLayerOptions(page, TEST_MAP_NAMES[0], TEST_LAYER_NAMES[0]);
     const tint = layers.getByTestId(/style-option-0-.*Style-Support-tint/).first();
     const caption = layers.getByTestId(/style-option-0-.*Style-Support-caption/).first();
     // Existing runtime values survive changing the definition's default.
