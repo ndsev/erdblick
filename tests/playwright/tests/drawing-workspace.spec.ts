@@ -1,4 +1,5 @@
 import {
+    chooseDrawingMapAction,
     drawingAction,
     expectDrawingPoints,
     expectDrawingStroke,
@@ -120,7 +121,7 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     await expect.poll(async () => (await action(page, 'list')).documents.length).toBe(1);
     docs = (await action(page, 'list')).documents;
     await page.getByTestId('maps-toggle').click();
-    await page.getByRole('button', {name: 'Edit ' + docs[0].name, exact: true}).click();
+    await chooseDrawingMapAction(page, docs[0].name, 'Edit drawing');
     if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor).toHaveCount(0);
@@ -869,13 +870,12 @@ test('automatically saves the previous drawing, keeps a flat tray and centers an
     expect((await action(page, 'read', {mapId: current})).text).toBe(before.text);
     await page.getByTestId('maps-toggle').click();
     const tree = page.getByTestId('map-tree-0');
-    const node = tree
-        .getByRole('treeitem')
-        .filter({has: page.getByRole('button', {name: 'Edit Elevated.geojson', exact: true})})
-        .last();
+    const node = tree.locator(`input[id="0_${current}"]`).locator('xpath=ancestor::*[@role="treeitem"][1]');
     const fallback = tree.getByTestId(`style-option-0-${current}-Drawing-Drawing-drawingColor`);
     await expect(node).toBeVisible();
-    if ((await node.getAttribute('aria-expanded')) !== 'true') await node.getByRole('button').first().click();
+    if (await node.getAttribute('aria-expanded') === 'false') {
+        await node.locator(':scope > .p-tree-node-content .p-tree-node-toggle-button').click();
+    }
     await expect(fallback).toBeVisible();
     await expect(fallback).toHaveAttribute('aria-label', 'Default');
     const rows = await action(page, 'objects', {mapId: current});

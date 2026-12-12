@@ -1,8 +1,7 @@
-import type {Locator} from '@playwright/test';
-import {expectDrawingPoints,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
+import {chooseDrawingMapAction,drawingMapRow,expectDrawingPoints,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
-import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
-import type {Page} from '@playwright/test';
+import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, resizeMapsPanel, waitForAppReady} from '../utils/ui-helpers';
+import type {Locator, Page} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 
 test.use({stateSnapshot: 'location_navigation', stateSnapshotOnce: true, actionTimeout: 20000});
@@ -38,7 +37,7 @@ async function selectTool(page:Page, mode:string):Promise<void>{
 /** Reveal a restored file through its public map-tree menu. */
 async function localMapAction(page: Page, name: string, action: string): Promise<void> {
     if (!(await page.getByTestId('map-tree-0').isVisible())) await page.getByTestId('maps-toggle').click();
-    await page.getByRole('button', {name: (action === 'Open in Editor' ? 'Edit ' : 'Delete ') + name, exact: true}).click();
+    await chooseDrawingMapAction(page, name, action === 'Open in Editor' ? 'Edit drawing' : 'Remove local map');
     if (action === 'Remove local map') await page.getByRole('dialog',{name:'Delete local document?'}).getByRole('button',{name:'Delete document',exact:true}).click();
     if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
     if(action==='Open in Editor'){
@@ -281,8 +280,8 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await localMapAction(page, 'persistent.geojson', 'Remove local map');
     await page.reload(); await waitForAppReady(page);
     await page.getByTestId('maps-toggle').click();
-    await expect(page.getByRole('button', {name: 'Edit feature.geojson', exact: true})).toBeVisible();
-    await expect(page.getByRole('button', {name: 'Edit persistent.geojson', exact: true})).toHaveCount(0);
+    await expect(drawingMapRow(page, 'feature.geojson')).toBeVisible();
+    await expect(drawingMapRow(page, 'persistent.geojson')).toHaveCount(0);
     expect(JSON.stringify(await page.evaluate(() => window.ebDebug!.stateService.exportSnapshot()))).not.toMatch(/drawing-[0-9a-f]{8}-/);
     expect(requests).toEqual([]);
 });
@@ -381,6 +380,26 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await expect(tree.getByTestId('origin:remote')).toBeVisible();
     await expect(tree.locator('p-tag').filter({hasText: 'local'})).toHaveCount(1);
     await expect(tree.getByText('Drawing', {exact: true})).toHaveCount(0);
+    await resizeMapsPanel(page, 400);
+    await page.getByTestId('map-filter-input').hover();
+    const row = drawingMapRow(page, 'Measurement.geojson');
+    await expect(row.getByRole('button', {name: 'Open in Editor'})).toBeVisible();
+    await expect(row.locator('.coverage-flags, [aria-label^="Service metadata"]')).toHaveCount(0);
+    for (const control of await row.locator('.row-controls button').all()) {
+        const box = (await control.boundingBox())!;
+        expect(box.width).toBeCloseTo(box.height, 0);
+        const icon = control.locator('.pi');
+        if (await icon.count()) {
+            expect(await icon.evaluate(element => parseFloat(getComputedStyle(element).fontSize)))
+                .toBeLessThan(box.height * 0.65);
+        }
+    }
+    await tree.screenshot({path: testInfo.outputPath('drawing-controls.png')});
+    await row.getByRole('button', {name: /^Map actions for /}).click();
+    const actions = page.locator('.map-row-menu:visible');
+    await expect(actions.getByRole('menuitem', {name: 'Edit drawing'})).toBeVisible();
+    await expect(actions.getByText(/coverage|service metadata/i)).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await page.screenshot({path: testInfo.outputPath('local-datasources.png')});
     await tree.getByTestId('origin:local').getByRole('checkbox').uncheck();
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBe(0);
@@ -389,13 +408,13 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await page.getByTestId('source-grouping-0').press('Enter');
     await expect(page.getByTestId('source-grouping-0')).toHaveAttribute('aria-pressed', 'false');
     await expect(tree.getByTestId('origin:local')).toHaveCount(0);
-    await expect(tree.getByRole('button', {name: 'Edit Measurement.geojson', exact: true})).toBeVisible();
+    await expect(drawingMapRow(page, 'Measurement.geojson')).toBeVisible();
     await page.reload(); await waitForAppReady(page);
     if (!(await tree.isVisible())) await page.getByTestId('maps-toggle').click();
     await expect(tree.getByTestId('origin:local')).toHaveCount(0); // Preference survives reload.
     await page.getByTestId('source-grouping-0').click();
     await expect(tree.getByTestId('origin:local')).toBeVisible();
-    await tree.getByRole('button', {name: 'Edit Measurement.geojson', exact: true}).click();
+    await chooseDrawingMapAction(page, 'Measurement.geojson', 'Edit drawing');
     if(await tree.isVisible())await page.getByTestId('maps-toggle').click();
     await openDrawingEditor(page);
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
@@ -414,10 +433,10 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await editor.getByTestId('surface-close-button').click();
     await expect(editor).toHaveCount(0);
     if(!await tree.isVisible())await page.getByTestId('maps-toggle').click();
-    await tree.getByRole('button', {name: 'Delete Measurement.geojson', exact: true}).click();
+    await chooseDrawingMapAction(page, 'Measurement.geojson', 'Remove local map');
     await page.getByRole('dialog',{name:'Delete local document?'}).getByRole('button',{name:'Delete document',exact:true}).click();
     await expect(editor).toHaveCount(0);
-    await expect(tree.getByRole('button', {name: 'Edit Measurement.geojson', exact: true})).toHaveCount(0);
+    await expect(drawingMapRow(page, 'Measurement.geojson')).toHaveCount(0);
     expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('drawingDocumentData:')))).toBe(false);
     expect(requests).toEqual([]);
 });

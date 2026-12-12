@@ -183,6 +183,19 @@ export async function openOmnibar(page: Page, query: string): Promise<Locator> {
     return page.getByTestId('omnibar-container');
 }
 
+/** Expose style controls hidden under the map and layer disclosure buttons. */
+export async function expandLayerOptions(page: Page, mapId: string, layerId: string, viewIndex = 0): Promise<void> {
+    const tree = page.getByTestId(`map-tree-${viewIndex}`);
+    for (const id of [mapId, mapId + '/' + layerId]) {
+        const node = tree.locator('[role="treeitem"]').filter({
+            has: page.locator(`input[id="${viewIndex}_${id}"]`)
+        }).last();
+        if (await node.getAttribute('aria-expanded') === 'false') {
+            await node.locator(':scope > .p-tree-node-content .p-tree-node-toggle-button').click();
+        }
+    }
+}
+
 export async function enableMapLayer(page: Page, mapLabel: string, layerLabel: string): Promise<void> {
     await openLayerDialog(page);
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');

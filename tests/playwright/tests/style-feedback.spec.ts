@@ -5,6 +5,7 @@ import {TEST_LAYER_NAMES, TEST_MAP_NAMES} from '../utils/test-params';
 import {
     closeLayerDialog,
     enableMapLayer,
+    expandLayerOptions,
     navigateToStateSnapshotRoot,
     openLayerDialog,
     openOmnibar,
@@ -158,6 +159,7 @@ test.describe('Style feedback workflows', () => {
 
         await openLayerDialog(page);
         const layerDialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
+        await expandLayerOptions(page, TEST_MAP_NAMES[0], TEST_LAYER_NAMES[0]);
         const savedStyleOption = layerDialog
             .getByTestId(/style-option-0-.*Playwright-Plain-Save-showSearchStyle/)
             .first();

@@ -22,6 +22,25 @@ export async function startDrawing(page:Page,measurements=false):Promise<void>{
     }
 }
 
+export function drawingMapRow(page: Page, name: string) {
+    return page.getByTestId('map-tree-0').locator('.map-tree-row').filter({
+        has: page.locator('.map-tree-title label').filter({hasText: name})
+    });
+}
+
+/** Use the presentation available at the current Maps panel width. */
+export async function chooseDrawingMapAction(page: Page, name: string, action: 'Edit drawing' | 'Remove local map') {
+    const row = drawingMapRow(page, name);
+    await row.hover();
+    const direct = row.getByRole('button', {name: (action === 'Edit drawing' ? 'Edit ' : 'Delete ') + name, exact: true});
+    if (await direct.isVisible()) {
+        await direct.click();
+    } else {
+        await row.getByRole('button', {name: /^Map actions for /}).click();
+        await page.getByRole('menuitem', {name: action, exact: true}).click();
+    }
+}
+
 /** Open the raw editor through the workspace action. */
 export async function openDrawingEditor(page:Page):Promise<void>{
     await page.getByTestId('drawing-options-toggle').click();
