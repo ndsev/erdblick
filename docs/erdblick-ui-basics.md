@@ -137,9 +137,10 @@ for the layer. **Standard Options** means the layer has no named presets.
 Map and layer preset labels omit a leading map format such as NDS.Live when
 it matches the source. Enable the map or layer to change its preset.
 
-Expand a layer to see its stylesheets and their options. Each sheet opens
-with the layer. Use the button beside the title to fold that sheet or the
-brush to open it in the editor. Even sheets without options have an editor.
+Expand a layer to see all its stylesheets open. Sheets with presets come
+first, followed by those with other controls and then those with no options.
+Use the button beside a title to fold that sheet or the brush to open it in
+the editor. Even sheets without options have an editor.
 Switching a map off preserves the branches you opened.
 
 The dots beside a checkbox open bulk visibility and scoped search actions.

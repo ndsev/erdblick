@@ -301,6 +301,7 @@ describe("style option groups", () => {
             featureLayerStyle: { hasLayerAffinity: () => true }
         }) as unknown as ErdblickStyle;
         const styles = new Map<string, ErdblickStyle>([
+            ["Highlights", style("Highlights", "highlights", [option("selection", true)])],
             ["customer/roads", style("customer/roads", "roads", [option("hidden", true), option("a"), option("b")])],
             ["customer/signs", style("customer/signs", "signs", [option("c")])]
         ]);
@@ -332,6 +333,7 @@ describe("style option groups", () => {
         const children = layer ? layerStyleOptions(layer) : [];
 
         expect(layer?.children[0].type).toBe("Preset");
+        expect(layerPresetNode(layer!)?.styleIds).toEqual(["customer/roads", "customer/signs", "Highlights"]);
         expect(children.map(child => child.id)).toEqual(["a", "b", "c"]);
         expect(children.map(child => child.styleId)).toEqual([
             "customer/roads",

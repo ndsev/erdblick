@@ -678,9 +678,13 @@ export class MapLayerTree {
                     .filter(option => !option.internal && !(usesOwnColors && option.id === "drawingColor"
                         && !style.imported && !style.modified && /(?:^|\/)drawing-style\.yaml(?:[?#]|$)/.test(style.url)))
                     .map(option => new StyleOptionNode(layer.mapId, layer.id, option, style.id, style.shortId)));
-                const presetNode = new LayerPresetNode(
-                    layer.mapId, layer.id, this.mapPresetService.presetsForLayer(layer.id, options),
-                    sheets.map(style => style.id), format);
+                const presets = this.mapPresetService.presetsForLayer(layer.id, options);
+                // Keep the layer's presets first. A shared overlay with only internal
+                // options (such as Highlights) should never displace the layer's controls.
+                const styleIds = new Set(presets.map(preset => preset.styleId));
+                for (const option of options) styleIds.add(option.styleId);
+                for (const sheet of sheets) styleIds.add(sheet.id);
+                const presetNode = new LayerPresetNode(layer.mapId, layer.id, presets, [...styleIds], format);
                 layer.children = [presetNode, ...options];
             }
             // Partial compositions can become equivalent on maps that omit one of their layers.
