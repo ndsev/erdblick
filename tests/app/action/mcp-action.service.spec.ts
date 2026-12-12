@@ -789,9 +789,9 @@ describe("McpActionService", () => {
         const { service, maps } = fixture();
         const option = new StyleOptionNode("map", "Road", {
             id: "labels", label: "Labels", type: "Bool", defaultValue: false, description: "Show labels", internal: false
-        }, "style", "s", true);
+        }, "style", "s");
         option.value = [false, true];
-        const internal = new StyleOptionNode("map", "Road", { ...option.info, id: "private", internal: true }, "style", "s", false);
+        const internal = new StyleOptionNode("map", "Road", { ...option.info, id: "private", internal: true }, "style", "s");
         maps.maps.maps.set("map", { id: "map", layers: new Map([["Road", { id: "Road", mapId: "map", children: [option, internal] }]]) } as never);
         const result = viewerActions.viewer_list_style_options.outputSchema.parse(service.execute("viewer_list_style_options", {
             mapId: "map", layerId: "Road", viewId: "1"

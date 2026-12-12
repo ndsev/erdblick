@@ -50,6 +50,7 @@ import { InputNumberModule } from "primeng/inputnumber";
 import { InputTextModule } from "primeng/inputtext";
 import { ListboxModule } from "primeng/listbox";
 import { MenuModule } from "primeng/menu";
+import { TieredMenuModule } from "primeng/tieredmenu";
 import { Menubar } from "primeng/menubar";
 import { MessageModule } from "primeng/message";
 import { MeterGroupModule } from "primeng/metergroup";
@@ -361,6 +362,7 @@ export const initializeServices = () => {
         CheckboxModule,
         InputTextModule,
         MenuModule,
+        TieredMenuModule,
         CardModule,
         ColorPickerModule,
         ListboxModule,

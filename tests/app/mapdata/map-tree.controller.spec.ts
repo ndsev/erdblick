@@ -13,6 +13,7 @@ import {
     layerPresetInferenceKey,
     layerPresetNode,
     layerStyleOptions,
+    LayerPresetNode,
     LayerTreeNode,
     MapLayerTree,
     MapTreeNode,
@@ -123,16 +124,14 @@ function filterTreeFixture() {
             roads.id,
             styleOption("road-labels", "Show Road Names"),
             "customer/roads",
-            "roads",
-            true
+            "roads"
         ),
         new StyleOptionNode(
             mapInfo.mapId,
             roads.id,
             styleOption("road-shields", "Show Route Shields"),
             "customer/roads",
-            "roads",
-            false
+            "roads"
         )
     ];
 
@@ -334,12 +333,12 @@ describe("style option groups", () => {
 
         expect(layer?.children[0].type).toBe("Preset");
         expect(children.map(child => child.id)).toEqual(["a", "b", "c"]);
-        expect(children.map(child => child.styleOptionGroupId)).toEqual([
+        expect(children.map(child => child.styleId)).toEqual([
             "customer/roads",
             "customer/roads",
             "customer/signs"
         ]);
-        expect(children.map(child => child.firstInStyleGroup)).toEqual([true, false, true]);
+        expect(layerPresetNode(layer!)?.selectOptions).toEqual([{label: "Standard Options", value: ""}]);
 
         tree.setNodeExpanded(layer!.key, false);
         expect(layer?.expanded).toBe(false);
@@ -356,9 +355,9 @@ describe("style option groups", () => {
 describe("layer presets in the map tree", () => {
     it("chooses only a deterministic most-specific matching preset", () => {
         const optionA = new StyleOptionNode(
-            "Map", "Example", styleOption("a", "A"), "Style", "Style", true);
+            "Map", "Example", styleOption("a", "A"), "Style", "Style");
         const optionB = new StyleOptionNode(
-            "Map", "Example", styleOption("b", "B"), "Style", "Style", false);
+            "Map", "Example", styleOption("b", "B"), "Style", "Style");
         optionA.value = [true];
         optionB.value = [false];
         const preset = (
@@ -490,30 +489,55 @@ describe("layer presets in the map tree", () => {
         ]);
         expect(presetNode.selectOptions.map(option => option.label)).toEqual([
             "Custom options",
-            "Example/Style — Focused view"
+            "Focused view"
         ]);
 
         tree.setLayerPresetSelection(0, "Map", "Example", presetNode.presets[0].ref);
         const viewZeroLayer = filterMapTreeNodes(tree.nodes, "", 0)[0].children?.[0];
         const viewOneLayer = filterMapTreeNodes(tree.nodes, "", 1)[0].children?.[0];
 
-        expect(viewZeroLayer?.children?.map(child => child.id)).toEqual([
-            "layer-preset",
-            "unowned"
-        ]);
-        expect(viewOneLayer?.children?.map(child => child.id)).toEqual([
-            "layer-preset",
-            "owned",
-            "unowned"
-        ]);
+        const expected = ["layer-preset", "owned", "unowned"];
+        expect(viewZeroLayer?.children?.map(child => child.id)).toEqual(expected);
+        expect(viewOneLayer?.children?.map(child => child.id)).toEqual(expected);
+        presetNode.collapsedStyles[0] = new Set(["Example/Style"]);
+        const ids = (view: number) => filterMapTreeNodes(tree.nodes, "", view)[0]
+            .children?.[0].children?.map(child => child.id);
+        expect(ids(0)).toEqual(["layer-preset"]);
+        expect(ids(1)).toEqual(expected);
+        tree.setNodeExpanded(layer.key, true);
+        expect(ids(0)).toEqual(expected);
+    });
 
-        tree.setLayerPresetExpanded(0, "Map", "Example", true);
-        expect(filterMapTreeNodes(tree.nodes, "", 0)[0].children?.[0].children
-            ?.map(child => child.id)).toEqual([
-                "layer-preset",
-                "owned",
-                "unowned"
-            ]);
+    it("shortens only a matching leading format and keeps duplicate names distinguishable", () => {
+        const {tree} = presetTreeFixture();
+        const sample = layerPresetNode(tree.getFeatureLayer("Map", "Example")!)!.presets[0];
+        const names = ["NDS.Classic Roads", "nds.CLASSIC/Roads", "In NDS.Classic", "NDS.Classical", "NDS.Live Streets"];
+        const choices = names.map((name, i) => ({...sample, name, key: String(i), styleId: "NDS.Classic/Sheet" + i}));
+        const row = new LayerPresetNode("Map", "Example", choices, [], "nds.classic");
+        expect(row.selectOptions.slice(1).map(choice => choice.label)).toEqual([
+            "Sheet0 — Roads", "Sheet1 — Roads", "In NDS.Classic", "NDS.Classical", "NDS.Live Streets"
+        ]);
+        expect(row.selectOptions.slice(1).map(choice => choice.value)).toEqual(["0", "1", "2", "3", "4"]);
+    });
+
+    it("keeps identically named presets and their options under the right stylesheet", () => {
+        const {tree} = presetTreeFixture();
+        const layer = tree.getFeatureLayer("Map", "Example")!;
+        const presets = layerPresetNode(layer)!;
+        const styleId = "Other/Style";
+        const ref = {styleId, presetId: "focused"};
+        const key = JSON.stringify([styleId, ref.presetId]);
+        presets.styleIds.push(styleId);
+        presets.presets.push({...presets.presets[0], ref, key, styleId});
+        layer.children.push(new StyleOptionNode("Map", "Example", styleOption("owned", "Other option"), styleId, "other"));
+        tree.setLayerPresetSelection(0, "Map", "Example", ref);
+
+        const rows = filterMapTreeNodes(tree.nodes, "", 0)[0].children![0].children!;
+        expect(rows.map(row => row.id)).toEqual(["layer-preset", "owned", "unowned", "layer-preset", "owned"]);
+        expect(rows[0]).toMatchObject({styleId: "Example/Style", selected: undefined});
+        expect(rows[3]).toMatchObject({styleId, selected: {key}});
+        expect(rows[0].key).not.toBe(rows[3].key);
+        expect(rows.at(-1)).toMatchObject({styleId, id: "owned"});
     });
 
     it("infers a unique preset from clean hydrated option defaults", () => {
@@ -525,21 +549,16 @@ describe("layer presets in the map tree", () => {
             0, "Map", "Example", presetNode.presets[0].ref);
     });
 
-    it("keeps an empty preset node for reconciliation but omits it from presentation", () => {
-        const { tree } = presetTreeFixture();
+    it("exposes a style box and standard options for a stylesheet without editable options", () => {
+        const {tree} = presetTreeFixture();
         const layer = tree.getFeatureLayer("Map", "Example")!;
-        const presetNode = layerPresetNode(layer)!;
-        presetNode.presets.splice(0);
-        presetNode.selectOptions.splice(
-            0,
-            presetNode.selectOptions.length,
-            { label: "Custom options", value: "" }
-        );
-
+        layer.children = [new LayerPresetNode("Map", "Example", [], ["NDS.Live/POIs"])];
         const projected = filterMapTreeNodes(tree.nodes, "", 0)[0].children?.[0];
-
-        expect(layerPresetNode(layer)).toBe(presetNode);
-        expect(projected?.children?.map(child => child.id)).toEqual(["owned", "unowned"]);
+        const expected = [{label: "Standard Options", value: ""}];
+        expect(projected?.rowPreset?.selectOptions).toEqual(expected);
+        expect(projected?.children).toMatchObject([{
+            styleId: "NDS.Live/POIs", hasOptions: false, showOptions: true, selectOptions: expected
+        }]);
     });
 
     it("finds preset names and temporarily projects a matching collapsed owned option", () => {
@@ -547,13 +566,14 @@ describe("layer presets in the map tree", () => {
         const presetNode = layerPresetNode(tree.getFeatureLayer("Map", "Example")!)!;
         tree.setLayerPresetSelection(0, "Map", "Example", presetNode.presets[0].ref);
 
+        presetNode.collapsedStyles[0] = new Set(["Example/Style"]);
         const presetResult = filterMapTreeNodes(tree.nodes, "focused view", 0);
         const ownedResult = filterMapTreeNodes(tree.nodes, "controlled value", 0);
 
         expect(presetResult[0].children?.[0].children?.map(child => child.id))
             .toEqual(["layer-preset"]);
         expect(ownedResult[0].children?.[0].children?.map(child => child.id))
-            .toEqual(["owned"]);
+            .toEqual(["layer-preset", "owned"]);
     });
 
     it("infers only affected layer/view identities and preserves custom values", () => {
@@ -567,7 +587,7 @@ describe("layer presets in the map tree", () => {
             layerPresetInferenceKey(0, "Map", "Example")
         ]));
         expect(presetNode.selectedPresetKeys[0]).toBe(presetNode.presets[0].key);
-        expect(presetNode.expandedPresetOptions[0]).toBe(true);
+        expect(presetNode.collapsedStyles[0]).toBeUndefined();
 
         owned.value[0] = false;
         tree.reconcilePresetSelections(new Set([
@@ -589,7 +609,7 @@ describe("map presets in the map tree", () => {
         const ref = { styleId: "Example/Style", presetId: "focused" };
         const resolvedPreset = {
             id: "focused",
-            name: "Focused",
+            name: "Nds.live/Focused",
             styleId: ref.styleId,
             ref,
             key: JSON.stringify([ref.styleId, ref.presetId]),
@@ -597,7 +617,7 @@ describe("map presets in the map tree", () => {
         };
         const mapPreset = {
             id: "overview",
-            name: "Overview",
+            name: "NDS.Live Overview",
             enabled: true,
             layerPresets: [
                 { layerId: "Example", styleId: ref.styleId, presetId: ref.presetId },
@@ -656,6 +676,7 @@ describe("map presets in the map tree", () => {
                 options.find(option => option.id === "owned")?.value[viewIndex] === true
         };
         const map = source("Map");
+        map.mapFormat = {name: "nds.live", version: "1", subsystems: []};
         map.layers = {
             Example: featureLayer("Example"),
             Unrelated: featureLayer("Unrelated")
@@ -679,7 +700,10 @@ describe("map presets in the map tree", () => {
         expect(stateService.setMapPresetSelection).toHaveBeenCalledWith(
             0, "Map", "overview");
         expect(renderedMap.children?.map(child => child.id)).toEqual(["Example", "Unrelated"]);
-        expect(renderedMap.children?.[0].children?.map(child => child.id)).toEqual(["layer-preset"]);
+        expect(renderedMap.children?.[0].children?.map(child => child.id)).toEqual(["layer-preset", "owned"]);
+        expect(renderedMap.children?.[0].rowPreset?.selectOptions[1]).toEqual({
+            label: "Focused", value: resolvedPreset.key
+        });
     });
 });
 
@@ -690,7 +714,7 @@ describe('Local and Remote presentation groups', () => {
             layers: {Drawing: featureLayer('Drawing')}});
         local.visible = [true, false];
         const drawing = local.layers.get('Drawing')!;
-        drawing.children = [new StyleOptionNode(local.id, drawing.id, styleOption('drawingColor', 'Drawing color'), 'drawing', 'drawing', true)];
+        drawing.children = [new StyleOptionNode(local.id, drawing.id, styleOption('drawingColor', 'Drawing color'), 'drawing', 'drawing')];
         const remote = new MapTreeNode({...source('RemoteMap'), layers: {Drawing: featureLayer('Drawing')}});
         remote.visible = [false, true];
         const preview = new MapTreeNode({...source('cursor'), origin: 'virtual', transient: true});

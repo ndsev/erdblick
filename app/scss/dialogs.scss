@@ -39,6 +39,9 @@
   height: auto;
   width: var(--app-resize-hit-depth);
   cursor: ew-resize;
+
+  // The corner decoration would extend 3em from this narrow edge and widen the scroll area.
+  &::after { content: none; }
 }
 
 // Clip each large visual handle to two thin border arms so nearby controls remain clickable.

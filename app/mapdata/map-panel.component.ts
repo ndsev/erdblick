@@ -3,9 +3,12 @@ import {DrawingToolsService} from "../drawing/drawing-tools.service";
 import type {SpatialExtentBounds} from "./spatial-extent.model";
 import {SpatialExtentFocus} from "./spatial-extent-focus.presentation";
 import {stylePickerColor} from "../mapstyle/style-color.util";
-import { Component, OnDestroy, output, ViewChild } from "@angular/core";
+import { InputModalityDetector } from "@angular/cdk/a11y";
+import { toSignal } from "@angular/core/rxjs-interop";
+import { Component, inject, OnDestroy, output, ViewChild } from "@angular/core";
 import { MenuItem, TreeNode } from "primeng/api";
-import { Menu } from "primeng/menu";
+import { TieredMenu } from "primeng/tieredmenu";
+import type { TieredMenuPassThrough } from "primeng/types/tieredmenu";
 import { Popover } from "primeng/popover";
 import { ColorPickerChangeEvent } from "primeng/colorpicker";
 import {
@@ -13,12 +16,14 @@ import {
     combineLatest,
     distinctUntilChanged,
     filter,
+    fromEvent,
     map,
     Observable,
     of,
     startWith,
     Subscription,
     switchMap,
+    take,
     timer
 } from "rxjs";
 import { AppConfigService } from "../config/appconfig.service";
@@ -60,7 +65,8 @@ import {
     LayerPresetNode,
     MapTreeViewNode,
     removeGroupPrefix,
-    StyleOptionNode
+    StyleOptionNode,
+    StylePresetRow
 } from "./map-tree.controller";
 import { CoverageRectItem, dataSourceReadinessStatus, MapInfoItem } from "./source-catalog.model";
 
@@ -97,7 +103,7 @@ const MAP_FILTER_DELAY_MS = 300;
                   (visibleChange)="setMapsPanelVisible($event)"
                   [position]="'left'" [draggable]="false" [resizeFrom]="['e', 'se', 'sw']"
                   (onShow)="onMapLayerDialogShow()"
-                  [style]="{ 'max-height': '100%', 
+                  [style]="{
                   'border-top-left-radius': '0 !important',
                   'border-bottom-left-radius': '0 !important' }">
             <p-button class="close-maps-button" icon="pi pi-times" severity="secondary" (click)="closeMapsPanel()"
@@ -304,7 +310,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                 </div>
                             } @else {
                             <div class="maps-container">
-                                <p-tree [value]="mapTreeView.nodesByView[index]" [trackBy]="trackMapTreeNode"
+                                <p-tree [class.keyboard-navigation]="keyboardNavigation()" [value]="mapTreeView.nodesByView[index]" [trackBy]="trackMapTreeNode"
                                         (onNodeExpand)="updateMapTreeNodeExpansion($event.node, true)"
                                         (onNodeCollapse)="updateMapTreeNodeExpansion($event.node, false)"
                                         [attr.data-testid]="'map-tree-' + index">
@@ -323,10 +329,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                     <ng-template let-node pTemplate="Group">
                                         <div class="flex-container map-group-row">
                                             <span class="checkbox-entry map-tree-title">
-                                                <span onEnterClick class="material-symbols-outlined menu-toggler" tabindex="0"
-                                                      (click)="showLayersToggleMenu($event, index, node.id+'/', '')">
-                                                    more_vert
-                                                </span>
+                                                <ng-container *ngTemplateOutlet="visibilityMenu; context: {$implicit: node, view: index}"/>
                                                 <p-checkbox [ngModel]="node.visible[index]"
                                                             (click)="$event.stopPropagation()"
                                                             (ngModelChange)="toggleLayer(index, node.id, '', !node.visible[index])"
@@ -348,35 +351,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                     </ng-template>
                                     <!-- Template for Map nodes -->
                                     <ng-template let-node pTemplate="Map">
-                                        <p-popover #metadataPopover (onHide)="viewPopoverHidden(metadataPopover)"
-                                                   styleClass="metadata-layer-popover"
-                                                   [baseZIndex]="30000"
-                                                   appendTo="body">
-                                            <p-listbox class="metadata-layer-listbox"
-                                                       [options]="metadataLayerOptions.get(node.id) ?? []"
-                                                       optionLabel="label"
-                                                       [filter]="true"
-                                                       filterBy="label,layerId"
-                                                       filterPlaceHolder="Search metadata"
-                                                       ariaFilterLabel="Search metadata"
-                                                       emptyFilterMessage="No matching metadata"
-                                                       scrollHeight="min(24rem, calc(100vh - 10rem))"
-                                                       [ngModel]="null"
-                                                       (onChange)="inspectMetadataLayer($event.value, metadataPopover, index)">
-                                                <ng-template let-option pTemplate="item">
-                                                    <span class="metadata-layer-option"
-                                                          [title]="option.label">{{ option.label }}</span>
-                                                    @if (option.labelIsSet) {
-                                                        <i class="pi pi-info-circle" tabindex="0"
-                                                           [pTooltip]="node.id + ' / ' + option.layerId" tooltipEvent="both"
-                                                           [attr.aria-label]="node.id + ' / ' + option.layerId"
-                                                           (click)="$event.stopPropagation()"></i>
-                                                    }
-                                                </ng-template>
-                                            </p-listbox>
-                                        </p-popover>
-                                        <div class="flex-container map-tree-row"
-                                             [class.has-map-presets]="node.mapPresets.length > 0"
+                                        <div class="flex-container map-tree-row" [class.drawing-row]="node.isDrawing"
                                              [ngClass]="{'has-datasource-status': dataSourceStatus(node.info) !== 'ready'}">
                                             <span class="checkbox-entry map-tree-title">
                                                 @if (dataSourceStatus(node.info) !== 'ready') {
@@ -387,6 +362,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                           tooltipPosition="bottom">
                                                     </span>
                                                 }
+                                                <ng-container *ngTemplateOutlet="visibilityMenu; context: {$implicit: node, view: index}"/>
                                                 <p-checkbox [(ngModel)]="node.visible[index]"
                                                             (click)="$event.stopPropagation()"
                                                             (ngModelChange)="toggleLayer(index, node.id, '', node.visible[index])"
@@ -406,59 +382,54 @@ const MAP_FILTER_DELAY_MS = 300;
                                                        (click)="$event.stopPropagation()"></i>
                                                 }
                                             </span>
-                                            <div class="row-control-space">
-                                                <div class="map-controls row-controls">
-                                                    @if (node.info?.origin === 'virtual') {
-                                                        <p-button icon="pi pi-pencil" [text]="true" [ariaLabel]="'Edit ' + node.displayLabel"
-                                                                  pTooltip="Edit drawing" (click)="$event.stopPropagation(); editDrawing(node.id)"/>
-                                                        <p-button icon="pi pi-trash" [text]="true" severity="danger" [ariaLabel]="'Delete ' + node.displayLabel"
-                                                                  pTooltip="Delete local datasource" (click)="$event.stopPropagation(); drawingDocuments.remove(node.id)"/>
+                                            <div class="row-controls map-controls">
+                                                <div class="row-quick-actions">
+                                                    @if (node.isDrawing) {
+                                                        <button pButton type="button" icon="pi pi-file-edit" aria-label="Open in Editor"
+                                                                pTooltip="Open in Editor" (click)="drawingDocuments.open(node.id)"></button>
+                                                        <button pButton type="button" icon="pi pi-pencil" [attr.aria-label]="'Edit ' + node.displayLabel"
+                                                                pTooltip="Edit drawing" (click)="editDrawing(node.id)"></button>
+                                                        <button pButton type="button" icon="pi pi-trash" severity="danger" [attr.aria-label]="'Delete ' + node.displayLabel"
+                                                                pTooltip="Delete local datasource" (click)="drawingDocuments.remove(node.id)"></button>
                                                     }
-                                                    <div class="row-quick-actions">
-                                                        @if (node.canFocus) {
-                                                            <p-button icon="pi pi-compass" [ariaLabel]="'Focus on ' + node.id"
-                                                                      pTooltip="Focus on map" (click)="focusMap($event, index, node.id)"/>
-                                                        }
-                                                        <p-button data-testid="map-row-settings" [attr.data-map-id]="node.id"
-                                                                  icon="pi pi-cog" [ariaLabel]="'Map configuration for ' + node.id"
-                                                                  pTooltip="Map configuration" (click)="toggleViewPopover($event, coverageSettings)"/>
-                                                        <p-button icon="pi pi-code" [ariaLabel]="'Service metadata for ' + node.id"
-                                                                  [disabled]="!metadataLayerOptions.get(node.id)?.length"
-                                                                  pTooltip="Service metadata" (click)="toggleViewPopover($event, metadataPopover)"/>
-                                                    </div>
-                                                    <p-button class="row-actions-trigger" icon="pi pi-ellipsis-v"
-                                                              [ariaLabel]="'Map actions for ' + node.id" aria-haspopup="menu"
-                                                              (click)="showMapActions($event, index, node, coverageSettings, metadataPopover)"/>
-                                                    @if (node.mapPresets.length) {
-                                                        <p-select class="row-preset map-preset-select"
-                                                                  [options]="mapPresetOptionsForView(node.id, index)"
-                                                                  [ngModel]="node.selectedMapPresetIds[index]"
-                                                                  (ngModelChange)="selectMapPreset(node.id, index, $event)"
-                                                                  optionLabel="label" optionValue="value" optionDisabled="disabled"
-                                                                  appendTo="body" [disabled]="!node.visible[index] || dataSourceStatus(node.info) !== 'ready'"
-                                                                  [ariaLabel]="'Map preset for ' + node.id"/>
+                                                    @if (node.canFocus) {
+                                                        <button pButton type="button" [attr.aria-label]="'Focus on ' + node.id"
+                                                                pTooltip="Focus on map" (click)="focusMap($event, index, node.id)">
+                                                            <span class="material-symbols-outlined" aria-hidden="true">center_focus_strong</span>
+                                                        </button>
+                                                    }
+                                                    @if (!node.isDrawing) {
+                                                        <div class="coverage-flags" role="group" aria-label="Coverage">
+                                                            @let coverage = mapService.spatialExtentSettings(index, node.id);
+                                                            @for (flag of coverageFlags; track flag.key) {
+                                                                <button pButton type="button" [attr.aria-label]="flag.label"
+                                                                        [attr.aria-pressed]="coverage[flag.key]"
+                                                                        [pTooltip]="coverageHint(flag.label, node)"
+                                                                        (click)="toggleCoverage(index, node.id, flag.key)">
+                                                                    <span class="material-symbols-outlined" aria-hidden="true">{{ flag.symbol }}</span>
+                                                                </button>
+                                                            }
+                                                        </div>
+                                                        <button pButton type="button" [attr.aria-label]="'Service metadata for ' + node.id" aria-haspopup="menu"
+                                                                [disabled]="!metadataLayerOptions.get(node.id)?.length" pTooltip="Request service metadata"
+                                                                (click)="showMetadataMenu($event, index, node.id)">
+                                                            <span class="material-symbols-outlined" aria-hidden="true">data_object</span>
+                                                        </button>
                                                     }
                                                 </div>
+                                                @if (node.mapPresets.length) {
+                                                    <p-select class="row-preset map-preset-select"
+                                                              [options]="mapPresetOptionsForView(node.id, index)"
+                                                              [ngModel]="node.selectedMapPresetIds[index]"
+                                                              (ngModelChange)="selectMapPreset(node.id, index, $event)"
+                                                              optionLabel="label" optionValue="value" optionDisabled="disabled"
+                                                              appendTo="body" [disabled]="!node.visible[index] || dataSourceStatus(node.info) !== 'ready'"
+                                                              [ariaLabel]="'Map preset for ' + node.id"/>
+                                                }
+                                                <button pButton type="button" class="row-actions-trigger" icon="pi pi-ellipsis-v"
+                                                        [attr.aria-label]="'Map actions for ' + node.id" aria-haspopup="menu"
+                                                        (click)="showMapActions($event, index, node)"></button>
                                             </div>
-                                            <p-popover #coverageSettings (onHide)="viewPopoverHidden(coverageSettings)" [baseZIndex]="30000" appendTo="body">
-                                                <div class="map-coverage-settings" data-testid="map-spatial-options">
-                                                    <label>
-                                                        <p-checkbox data-testid="map-limit-to-coverage" [binary]="true"
-                                                                    [ngModel]="mapService.spatialExtentSettings(index, node.id).limitToSpatialExtent"
-                                                                    (ngModelChange)="mapService.setSpatialExtentSettings(index, node.id, {limitToSpatialExtent: $event})"
-                                                                    ariaLabel="Limit data to coverage"/>Limit data to coverage
-                                                    </label>
-                                                    <label>
-                                                        <p-checkbox [binary]="true"
-                                                                    [ngModel]="mapService.spatialExtentSettings(index, node.id).showSpatialExtent"
-                                                                    (ngModelChange)="mapService.setSpatialExtentSettings(index, node.id, {showSpatialExtent: $event})"
-                                                                    ariaLabel="Show coverage"/>Show coverage
-                                                    </label>
-                                                    @if (node.hasIncompleteSpatialExtent) {
-                                                        <small>Some layers report partial or unknown coverage. Tiles outside their reported areas can still be requested.</small>
-                                                    }
-                                                </div>
-                                            </p-popover>
                                         </div>
                                     </ng-template>
                                     <!-- Template for Feature Layer nodes -->
@@ -466,6 +437,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                         <div class="flex-container map-layer-row">
                                             <div class="font-bold white-space-nowrap layer-tree-title">
 
+                                                <ng-container *ngTemplateOutlet="visibilityMenu; context: {$implicit: node, view: index}"/>
                                                 <span class="checkbox-entry">
                                                     <p-checkbox [(ngModel)]="node.viewConfig[index].visible"
                                                                 (click)="$event.stopPropagation()"
@@ -481,123 +453,97 @@ const MAP_FILTER_DELAY_MS = 300;
                                                     }
                                                 </span>
                                             </div>
-                                            <div class="row-control-space">
-                                                <div class="row-controls layer-controls">
-                                                    <div class="row-quick-actions">
-                                                        @if (node.canFocus) {
-                                                            <p-button icon="pi pi-compass" [ariaLabel]="'Focus on ' + node.id"
-                                                                      pTooltip="Focus on layer" (click)="focusLayer($event, index, node.mapId, node.id)"/>
-                                                        }
-                                                        <p-inputNumber [ngModel]="viewState.getEffectiveMapLayerLevel(index, node.mapId, node.id)"
-                                                                       (ngModelChange)="onLayerLevelChanged($event, index, node.mapId, node.id)"
-                                                                       [showButtons]="true" [min]="0" [max]="15" buttonLayout="horizontal"
-                                                                       incrementButtonIcon="pi pi-plus" decrementButtonIcon="pi pi-minus"
-                                                                       [inputId]="index + '_' + node.key + '_level'" [ariaLabel]="'Data level for ' + node.id"/>
-                                                        <p-button label="Auto" [ariaLabel]="'Automatic data level for ' + node.id"
-                                                                  [severity]="node.viewConfig[index].autoLevel ? 'success' : 'secondary'"
-                                                                  (click)="toggleLayerAutoLevel(index, node.mapId, node.id)"/>
-                                                    </div>
-                                                    <span class="level-indicator" [attr.aria-label]="'Data level ' + viewState.getEffectiveMapLayerLevel(index, node.mapId, node.id)">
-                                                        {{ viewState.getEffectiveMapLayerLevel(index, node.mapId, node.id) }}
-                                                    </span>
-                                                    <p-button class="row-actions-trigger" icon="pi pi-ellipsis-v"
-                                                              [ariaLabel]="'Layer actions for ' + node.id" aria-haspopup="menu"
-                                                              (click)="showLayerActions($event, index, node.mapId, node.id, node.canFocus)"/>
-                                                    @if (!node.expanded && node.rowPreset; as preset) {
-                                                        <ng-container *ngTemplateOutlet="layerPresetSelector; context: {$implicit: preset}"/>
+                                            <div class="row-controls layer-controls">
+                                                <div class="row-quick-actions">
+                                                    @if (node.canFocus) {
+                                                        <button pButton type="button" [attr.aria-label]="'Focus on ' + node.id"
+                                                                pTooltip="Focus on layer" (click)="focusLayer($event, index, node.mapId, node.id)">
+                                                            <span class="material-symbols-outlined" aria-hidden="true">center_focus_strong</span>
+                                                        </button>
                                                     }
+                                                    <ng-container *ngTemplateOutlet="levelControls; context: {view: index, mapId: node.mapId, layerId: node.id}"/>
                                                 </div>
+                                                <span class="level-indicator p-inputtext" [attr.aria-label]="'Data level ' + viewState.getEffectiveMapLayerLevel(index, node.mapId, node.id)">
+                                                    {{ viewState.getEffectiveMapLayerLevel(index, node.mapId, node.id) }}
+                                                </span>
+                                                @if (!node.expanded && node.rowPreset; as preset) {
+                                                    <ng-container *ngTemplateOutlet="layerPresetSelector; context: {$implicit: preset}"/>
+                                                }
+                                                <button pButton type="button" class="row-actions-trigger" icon="pi pi-ellipsis-v"
+                                                        [attr.aria-label]="'Layer actions for ' + node.id" aria-haspopup="menu"
+                                                        (click)="showLayerActions($event, index, node.mapId, node.id, node.canFocus)"></button>
                                             </div>
                                         </div>
                                     </ng-template>
-                                    <ng-template #layerPresetSelector let-preset>
+                                    <ng-template #layerPresetSelector let-preset let-sheet="sheet">
                                         <p-select class="row-preset style-preset-select"
-                                                  [options]="preset.selectOptions" [ngModel]="preset.selectedPresetKeys[index]"
+                                                  [options]="sheet ? sheet.selectOptions : preset.selectOptions"
+                                                  [ngModel]="sheet ? (sheet.selected?.key ?? '') : preset.selectedPresetKeys[index]"
                                                   (ngModelChange)="selectLayerPreset(preset, index, $event)"
                                                   optionLabel="label" optionValue="value" appendTo="body"
                                                   [disabled]="!mapService.maps.getMapLayerVisibility(index, preset.mapId, preset.layerId)"
-                                                  [ariaLabel]="'Layer preset for ' + preset.layerId"/>
+                                                  [ariaLabel]="'Layer preset for ' + preset.layerId + (sheet ? ' / ' + sheet.styleId : '')"/>
                                     </ng-template>
-                                    <!-- Template for the leading layer-preset control. -->
                                     <ng-template let-node pTemplate="Preset">
-                                        <div class="style-preset-row"
-                                             [attr.data-testid]="stylePresetRowTestId(node, index)">
-                                            <ng-container *ngTemplateOutlet="layerPresetSelector; context: {$implicit: node}"/>
-                                            @if (node.selectedPresetKeys[index]) {
-                                                <p-button onEnterClick
-                                                          class="style-preset-expand-button"
-                                                          [attr.data-testid]="stylePresetExpandTestId(node, index)"
-                                                          [pTooltip]="node.expandedPresetOptions[index]
-                                                              ? 'Hide preset options'
-                                                              : 'Show preset options'"
-                                                          tooltipPosition="bottom"
-                                                          (click)="toggleStylePresetOptions($event, node, index)">
-                                                    <span class="material-symbols-outlined">
-                                                        {{ node.expandedPresetOptions[index] ? "unfold_less" : "unfold_more" }}
-                                                    </span>
-                                                </p-button>
-                                                @for (styleId of selectedPresetStyleIds(node, index); track styleId) {
-                                                    <p-button onEnterClick
-                                                              class="style-option-edit-button"
-                                                              [attr.data-testid]="stylePresetEditButtonTestId(node, index, styleId)"
-                                                              pTooltip="Edit style sheet"
-                                                              tooltipPosition="bottom"
-                                                              (click)="openPresetStyleSheet($event, styleId)">
-                                                        <span class="material-symbols-outlined">brush</span>
-                                                    </p-button>
-                                                }
-                                            }
+                                        @let suffix = stylePresetTestIdSuffix(node);
+                                        <div class="style-preset-row" [attr.data-testid]="'style-preset-' + index + '-' + suffix">
+                                            <button pButton type="button" class="style-preset-expand-button"
+                                                    [attr.data-testid]="'style-preset-expand-' + index + '-' + suffix"
+                                                    [attr.aria-expanded]="node.showOptions"
+                                                    [attr.aria-label]="'Options for ' + node.styleId"
+                                                    [pTooltip]="node.showOptions ? 'Hide style options' : 'Show style options'"
+                                                    (click)="toggleStylePresetOptions($event, node, index)">
+                                                <span class="material-symbols-outlined" aria-hidden="true">
+                                                    {{ node.showOptions ? "unfold_less" : "unfold_more" }}
+                                                </span>
+                                            </button>
+                                            <span class="style-preset-name" [pTooltip]="node.styleId">{{ node.styleId }} style</span>
+                                            <ng-container *ngTemplateOutlet="layerPresetSelector; context: {$implicit: node.layer, sheet: node}"/>
+                                            <button pButton type="button" class="style-option-edit-button"
+                                                    [attr.data-testid]="'style-preset-edit-' + index + '-' + suffix"
+                                                    [attr.aria-label]="'Edit style sheet ' + node.styleId"
+                                                    pTooltip="Edit style sheet"
+                                                    (click)="openStyleSheet($event, node)">
+                                                <span class="material-symbols-outlined" aria-hidden="true">brush</span>
+                                            </button>
                                         </div>
+                                        @if (node.showOptions && !node.hasOptions) {
+                                            <em class="empty-style">No style options.</em>
+                                        }
                                     </ng-template>
-                                    <!-- All native option kinds share the same persisted update path and editor action. -->
+                                    <!-- All native option kinds share the same persisted update path. -->
                                     <ng-template let-node pTemplate="Bool"><ng-container *ngTemplateOutlet="styleOption; context: {$implicit: node}"/></ng-template>
                                     <ng-template let-node pTemplate="String"><ng-container *ngTemplateOutlet="styleOption; context: {$implicit: node}"/></ng-template>
                                     <ng-template let-node pTemplate="Color"><ng-container *ngTemplateOutlet="styleOption; context: {$implicit: node}"/></ng-template>
                                     <ng-template #styleOption let-node>
-                                        <div class="map-option-row"
-                                             [class.style-option-group-highlight]="isStyleOptionGroupActive(node, index)"
-                                             [attr.data-style-option-group]="styleOptionGroupKey(node, index)"
-                                             (mouseenter)="activateStyleOptionGroup(node, index)"
-                                             (mouseleave)="deactivateStyleOptionGroup($event, node, index)"
-                                             (focusin)="activateStyleOptionGroup(node, index)"
-                                             (focusout)="deactivateStyleOptionGroup($event, node, index)">
-                                        <span class="checkbox-entry oblique"
-                                              [pTooltip]="node.info.description" tooltipPosition="bottom" tooltipEvent="both"
-                                              [ngClass]="{'disabled': !mapService.maps.getMapLayerVisibility(index, node.mapId, node.layerId)}">
-                                            @if (node.type === 'Bool') {
-                                            <p-checkbox
-                                                    [attr.data-testid]="styleOptionCheckboxTestId(node, index)"
-                                                    [(ngModel)]="node.value[index]"
-                                                    (ngModelChange)="updateStyleOption(node, index)"
-                                                    [binary]="true"
-                                                    [inputId]="index + '_' + node.key"
-                                                    [name]="index + '_' + node.key"/>
-                                            } @else {
-                                                @if (node.type === 'Color') {
-                                                    <p-colorpicker [ngModel]="optionPickerColor(node.value[index])" format="hex" appendTo="body"
-                                                        [overlayOptions]="{baseZIndex: 31000}"
-                                                        [pt]="{preview: {'aria-label': 'Color picker for ' + node.info.label}}"
-                                                        (keydown.escape)="$event.stopPropagation()"
-                                                        (onChange)="setStyleColorOption(node, index, $event)"/>
+                                        <div class="map-option-row">
+                                            <span class="checkbox-entry oblique"
+                                                  [pTooltip]="node.info.description" tooltipPosition="bottom" tooltipEvent="both"
+                                                  [ngClass]="{'disabled': !mapService.maps.getMapLayerVisibility(index, node.mapId, node.layerId)}">
+                                                @if (node.type === 'Bool') {
+                                                <p-checkbox
+                                                        [attr.data-testid]="styleOptionCheckboxTestId(node, index)"
+                                                        [(ngModel)]="node.value[index]"
+                                                        (ngModelChange)="updateStyleOption(node, index)"
+                                                        [binary]="true"
+                                                        [inputId]="index + '_' + node.key"
+                                                        [name]="index + '_' + node.key"/>
+                                                } @else {
+                                                    @if (node.type === 'Color') {
+                                                        <p-colorpicker [ngModel]="optionPickerColor(node.value[index])" format="hex" appendTo="body"
+                                                            [overlayOptions]="{baseZIndex: 31000}"
+                                                            [pt]="{preview: {'aria-label': 'Color picker for ' + node.info.label}}"
+                                                            (keydown.escape)="$event.stopPropagation()"
+                                                            (onChange)="setStyleColorOption(node, index, $event)"/>
+                                                    }
+                                                    <input pInputText [attr.data-testid]="styleOptionCheckboxTestId(node, index)"
+                                                        [id]="index + '_' + node.key" [attr.aria-label]="node.info.label"
+                                                        [(ngModel)]="node.value[index]"
+                                                        (change)="updateStyleOption(node, index)"
+                                                        [placeholder]="node.type === 'Color' ? 'Named color or RGB hex' : ''">
                                                 }
-                                                <input pInputText [attr.data-testid]="styleOptionCheckboxTestId(node, index)"
-                                                    [id]="index + '_' + node.key" [attr.aria-label]="node.info.label"
-                                                    [(ngModel)]="node.value[index]"
-                                                    (change)="updateStyleOption(node, index)"
-                                                    [placeholder]="node.type === 'Color' ? 'Named color or RGB hex' : ''">
-                                            }
-                                            <label [for]="index + '_' + node.key">{{ node.info.label }}</label>
-                                        </span>
-                                        @if (node.firstInStyleGroup) {
-                                            <p-button onEnterClick class="style-option-edit-button"
-                                                      [attr.data-testid]="styleOptionEditButtonTestId(node, index)"
-                                                      (click)="openStyleSheet($event, node)"
-                                                      pTooltip="Edit style sheet"
-                                                      tooltipPosition="bottom"
-                                                      tabindex="0">
-                                                <span class="material-symbols-outlined">brush</span>
-                                            </p-button>
-                                        }
+                                                <label [for]="index + '_' + node.key">{{ node.info.label }}</label>
+                                            </span>
                                         </div>
                                     </ng-template>
                                 </p-tree>
@@ -634,9 +580,63 @@ const MAP_FILTER_DELAY_MS = 300;
             </div>
             </ng-container>
         </app-dialog>
-        <p-menu #menu [model]="toggleMenuItems" [popup]="true" appendTo="body" [baseZIndex]="1000"
-                (onHide)="rowMenuEscape?.abort()"
-                [style]="{'font-size': '0.9em'}"></p-menu>
+        <ng-template #visibilityMenu let-node let-view="view">
+            <button type="button" class="menu-toggler" aria-haspopup="menu" [attr.aria-label]="'Visibility and search for ' + node.id"
+                    (click)="showLayersToggleMenu($event, view, node.mapId || node.id, node.type === 'Features' ? node.id : '', node.type === 'Group')">
+                <span class="material-symbols-outlined" aria-hidden="true">more_vert</span>
+            </button>
+        </ng-template>
+        <ng-template #levelControls let-view="view" let-mapId="mapId" let-layerId="layerId">
+            @let layer = mapService.maps.getFeatureLayer(mapId, layerId);
+            @let levels = layer?.info?.zoomLevelsKnown ? layer?.info?.zoomLevels : undefined;
+            <div class="layer-level-controls" role="group" [attr.aria-label]="'Data level controls for ' + layerId"
+                 (click)="$event.stopPropagation()" (keydown)="$event.stopPropagation()">
+                <p-inputNumber [ngModel]="viewState.getEffectiveMapLayerLevel(view, mapId, layerId)"
+                               (ngModelChange)="onLayerLevelChanged($event, view, mapId, layerId)"
+                               [showButtons]="true" [min]="levels?.at(0) ?? 0" [max]="levels?.at(-1) ?? 15"
+                               [disabled]="levels?.length === 0" buttonLayout="horizontal"
+                               decrementButtonClass="p-button-secondary" incrementButtonClass="p-button-secondary"
+                               incrementButtonIcon="pi pi-plus" decrementButtonIcon="pi pi-minus"
+                               [ariaLabel]="'Data level for ' + layerId" pTooltip="Change data level"/>
+                <button pButton type="button" class="auto-level" [attr.aria-label]="'Automatic data level for ' + layerId"
+                        [attr.aria-pressed]="viewState.isMapLayerAutoLevelEnabled(view, mapId, layerId)"
+                        [severity]="viewState.isMapLayerAutoLevelEnabled(view, mapId, layerId) ? 'success' : 'secondary'"
+                        pTooltip="Automatically select the layer level" (click)="toggleLayerAutoLevel(view, mapId, layerId)">AUTO</button>
+            </div>
+        </ng-template>
+        <p-tieredmenu #rowMenu [model]="rowMenuItems" [popup]="true" appendTo="body" [baseZIndex]="30000"
+                      [styleClass]="rowMenuClass" [pt]="rowMenuPassThrough" (onHide)="rowMenuEscape?.abort()">
+            <ng-template #item let-item let-hasSubmenu="hasSubmenu">
+                @if (item.levelControls; as level) {
+                    <div #levelRow class="p-tieredmenu-item-link level-menu-item" data-pc-section="itemlink"
+                         (click)="$event.stopPropagation(); levelRow.querySelector('input')?.focus()">
+                        <span class="pi pi-sliders-h" aria-hidden="true"></span>
+                        <span class="p-tieredmenu-item-label">Data level</span>
+                        <ng-container *ngTemplateOutlet="levelControls; context: level"/>
+                    </div>
+                } @else if (item.metadataFilter) {
+                    <label class="p-tieredmenu-item-link metadata-search" data-pc-section="itemlink"
+                           (click)="$event.stopPropagation(); search.focus()">
+                        <i class="pi pi-search" aria-hidden="true"></i>
+                        <input #search pInputText aria-label="Search metadata" placeholder="Search metadata"
+                               [value]="metadataFilter" (input)="filterMetadata(search.value)" (keydown)="$event.stopPropagation()"
+                               (keydown.enter)="openFirstMetadataMatch($event)"/>
+                    </label>
+                } @else {
+                    <a class="p-tieredmenu-item-link" data-pc-section="itemlink" tabindex="-1">
+                        @if (item.checked !== undefined) {
+                            <p-checkbox class="menu-check" aria-hidden="true" [binary]="true" [readonly]="true" [tabindex]="-1" [ngModel]="item.checked"/>
+                        } @else if (item.symbol) {
+                            <span class="p-tieredmenu-item-icon material-symbols-outlined" aria-hidden="true">{{ item.symbol }}</span>
+                        } @else if (item.icon) {
+                            <span class="p-tieredmenu-item-icon" [ngClass]="item.icon" aria-hidden="true"></span>
+                        }
+                        <span class="p-tieredmenu-item-label">{{ item.label }}</span>
+                        @if (hasSubmenu) { <span class="p-tieredmenu-submenu-icon pi pi-angle-right" aria-hidden="true"></span> }
+                    </a>
+                }
+            </ng-template>
+        </p-tieredmenu>
     `,
     standalone: false
 })
@@ -710,19 +710,39 @@ export class MapPanelComponent implements OnDestroy {
     lastEnabledBackgroundLayerIds: Array<string | null> = [];
     protected openViewPopover?: Popover;
     private outsideViewPopoverClick?: AbortController;
+    // A mouse can take over from a focused level editor simply by moving to another row.
+    protected readonly keyboardNavigation = toSignal(inject(InputModalityDetector).modalityDetected.pipe(
+        switchMap(mode => mode === 'keyboard'
+            ? fromEvent(document, 'pointermove', {passive: true}).pipe(take(1), map(() => false), startWith(true))
+            : of(false))
+    ), {initialValue: false});
     protected rowMenuEscape?: AbortController;
     tileBordersEnabled: boolean[] = [];
     tileGridModes: TileGridMode[] = [];
     tileGridAutoLevels: boolean[] = [false];
     tileGridColors: string[] = [DEFAULT_TILE_GRID_COLOR];
     tileGridOpacities: number[] = [DEFAULT_TILE_GRID_OPACITY];
-    activeStyleOptionGroup: string | null = null;
 
     syncedOptions: boolean[] = [];
     layerDialogVisible: boolean = false;
 
-    @ViewChild('menu') toggleMenu!: Menu;
-    toggleMenuItems: MenuItem[] | undefined;
+    @ViewChild('rowMenu') private rowMenu!: TieredMenu;
+    protected rowMenuItems: MenuItem[] = [];
+    protected rowMenuClass = 'map-row-menu';
+    protected readonly rowMenuPassThrough: TieredMenuPassThrough = {
+        item: options => {
+            // TieredMenu supplies the rendered item in its section-specific pass-through context.
+            const {checked} = (options as typeof options & {context: {item: MenuItem}}).context.item;
+            return {role: checked === undefined ? 'menuitem' : 'menuitemcheckbox', 'aria-checked': checked};
+        }
+    };
+    protected readonly coverageFlags = [
+        {key: 'limitToSpatialExtent', label: 'Limit data to coverage', symbol: 'filter_alt'},
+        {key: 'showSpatialExtent', label: 'Show coverage', symbol: 'select_all'}
+    ] as const;
+    protected metadataFilter = '';
+    private metadataMenuEntries: MenuItem[] = [];
+    private readonly noMetadataMatches: MenuItem = {label: 'No matching metadata', disabled: true, visible: false};
 
     @ViewChild('mapLayerDialog') mapLayerDialog: AppDialogComponent | undefined;
 
@@ -757,7 +777,8 @@ export class MapPanelComponent implements OnDestroy {
             this.mapService.maps$.pipe(switchMap(tree => tree.presentationChanged.pipe(
                 startWith(undefined), map(() => tree)))).subscribe(mapTree => {
                 this.metadataLayerOptions.clear();
-                for (const [_, mapItem] of mapTree.maps) {
+                for (const mapItem of mapTree.maps.values()) {
+                    if (mapItem.info.origin === "virtual") continue;
                     this.metadataLayerOptions.set(
                         mapItem.id,
                         this.mapService.findLayersForMapId(mapItem.id, true)
@@ -899,6 +920,9 @@ export class MapPanelComponent implements OnDestroy {
         if (!this.mapFilterText.trim() && node.key !== undefined) {
             if (node.type === "OriginGroup") this.originExpansion[node.key] = expanded;
             else this.mapService.maps.setNodeExpanded(node.key, expanded);
+            if (expanded && node.type === "Features") {
+                this.stylePresetProjectionChanges.next(this.stylePresetProjectionChanges.getValue() + 1);
+            }
         }
     }
 
@@ -950,65 +974,110 @@ export class MapPanelComponent implements OnDestroy {
         catch (error) { this.drawingDocuments.notify('edit', String(error)); }
     }
 
-    /** Keep submenus anchored to the row after the overflow menu closes. */
-    showMapActions(event: MouseEvent, index: number, node: MapTreeViewNode, settings: Popover, metadata: Popover) {
-        const anchor = event.currentTarget as HTMLElement;
-        const items: MenuItem[] = [
-            {label: `Map configuration for ${node.id}`, icon: 'pi pi-cog', command: () => this.toggleViewPopover(event, settings, anchor)},
-            {label: 'Service metadata', icon: 'pi pi-code', disabled: !this.metadataLayerOptions.get(node.id)?.length,
-                command: () => this.toggleViewPopover(event, metadata, anchor)}
-        ];
-        if (node.canFocus) items.unshift({label: 'Focus on map', icon: 'pi pi-compass', command: () => this.focusMap(event, index, node.id)});
-        this.showLayersToggleMenu(event, index, node.id, '', items);
+    /** Preserve the partial-coverage explanation on both presentations of the flag. */
+    protected coverageHint(label: string, node: MapTreeViewNode): string {
+        return node.hasIncompleteSpatialExtent
+            ? label + '. Some layers report partial or unknown coverage. Tiles outside their reported areas can still be requested.'
+            : label;
     }
 
-    showLayerActions(event: MouseEvent, index: number, mapId: string, layerId: string, canFocus: boolean) {
-        const level = this.viewState.getEffectiveMapLayerLevel(index, mapId, layerId);
-        const auto = this.viewState.isMapLayerAutoLevelEnabled(index, mapId, layerId);
-        const layer = this.mapService.maps.getFeatureLayer(mapId, layerId);
-        const levels = layer?.info.zoomLevelsKnown ? layer.info.zoomLevels : undefined;
-        const items: MenuItem[] = [
-            {label: 'Increase data level', icon: 'pi pi-plus', disabled: level >= (levels?.at(-1) ?? 15) || levels?.length === 0,
-                command: () => this.onLayerLevelChanged(level + 1, index, mapId, layerId)},
-            {label: 'Decrease data level', icon: 'pi pi-minus', disabled: level <= (levels?.[0] ?? 0) || levels?.length === 0,
-                command: () => this.onLayerLevelChanged(level - 1, index, mapId, layerId)},
-            {label: auto ? 'Use manual level' : 'Use automatic level', command: () => this.toggleLayerAutoLevel(index, mapId, layerId)}
-        ];
-        if (canFocus) items.unshift({label: 'Focus on layer', icon: 'pi pi-compass', command: () => this.focusLayer(event, index, mapId, layerId)});
-        this.showLayersToggleMenu(event, index, mapId, layerId, items);
+    protected toggleCoverage(view: number, mapId: string, key: 'limitToSpatialExtent' | 'showSpatialExtent'): void {
+        const settings = this.mapService.spatialExtentSettings(view, mapId);
+        this.mapService.setSpatialExtentSettings(view, mapId, {[key]: !settings[key]});
     }
 
-    /** Add the visibility and scoped-search commands shared by map, group and layer rows. */
-    showLayersToggleMenu(event: MouseEvent, viewIndex: number, mapId: string, layerId: string, actions: MenuItem[] = []) {
-        event.stopPropagation();
+    /** Local drawings have document actions in place of service controls. */
+    showMapActions(event: MouseEvent, view: number, node: MapTreeViewNode): void {
+        const mapId = node.id;
+        const items: MenuItem[] = [];
+        if (node.canFocus) items.push({label: 'Focus on map', symbol: 'center_focus_strong', command: () => this.focusMap(event, view, mapId)});
+        if (node.isDrawing) {
+            if (items.length) items.push({separator: true});
+            items.push(
+                {label: 'Open in Editor', icon: 'pi pi-file-edit', command: () => this.drawingDocuments.open(mapId)},
+                {label: 'Edit drawing', icon: 'pi pi-pencil', command: () => this.editDrawing(mapId)},
+                {label: 'Remove local map', icon: 'pi pi-trash', command: () => { void this.drawingDocuments.remove(mapId); }});
+        } else {
+            const settings = this.mapService.spatialExtentSettings(view, mapId);
+            for (const flag of this.coverageFlags) {
+                items.push({label: flag.label, checked: settings[flag.key], tooltip: this.coverageHint(flag.label, node),
+                    command: () => this.toggleCoverage(view, mapId, flag.key)});
+            }
+            const metadata = this.metadataChoices(view, mapId);
+            items.push({label: 'Service metadata', symbol: 'data_object', styleClass: 'metadata-submenu',
+                disabled: metadata.length === 0, items: metadata});
+        }
+        this.openRowMenu(event, items);
+    }
+
+    showLayerActions(event: MouseEvent, view: number, mapId: string, layerId: string, canFocus: boolean): void {
+        const items: MenuItem[] = [];
+        if (canFocus) items.push({label: 'Focus on layer', symbol: 'center_focus_strong', command: () => this.focusLayer(event, view, mapId, layerId)});
+        items.push({label: 'Data level', levelControls: {view, mapId, layerId}});
+        this.openRowMenu(event, items);
+    }
+
+    showMetadataMenu(event: MouseEvent, view: number, mapId: string): void {
+        this.openRowMenu(event, this.metadataChoices(view, mapId), 'map-metadata-menu');
+    }
+
+    /** The same searchable records form a standalone menu or a submenu of map actions. */
+    private metadataChoices(view: number, mapId: string): MenuItem[] {
+        this.metadataFilter = '';
+        const options = this.metadataLayerOptions.get(mapId) ?? [];
+        this.metadataMenuEntries = options.map(option => ({
+            label: option.label, icon: 'pi pi-file', tooltip: option.labelIsSet ? mapId + ' / ' + option.layerId : undefined,
+            searchText: (option.label + ' ' + option.layerId).toLocaleLowerCase(),
+            command: () => this.inspectionState.setSelection({mapTileKey: option.mapTileKey} as SelectedSourceData,
+                undefined, false, false, this.viewSettings.viewIdAt(view))
+        }));
+        if (!options.length) return [];
+        this.noMetadataMatches.visible = false;
+        return [{label: 'Search metadata', metadataFilter: true}, ...this.metadataMenuEntries, this.noMetadataMatches];
+    }
+
+    protected filterMetadata(text: string): void {
+        this.metadataFilter = text;
+        const query = text.trim().toLocaleLowerCase();
+        for (const item of this.metadataMenuEntries) {
+            item.visible = item['searchText'].includes(query);
+        }
+        this.noMetadataMatches.visible = !this.metadataMenuEntries.some(item => item.visible);
+    }
+
+    protected openFirstMetadataMatch(event: Event): void {
+        const first = this.metadataMenuEntries.find(item => item.visible !== false);
+        if (!first) return;
+        event.preventDefault();
+        this.rowMenu.hide(event, true);
+        first.command?.({originalEvent: event, item: first});
+    }
+
+    /** Bulk visibility and scoped search work at the checkbox end of every row. */
+    showLayersToggleMenu(event: MouseEvent, viewIndex: number, id: string, layerId: string, group: boolean): void {
+        const mapId = group ? id + '/' : id;
         const selectedMapLayers = this.featureSearchMapLayersForMenuScope(mapId, layerId);
-        this.toggleMenuItems = [
-            ...actions,
-            ...(actions.length ? [{separator: true}] : []),
-            ...(!layerId && this.drawingDocuments.documents.has(mapId) ? [
-                {label: 'Open in Editor', command: () => this.drawingDocuments.open(mapId)},
-                {label: 'Edit drawing', command: () => this.editDrawing(mapId)},
-                {label: 'Remove local map', command: () => { void this.drawingDocuments.remove(mapId); }},
-                {separator: true}
-            ] : []),
+        const inScope = (map: string, layer: string) =>
+            (group ? map.startsWith(mapId) : map === mapId) && (!layerId || layer === layerId);
+        const items: MenuItem[] = [
             {
-                label: 'Toggle All Off But This',
+                label: 'Toggle All Off But This', icon: 'pi pi-filter',
                 command: () => {
                     for (const layer of this.mapService.maps.allFeatureLayers()) {
-                        this.viewState.setMapLayerVisibility(viewIndex, layer.mapId, layer.id, layer.mapId.startsWith(mapId) && (!layerId || layer.id === layerId));
+                        this.viewState.setMapLayerVisibility(viewIndex, layer.mapId, layer.id, inScope(layer.mapId, layer.id));
                     }
                 }
             },
             {
-                label: 'Toggle All On But This',
+                label: 'Toggle All On But This', icon: 'pi pi-filter-slash',
                 command: () => {
                     for (const layer of this.mapService.maps.allFeatureLayers()) {
-                        this.viewState.setMapLayerVisibility(viewIndex, layer.mapId, layer.id, !layer.mapId.startsWith(mapId) || !!(layerId && layer.id !== layerId));
+                        this.viewState.setMapLayerVisibility(viewIndex, layer.mapId, layer.id, !inScope(layer.mapId, layer.id));
                     }
                 }
             },
             {
-                label: 'Toggle All Off',
+                label: 'Toggle All Off', icon: 'pi pi-eye-slash',
                 command: () => {
                     for (const layer of this.mapService.maps.allFeatureLayers()) {
                         this.viewState.setMapLayerVisibility(viewIndex, layer.mapId, layer.id, false);
@@ -1016,7 +1085,7 @@ export class MapPanelComponent implements OnDestroy {
                 }
             },
             {
-                label: 'Toggle All On',
+                label: 'Toggle All On', icon: 'pi pi-eye',
                 command: () => {
                     for (const layer of this.mapService.maps.allFeatureLayers()) {
                         this.viewState.setMapLayerVisibility(viewIndex, layer.mapId, layer.id, true);
@@ -1033,11 +1102,28 @@ export class MapPanelComponent implements OnDestroy {
                 }
             }
         ];
-        this.toggleMenu.toggle(event);
-        this.rowMenuEscape?.abort();
-        if (this.toggleMenu.overlayVisible) {
-            this.rowMenuEscape = this.capturePopupEscape(event.currentTarget as HTMLElement, () => this.toggleMenu.hide());
+        this.openRowMenu(event, items);
+    }
+
+    /** Anchor the shared popup to the invoking row and return keyboard focus there on Escape. */
+    private openRowMenu(event: MouseEvent, items: MenuItem[], extraClass = ''): void {
+        event.stopPropagation();
+        const trigger = event.currentTarget as HTMLElement;
+        const movingPopup = this.rowMenu.visible;
+        if (movingPopup) {
+            const previousTrigger = this.rowMenu.target;
+            this.rowMenu.hide();
+            if (previousTrigger === trigger) return;
         }
+        this.dismissViewPopover();
+        this.rowMenuItems = items;
+        this.rowMenuClass = ('map-row-menu ' + extraClass).trim();
+        this.rowMenu.target = trigger;
+        this.rowMenu.show(event, true);
+        // Switching rows can reuse the open overlay without an enter transition to align it.
+        if (movingPopup) requestAnimationFrame(() => this.rowMenu.alignOverlay());
+        this.rowMenuEscape?.abort();
+        this.rowMenuEscape = this.capturePopupEscape(trigger, () => this.rowMenu.hide());
     }
 
     /** Collects feature layers covered by one maps-panel row, preserving tree order and excluding SourceData. */
@@ -1090,18 +1176,18 @@ export class MapPanelComponent implements OnDestroy {
         this.setMapsPanelVisible(!this.layerDialogVisible);
     }
 
-    /** Publish scalar controls without geometry reads, including layers hidden by the tree filter. */
+    /** Project row actions using catalog metadata, without reading geometry. */
     private projectSpatialExtentNodes(nodes: MapTreeViewNode[], viewIndex: number, mapId = ""): MapTreeViewNode[] {
         for (const node of nodes) {
             const owner = node.type === "Map" ? node.id : mapId;
             if (node.type === "Map") {
-                node.hasIncompleteSpatialExtent = this.mapService.hasIncompleteSpatialExtent(owner);
                 const source = this.mapService.maps.maps.get(owner);
+                node.isDrawing = source?.info.origin === "virtual";
+                node.hasIncompleteSpatialExtent = !node.isDrawing && this.mapService.hasIncompleteSpatialExtent(owner);
                 node.canFocus = !!source && Object.keys(source.info.layers).some(layerId =>
                     this.focusLayerLevel(owner, layerId, viewIndex) !== null);
             } else if (node.type === "Features") {
                 node.canFocus = this.focusLayerLevel(owner, node.id, viewIndex) !== null;
-                node.rowPreset = node.children?.find(child => child.type === "Preset");
             }
             if (node.children) this.projectSpatialExtentNodes(node.children, viewIndex, owner);
         }
@@ -1239,17 +1325,6 @@ export class MapPanelComponent implements OnDestroy {
         this.openViewPopover = undefined;
     }
 
-    /** Opens the selected tile-zero metadata layer and closes its picker. */
-    inspectMetadataLayer(option: MetadataLayerOption | null, popover: Popover, viewIndex: number): void {
-        if (!option) {
-            return;
-        }
-        this.inspectionState.setSelection({
-            mapTileKey: option.mapTileKey
-        } as SelectedSourceData, undefined, false, false, this.viewSettings.viewIdAt(viewIndex));
-        popover.hide();
-    }
-
     /** Toggle the persisted presentation preference without changing datasource ownership. */
     toggleSourceGrouping(event: Event): void {
         event.stopPropagation();
@@ -1360,43 +1435,11 @@ export class MapPanelComponent implements OnDestroy {
         this.refreshTileGridControls();
     }
 
-    /** Returns the view/layer-qualified identity of one stylesheet option group. */
-    styleOptionGroupKey(node: StyleOptionNode, viewIndex: number): string {
-        return `${viewIndex}:${node.mapId}:${node.layerId}:${node.styleOptionGroupId}`;
-    }
-
-    /** Marks every option from the hovered or focused stylesheet group as active. */
-    activateStyleOptionGroup(node: StyleOptionNode, viewIndex: number): void {
-        this.activeStyleOptionGroup = this.styleOptionGroupKey(node, viewIndex);
-    }
-
-    /** Clears the group unless pointer or focus moved to another row in the same group. */
-    deactivateStyleOptionGroup(event: MouseEvent | FocusEvent, node: StyleOptionNode, viewIndex: number): void {
-        const groupKey = this.styleOptionGroupKey(node, viewIndex);
-        const relatedTarget = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
-        const relatedGroup = relatedTarget?.closest<HTMLElement>(".map-option-row")?.dataset["styleOptionGroup"];
-        if (relatedGroup !== groupKey && this.activeStyleOptionGroup === groupKey) {
-            this.activeStyleOptionGroup = null;
-        }
-    }
-
-    /** Returns whether one rendered option belongs to the current hover or focus group. */
-    isStyleOptionGroupActive(node: StyleOptionNode, viewIndex: number): boolean {
-        return this.activeStyleOptionGroup === this.styleOptionGroupKey(node, viewIndex);
-    }
-
     /** Requests the existing guarded style editor for a map option's stylesheet. */
-    openStyleSheet(event: Event, node: StyleOptionNode): void {
+    openStyleSheet(event: Event, node: StylePresetRow): void {
         event.preventDefault();
         event.stopPropagation();
         this.styleEditorRequestService.open(node.styleId);
-    }
-
-    /** Returns the stable editor-button test id for one style group in one view. */
-    styleOptionEditButtonTestId(node: StyleOptionNode, viewIndex: number): string {
-        const suffix = `${node.mapId}-${node.layerId}-${node.styleOptionGroupId}`
-            .replace(/[^a-zA-Z0-9_-]+/g, "-");
-        return `style-option-edit-${viewIndex}-${suffix}`;
     }
 
     /** Returns a stable selector for one concrete option checkbox. */
@@ -1497,50 +1540,20 @@ export class MapPanelComponent implements OnDestroy {
         });
     }
 
-    /** Toggles projection of editable options owned by the current preset. */
-    toggleStylePresetOptions(event: Event, node: LayerPresetNode, viewIndex: number): void {
-        event.preventDefault();
+    /** Each stylesheet folds independently of the preset selected for the layer. */
+    toggleStylePresetOptions(event: Event, row: StylePresetRow, viewIndex: number): void {
         event.stopPropagation();
-        this.mapService.maps.setLayerPresetExpanded(
-            viewIndex,
-            node.mapId,
-            node.layerId,
-            !node.expandedPresetOptions[viewIndex]);
+        const collapsed = row.layer.collapsedStyles[viewIndex] ??= new Set<string>();
+        if (row.showOptions) collapsed.add(row.styleId);
+        else collapsed.delete(row.styleId);
         this.stylePresetProjectionChanges.next(this.stylePresetProjectionChanges.getValue() + 1);
     }
 
-    /** Returns the selected preset's single stylesheet for editor shortcuts, or an empty list when no preset resolves. */
-    selectedPresetStyleIds(node: LayerPresetNode, viewIndex: number): string[] {
-        const preset = node.presets.find(candidate => candidate.key === node.selectedPresetKeys[viewIndex]);
-        return preset ? [preset.styleId] : [];
-    }
-
-    /** Opens one style sheet from the preset row's retained edit shortcut. */
-    openPresetStyleSheet(event: Event, styleId: string): void {
-        event.preventDefault();
-        event.stopPropagation();
-        this.styleEditorRequestService.open(styleId);
-    }
-
-    /** Returns the stable test id for one layer/view preset row. */
-    stylePresetRowTestId(node: LayerPresetNode, viewIndex: number): string {
-        return `style-preset-${viewIndex}-${this.stylePresetTestIdSuffix(node)}`;
-    }
-
-    /** Returns the stable test id for one preset owned-option expansion control. */
-    stylePresetExpandTestId(node: LayerPresetNode, viewIndex: number): string {
-        return `style-preset-expand-${viewIndex}-${this.stylePresetTestIdSuffix(node)}`;
-    }
-
-    /** Returns the stable test id for one preset-row stylesheet shortcut. */
-    stylePresetEditButtonTestId(node: LayerPresetNode, viewIndex: number, styleId: string): string {
-        const styleSuffix = styleId.replace(/[^a-zA-Z0-9_-]+/g, "-");
-        return `style-preset-edit-${viewIndex}-${this.stylePresetTestIdSuffix(node)}-${styleSuffix}`;
-    }
-
-    /** Produces a DOM-safe suffix from one concrete preset row identity. */
-    private stylePresetTestIdSuffix(node: LayerPresetNode): string {
-        return `${node.mapId}-${node.layerId}`.replace(/[^a-zA-Z0-9_-]+/g, "-");
+    /** The leading sheet keeps the layer's automation ID. Qualify additional rows by sheet. */
+    protected stylePresetTestIdSuffix(row: StylePresetRow): string {
+        const {mapId, layerId, styleIds} = row.layer;
+        const suffix = styleIds[0] === row.styleId ? '' : '-' + row.styleId;
+        return `${mapId}-${layerId}${suffix}`.replace(/[^a-zA-Z0-9_-]+/g, "-");
     }
 
     /** Adds the comparison view exposed by the Maps panel's two-view controls. */
@@ -1573,7 +1586,10 @@ export class MapPanelComponent implements OnDestroy {
 
     /** Keeps direct PrimeNG dialog closes, Escape, shortcuts, and the main-bar button in one state path. */
     protected setMapsPanelVisible(isVisible: boolean) {
-        if (!isVisible) this.dismissViewPopover();
+        if (!isVisible) {
+            this.dismissViewPopover();
+            if (this.rowMenu?.visible) this.rowMenu.hide();
+        }
         this.layerDialogVisible = isVisible;
         if (this.layout.mapsOpenState.getValue() !== isVisible) {
             this.layout.mapsOpenState.next(isVisible);

@@ -1,4 +1,4 @@
-import {drawingAction,startDrawing} from '../utils/drawing-helpers';
+import {drawingMapRow,drawingAction,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -109,14 +109,14 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     const draft = (await drawingState(page)).documents[0];
     expect(draft.saved).toBe(false);
     await page.getByTestId('maps-toggle').click();
-    await expect(page.getByRole('button', {name: 'Edit ' + draft.name, exact: true})).toHaveCount(0);
+    await expect(drawingMapRow(page, draft.name)).toHaveCount(0);
     await page.getByTestId('maps-toggle').click();
 
     await page.reload();
     await waitForAppReady(page);
     await expect.poll(async () => (await drawingState(page)).documents.length).toBe(1);
     await page.getByTestId('maps-toggle').click();
-    await expect(page.getByRole('button', {name: 'Edit ' + draft.name, exact: true})).toHaveCount(0);
+    await expect(drawingMapRow(page, draft.name)).toHaveCount(0);
     await page.getByTestId('maps-toggle').click();
     await drawingAction(page,'tool',{action:'configure',mode:'select'});
     await page.getByTestId('drawing-tool-polyline').click(); // Resume the recovered draft; File > New is independent.
@@ -134,7 +134,7 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     expect(saved[0].mapId).toBe(draft.mapId);
     expect(saved[0].saved).toBe(true);
     await page.getByTestId('maps-toggle').click();
-    await expect(page.getByRole('button', {name: 'Edit Saved measurement', exact: true})).toBeVisible();
+    await expect(drawingMapRow(page, 'Saved measurement')).toBeVisible();
 });
 
 test('edits on the first selection, cancels captured drags and resumes the same object', async ({page}) => {
