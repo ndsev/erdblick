@@ -14,10 +14,17 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     await toolbar.getByTestId('drawing-tool-select').click();await expectDrawingPoints(page, 1);
     await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);await expectDrawingPoints(page, 1);
     await toolbar.getByTestId('drawing-tool-polygon').click();
-    await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);await page.mouse.click(bounds.x+250,bounds.y+bounds.height*.5);
+    await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);
+    await expectDrawingPoints(page, 2);
+    await page.mouse.click(bounds.x+250,bounds.y+bounds.height*.5);
+    await expectDrawingPoints(page, 3);
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
-    const list=await action(page,'list'),mapId=list.activeId,rows=await action(page,'objects',{mapId});
-    expect((await readDrawingFeature(page,mapId,rows.rows[0].id))['erdblick:drawing'].points).toHaveLength(3);
+    const {activeId: mapId} = await action(page, 'list');
+    const objects = () => action(page, 'objects', {mapId});
+    // The toolbar accepts the last point before the worker publishes the polygon.
+    await expect.poll(async () => (await objects()).rows).toHaveLength(1);
+    const [polygon] = (await objects()).rows;
+    expect((await readDrawingFeature(page, mapId, polygon.id))['erdblick:drawing'].points).toHaveLength(3);
     await page.reload();await waitForAppReady(page);
     await action(page,'tool',{action:'configure'});
     await openDrawingEditor(page);
@@ -34,7 +41,7 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     const format = editor.getByRole('button', {name: 'Format GeoJSON'});
     await replaceSource(raw);
     // Format is disabled during validation. Wait for the new point to replace the polygon on the map.
-    await expect.poll(async () => (await action(page, 'objects', {mapId})).rows[0]?.geometryType).toBe('Point');
+    await expect.poll(async () => (await objects()).rows[0]?.geometryType).toBe('Point');
     await format.click();
     await expect.poll(() => code.locator('.cm-line').count()).toBeGreaterThan(5);
     await expect(code).toContainText('18446744073709551615');await expect(code).toContainText('1.2300e+04');
