@@ -1,13 +1,13 @@
 import {expect,test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
-import {expectDrawingPoints,drawingAction as action,drawingLabelCount,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
+import {openLocalDrawings,expectDrawingPoints,drawingAction as action,drawingLabelCount,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
 
 /** Use real placement events and wait for accepted controls before inspecting history. */
 async function line(page:Page,space='2D'){
-    await navigateToStateSnapshotRoot(page);
+    await openLocalDrawings(page);
     if(space==='3D')await page.getByRole('button',{name:'3D',exact:true}).click();
     await startDrawing(page,true);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
@@ -73,6 +73,10 @@ test('renames in the tray and toggles only that object’s measurements with key
     await expect(f.tray.getByRole('row')).toHaveCount(2);
     const rows=f.tray.getByRole('row'),first=rows.nth(0),second=rows.nth(1);
     await first.locator('.row-main').dblclick();const name=first.getByRole('textbox',{name:'Object name',exact:true});
+    // The first click also loads a helper. Let it render and run its focus callback before typing.
+    await expect(page.getByTestId('drawing-helper').getByRole('textbox').first()).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(name).toBeFocused();
     await name.fill('Survey boundary');await name.press('Enter');
     await expect(first.locator('.row-main')).toHaveText('Survey boundary');
     await page.keyboard.press('Control+z');await expect(first.locator('.row-main')).not.toHaveText('Survey boundary');
@@ -98,11 +102,19 @@ for(const space of ['2D','3D'])test(`moves ${space} helper headers without editi
     await f.tray.getByRole('button',{name:'Edit object in map',exact:true}).click();
     const helper=page.getByTestId('drawing-helper'),header=helper.getByLabel('Move editing helper', {exact:true});
     await expect(helper.getByRole('textbox',{name:'Altitude (m)',exact:true}).first()).toHaveValue(/^0(?:\.0)?$/);
-    const original=await readDrawingFeature(page,f.mapId,f.objectId),before=(await helper.boundingBox())!,grip=(await header.boundingBox())!;
-    await page.mouse.move(grip.x+65,grip.y+12);await page.mouse.down();await page.mouse.move(grip.x+150,grip.y-35,{steps:10});await page.mouse.up();
+    const original=await readDrawingFeature(page,f.mapId,f.objectId);
+    // Hover waits for the grip to settle after the card lays out the new fields.
+    const startMove = async () => {
+        await header.hover({position: {x: 65, y: 12}});
+        const grip = (await header.boundingBox())!;
+        await page.mouse.down();
+        return grip;
+    };
+    const grip=await startMove(),before=(await helper.boundingBox())!;
+    await page.mouse.move(grip.x+150,grip.y-35,{steps:10});await page.mouse.up();
     await expect.poll(async()=>(await helper.boundingBox())!.x).toBeGreaterThan(before.x+30);
-    const moved=(await helper.boundingBox())!,nextGrip=(await header.boundingBox())!;
-    await page.mouse.move(nextGrip.x+65,nextGrip.y+12);await page.mouse.down();await page.mouse.move(nextGrip.x+110,nextGrip.y+45,{steps:5});
+    const moved=(await helper.boundingBox())!,nextGrip=await startMove();
+    await page.mouse.move(nextGrip.x+110,nextGrip.y+45,{steps:5});
     await page.keyboard.press('Escape');await page.mouse.up();await expect(helper).toBeVisible();
     await expect.poll(async()=>Math.abs((await helper.boundingBox())!.x-moved.x)).toBeLessThan(2);
     await header.focus();await page.keyboard.press('Alt+ArrowLeft');

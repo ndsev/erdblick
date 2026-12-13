@@ -1,6 +1,6 @@
 import {createDeckMapViewport,altitudeToZoom} from '../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter';
 import {expect,type Page} from '@playwright/test';
-import {openLocationPreferences,openMainMenu} from './ui-helpers';
+import {navigateToStateSnapshotRoot,openLocationPreferences,openMainMenu} from './ui-helpers';
 
 export function expectDrawingPoints(page: Page, count: number) {
     return expect(page.getByRole('toolbar', {name: 'Drawing tools'})).toHaveAccessibleDescription(
@@ -46,6 +46,27 @@ export async function openDrawingEditor(page:Page):Promise<void>{
     await page.getByTestId('drawing-options-toggle').click();
     await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
     await expect(page.locator('editor-surface[data-editor-kind="drawing"] .cm-content')).toBeVisible();
+}
+
+/** Reveal a restored file through its public map-tree menu. */
+export async function localMapAction(page: Page, name: string, action: 'Open in Editor' | 'Remove local map'): Promise<void> {
+    if (!(await page.getByTestId('map-tree-0').isVisible())) await page.getByTestId('maps-toggle').click();
+    await chooseDrawingMapAction(page, name, action === 'Open in Editor' ? 'Edit drawing' : 'Remove local map');
+    if (action === 'Remove local map') {
+        await page.getByRole('dialog', {name: 'Delete local document?'})
+            .getByRole('button', {name: 'Delete document', exact: true}).click();
+    }
+    if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
+    if (action === 'Open in Editor') {
+        await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
+        await openDrawingEditor(page);
+    }
+}
+
+/** Scene counters include every source. Start with an empty catalog so only drawings contribute. */
+export async function openLocalDrawings(page: Page): Promise<void> {
+    await page.route(/\/sources(?:\?.*)?$/, async route => route.fulfill({response: await route.fetch(), json: []}));
+    await navigateToStateSnapshotRoot(page);
 }
 
 /** Use the native owner; retry only revision races on unversioned reads. */

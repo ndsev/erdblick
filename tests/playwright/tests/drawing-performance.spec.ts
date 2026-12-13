@@ -1,6 +1,5 @@
-import {expectDrawingPoints,drawingLabelCount,startDrawing} from '../utils/drawing-helpers';
+import {openLocalDrawings,expectDrawingPoints,drawingLabelCount,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
-import {navigateToStateSnapshotRoot} from '../utils/ui-helpers';
 import {writeFile} from 'node:fs/promises';
 
 test.use({stateSnapshot: 'location_navigation', stateSnapshotOnce: true});
@@ -9,7 +8,7 @@ for (const space of ['2D', '3D']) {
     test(`keeps ${space} cursor sampling off the UI heap and bounds pending preview work`, async ({page}, testInfo) => {
         const errors: string[] = [];
         page.on('pageerror', error => errors.push(error.message));
-        await navigateToStateSnapshotRoot(page);
+        await openLocalDrawings(page);
         if (space === '3D') await page.getByRole('button', {name: '3D', exact: true}).click();
         await startDrawing(page,true);
         const toolbar = page.getByTestId('drawing-toolbar');
@@ -108,10 +107,12 @@ for (const space of ['2D', '3D']) {
         // Another placed segment must reuse the committed datasource's installed schema too.
         await page.mouse.click(bounds.x + bounds.width * .55, y);
         await expectDrawingPoints(page, 3);
+        // Default measurements show two segment lengths, their total and the angle.
+        // Once placement settles, the preview must leave no extra contribution.
         await expect.poll(() => page.evaluate(() => {
             const scene = window.ebDebug!.subsetRenderPresentation();
             return {labels:scene.labels, contributions:scene.activeContributions};
-        })).toEqual({labels:3, contributions:1}); // Two committed segment labels and their total; no tail.
+        })).toEqual({labels:4, contributions:1});
         expect(await page.evaluate(() => (window as any).drawingPerformance.catalogs)).toBe(0);
 
         // Escape may race a queued worker response. It must retain only committed positions.

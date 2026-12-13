@@ -146,7 +146,12 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
             card.positioned=true;
         }
         this.layoutChanged=false;this.cdr.markForCheck();
-        if(this.focusPending&&document.querySelector('[aria-modal="true"]')?.getClientRects().length)this.focusPending='';
+        // The first click of a tray double-click can finish loading the helper after
+        // inline rename has started. Moving focus then would commit the name on blur.
+        if (this.focusPending && (document.activeElement?.matches('drawing-tray .row-name-input') ||
+            document.querySelector('[aria-modal="true"]')?.getClientRects().length)) {
+            this.focusPending = '';
+        }
         if(this.focusPending) {
             const surface=this.surfaces?.find(ref=>ref.nativeElement.dataset['helperKey']===this.focusPending)?.nativeElement;
             if(surface&&!this.cards.find(card=>card.key===this.focusPending)?.helper?.loading) {

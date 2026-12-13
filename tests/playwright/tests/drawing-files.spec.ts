@@ -1,6 +1,6 @@
-import {chooseDrawingMapAction,drawingMapRow,expectDrawingPoints,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
+import {localMapAction,openLocalDrawings,expectDrawingPoints,chooseDrawingMapAction,drawingMapRow,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
-import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, resizeMapsPanel, waitForAppReady} from '../utils/ui-helpers';
+import {openMainMenu, openLocationPreferences, resizeMapsPanel, waitForAppReady} from '../utils/ui-helpers';
 import type {Locator, Page} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 
@@ -34,19 +34,7 @@ async function selectTool(page:Page, mode:string):Promise<void>{
     }
 }
 
-/** Reveal a restored file through its public map-tree menu. */
-async function localMapAction(page: Page, name: string, action: string): Promise<void> {
-    if (!(await page.getByTestId('map-tree-0').isVisible())) await page.getByTestId('maps-toggle').click();
-    await chooseDrawingMapAction(page, name, action === 'Open in Editor' ? 'Edit drawing' : 'Remove local map');
-    if (action === 'Remove local map') await page.getByRole('dialog',{name:'Delete local document?'}).getByRole('button',{name:'Delete document',exact:true}).click();
-    if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
-    if(action==='Open in Editor'){
-        await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
-        await openDrawingEditor(page);
-    }
-}
-
-/** Local tests need no datasource; retain the real bundled drawing style and native core. */
+/** Collect any drawing IDs sent to the server so each file workflow can assert local ownership. */
 async function localOnly(page: Page): Promise<string[]> {
     const requests: string[] = [];
     page.on('request', request => {
@@ -55,8 +43,7 @@ async function localOnly(page: Page): Promise<string[]> {
     page.on('websocket', socket => socket.on('framesent', event => {
         if (typeof event.payload === 'string' && event.payload.includes('drawing-')) requests.push('websocket:' + event.payload);
     }));
-    await page.route(/\/sources(?:\?.*)?$/, async route => route.fulfill({response:await route.fetch(),json: []}));
-    await navigateToStateSnapshotRoot(page);
+    await openLocalDrawings(page);
     return requests;
 }
 
@@ -443,7 +430,6 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
 
 
 test('moves the compact toolbar, snaps measurements, and creates colored area, angle, pen, point, polygon and ellipse results', async ({page}, testInfo) => {
-    test.setTimeout(180000); // Seven complete tool journeys, including a freehand stroke on software rendering.
     const renderErrors: string[] = [];
     page.on('console', message => { if (message.type() === 'error') renderErrors.push(message.text()); });
     page.on('pageerror', error => renderErrors.push(error.message));

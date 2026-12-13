@@ -1,8 +1,8 @@
 import {readFile} from 'node:fs/promises';
 import type {Page} from '@playwright/test';
 import {expect, test} from '../fixtures/test';
-import {drawingAction as action} from '../utils/drawing-helpers';
-import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
+import {drawingAction as action,localMapAction,openLocalDrawings} from '../utils/drawing-helpers';
+import {openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:20000});
 
@@ -26,7 +26,7 @@ async function readDocument(page:Page,mapId:string,completeGeometry=false):Promi
 }
 
 test('exports compact or complete geometry without saving, then reimports and reloads compactly',async({page},testInfo)=>{
-    await navigateToStateSnapshotRoot(page);
+    await openLocalDrawings(page);
     const author={version:2,kind:'polyline',points:[[0,0,10],[.01,.01,20],[.02,0,5]],measurements:{distances:true,angles:true}};
     const original={type:'FeatureCollection',features:[{type:'Feature',geometry:null,properties:{name:'Survey 🗺️',color:'#20a6d2'},'erdblick:drawing':author}]};
     await importDrawing(page,'Survey.geojson',Buffer.from(JSON.stringify(original)));
@@ -34,6 +34,7 @@ test('exports compact or complete geometry without saving, then reimports and re
     const {rows,revision}=await action(page,'objects',{mapId});
     expect(rows[0].geometryType).toBe('LineString');expect(rows[0].vertexCount).toBeGreaterThan(3);
     await action(page,'edit',{mapId,revision,operations:[{type:'set',id:rows[0].id,path:'/properties/name',value:'Edited survey 🗺️'}]});
+    await localMapAction(page, 'Survey.geojson', 'Open in Editor');
     const before=await action(page,'list'), compact=await readDocument(page,mapId);
     expect(before.documents.find((doc:any)=>doc.mapId===mapId).dirty).toBe(true);
     expect(JSON.parse(compact).features[0].geometry).toBeNull();
