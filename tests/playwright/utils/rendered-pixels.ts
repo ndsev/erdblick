@@ -1,5 +1,21 @@
 import type {Page} from '@playwright/test';
 
+/** WebKit may discard an idle frame before Playwright reads the canvas. Install before navigation. */
+export async function preserveWebKitDrawingBuffer(page: Page, browserName: string): Promise<void> {
+    if (browserName !== 'webkit') return;
+    await page.addInitScript(() => {
+        const canvas = HTMLCanvasElement.prototype;
+        canvas.getContext = new Proxy(canvas.getContext, {
+            apply(getContext, element, args) {
+                if (args[0] === 'webgl2') {
+                    args[1] = {...args[1], preserveDrawingBuffer: true};
+                }
+                return Reflect.apply(getContext, element, args);
+            }
+        });
+    });
+}
+
 /** Count actual canvas screenshot colors, including the final GPU composition. */
 export async function countRenderedColors(page: Page, view: number, colors: number[][]): Promise<number[]> {
     const clip = (await page.getByTestId(`mapViewContainer-${view}`).locator('canvas').first().boundingBox())!;

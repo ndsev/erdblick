@@ -1,7 +1,7 @@
 import {basename} from 'node:path';
 import {expect, test} from '../fixtures/test';
 import {requireMapSource} from '../utils/backend-helpers';
-import {countRenderedColors} from '../utils/rendered-pixels';
+import {countRenderedColors, preserveWebKitDrawingBuffer} from '../utils/rendered-pixels';
 import {closeLayerDialog, dismissSurveyIfPresent, waitForAppReady} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: 'split_selections'});
@@ -11,20 +11,7 @@ test.skip(basename(process.env['EB_MAPGET_CONFIG'] ?? '') !== 'mapget-split-grid
 test('equal road IDs from different maps retain their own side and inspector color', async ({page, request, browserName}, testInfo) => {
     await requireMapSource(request, 'TestMap', 'WayLayer');
     await requireMapSource(request, 'TestMapRight', 'WayLayer');
-    if (browserName === 'webkit') {
-        // WebKit can discard an idle view's drawing buffer before a still screenshot reads it.
-        await page.addInitScript(() => {
-            const canvas = HTMLCanvasElement.prototype;
-            canvas.getContext = new Proxy(canvas.getContext, {
-                apply(getContext, element, args) {
-                    if (args[0] === 'webgl2') {
-                        args[1] = {...args[1], preserveDrawingBuffer: true};
-                    }
-                    return Reflect.apply(getContext, element, args);
-                }
-            });
-        });
-    }
+    await preserveWebKitDrawingBuffer(page, browserName);
     await page.goto('/');
     await waitForAppReady(page);
     await dismissSurveyIfPresent(page);

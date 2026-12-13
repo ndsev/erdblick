@@ -1,4 +1,5 @@
 import {expect,test} from '../fixtures/test';
+import {preserveWebKitDrawingBuffer} from '../utils/rendered-pixels';
 import {navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
 import {expectDrawingPoints,drawingAction as action,openDrawingEditor,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
 
@@ -23,15 +24,30 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     const editor=page.locator('editor-surface[data-editor-kind="drawing"]');await expect(editor.getByRole('tab')).toHaveCount(0);
     const code=editor.locator('.cm-content');
     const raw='{"type":"Feature","id":18446744073709551615,"geometry":{"type":"Point","coordinates":[0,0,0]},"properties":{"value":1.2300e+04}}';
-    await code.fill(raw);await editor.getByTestId('drawing-format').click();
-    expect(await code.locator('.cm-line').count()).toBeGreaterThan(5);
+    // CodeMirror observes edits asynchronously. Replace the document through its input handler.
+    const replaceSource = async (source: string) => {
+        await code.click();
+        await code.press('ControlOrMeta+a');
+        await page.keyboard.insertText(source);
+        await expect(code).toHaveText(source);
+    };
+    const format = editor.getByRole('button', {name: 'Format GeoJSON'});
+    await replaceSource(raw);
+    // Format is disabled during validation. Wait for the new point to replace the polygon on the map.
+    await expect.poll(async () => (await action(page, 'objects', {mapId})).rows[0]?.geometryType).toBe('Point');
+    await format.click();
+    await expect.poll(() => code.locator('.cm-line').count()).toBeGreaterThan(5);
     await expect(code).toContainText('18446744073709551615');await expect(code).toContainText('1.2300e+04');
     await code.focus();await page.keyboard.press('Control+z');await expect(code).toHaveText(raw);
-    await code.fill('{"unfinished":');await editor.getByTestId('drawing-format').click();await expect(code).toHaveText('{"unfinished":');
+    await replaceSource('{"unfinished":');
+    await expect(editor.getByRole('alert')).toContainText('last valid revision');
+    await format.click();
+    await expect(code).toHaveText('{"unfinished":');
     await expect(snap).toHaveAttribute('aria-pressed','true');
 });
 
-test('declutters actual annotation and measurement rendering while retaining values across zoom',async({page},testInfo)=>{
+test('declutters actual annotation and measurement rendering while retaining values across zoom',async({page, browserName},testInfo)=>{
+    await preserveWebKitDrawingBuffer(page, browserName);
     await navigateToStateSnapshotRoot(page);
     const menu=await openMainMenu(page,'File');await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
     const features=Array.from({length:12},(_,i)=>({type:'Feature',geometry:null,properties:{color:'#ff8800'},
