@@ -378,7 +378,7 @@ function writeV8CoverageHtmlReport(summary: Summary, covDir: string): void {
             <li>The percentages are byte-based approximations.</li>
             <li>The top-level JavaScript table is reported against emitted browser scripts.</li>
             ${sourceReportHtml}
-            <li>The raw NDJSON files remain available under <code>coverage/playwright</code> for post-processing.</li>
+            <li>Local runs write raw NDJSON files to <code>coverage/playwright</code> by default. CI downloads may omit these files.</li>
         </ul>
     </div>
     <div class="summary-grid">
