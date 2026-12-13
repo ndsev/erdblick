@@ -1,12 +1,14 @@
 import {expect, test} from '../fixtures/test';
 import {installStyleSupportFixture} from '../fixtures/style-support';
-import {captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openStylesDialog} from '../utils/ui-helpers';
+import {TEST_LAYER_NAMES, TEST_MAP_NAMES} from '../utils/test-params';
+import {captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openStylesDialog, setMapLayerVisibility} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: 'style_editor_state'});
 
 test('independent floating and docked editor documents', async ({page}) => {
     await installStyleSupportFixture(page, true);
     await navigateToStateSnapshotRoot(page);
+    await setMapLayerVisibility(page, TEST_MAP_NAMES[0], TEST_LAYER_NAMES[0], false);
     let catalog = await openStylesDialog(page);
     await catalog.getByTestId('style-edit-button-style-support').click();
     await catalog.getByTestId('styles-close-button').click({force: true});

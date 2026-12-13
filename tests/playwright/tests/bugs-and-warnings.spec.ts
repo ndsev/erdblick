@@ -1,7 +1,7 @@
 import type {Page} from '@playwright/test';
 import {readFile} from 'node:fs/promises';
 import {expect, test} from '../fixtures/test';
-import {clickPrefButton, dismissSurveyIfPresent, openPreferencesDialog, waitForAppReady} from '../utils/ui-helpers';
+import {dismissSurveyIfPresent, openDatasourcesDialog, openPreferencesDialog, waitForAppReady} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: null});
 
@@ -32,8 +32,7 @@ for (const outcome of ['editable', 'read-only', 'error'] as const) {
                 ? {status: 503, body: 'temporarily unavailable'}
                 : {json: {model: {sources: [], fixture: 'delayed configuration'}, schema: {}, readOnly: outcome === 'read-only'}});
         });
-        await clickPrefButton(page, 'Datasources');
-        const dialog = page.getByRole('dialog', {name: 'DataSource Configuration Editor', exact: true});
+        const dialog = await openDatasourcesDialog(page);
         await expect(dialog.getByTestId('datasources-loading')).toBeVisible();
         release();
         // Assertions only from this point: no click, mouse move, key, or forced render.

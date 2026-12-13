@@ -101,6 +101,8 @@ for (const removed of [0, 1]) {
                 expect((await snapshot(page))['visibility']).toEqual(after['visibility']);
             }
             await closeLayerDialog(page);
+            // Menu focus belongs to the menubar until the user returns to the surviving map.
+            await page.getByTestId('mapViewContainer-0').locator('canvas').first().focus();
             const beforeZoom = await page.evaluate(() => window.ebDebug!.getCamera(0));
             // The canvas mounts before asynchronous Deck setup rebinds shortcuts.
             await expect(async () => {

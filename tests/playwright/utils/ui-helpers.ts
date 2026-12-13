@@ -197,6 +197,10 @@ export async function expandLayerOptions(page: Page, mapId: string, layerId: str
 }
 
 export async function enableMapLayer(page: Page, mapLabel: string, layerLabel: string): Promise<void> {
+    await setMapLayerVisibility(page, mapLabel, layerLabel, true);
+}
+
+export async function setMapLayerVisibility(page: Page, mapLabel: string, layerLabel: string, visible: boolean): Promise<void> {
     await openLayerDialog(page);
     const dialog = page.getByTestId('map-layer-dialog').locator('.p-dialog-content');
 
@@ -208,9 +212,8 @@ export async function enableMapLayer(page: Page, mapLabel: string, layerLabel: s
     if (!(await layerCheckboxInput.isVisible())) {
         await mapNode.getByRole('button').first().click();
     }
-    // Toggle the corresponding checkbox for the requested layer.
     await expect(layerCheckboxInput).toBeVisible();
-    await layerCheckboxInput.check();
+    await layerCheckboxInput.setChecked(visible);
     await closeLayerDialog(page);
 }
 

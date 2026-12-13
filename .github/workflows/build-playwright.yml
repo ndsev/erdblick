@@ -144,8 +144,9 @@ jobs:
             --project='' --workers=1 --grep 'automatic numeric ranges'
 
       - name: Run Playwright integration tests (with coverage)
-        # All three browsers share one fixture server and run serially.
-        timeout-minutes: 75
+        # Chromium alone takes about 50 minutes with V8 coverage and the drawing suite.
+        # Firefox and WebKit follow on the same fixture server, one worker at a time.
+        timeout-minutes: 150
         run: |
           source ./venv/bin/activate
           EB_FIREFOX_HEADED=1 xvfb-run -a $GITHUB_WORKSPACE/ci/run-integration-with-venv-mapget.sh

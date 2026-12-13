@@ -11,6 +11,7 @@ test('notification occurrences and dismissal controls', async ({page}) => {
     await dismissSurveyIfPresent(page);
     const preferences = await openPreferencesDialog(page);
     await preferences.getByTestId('preferences-tab-general').click();
+    await expect(preferences.getByTestId('map-scale-preference-0')).toBeVisible();
     // Leave room above General preferences for the notification and its callouts.
     const header = await preferences.locator('.p-dialog-header').boundingBox();
     await page.mouse.move(header!.x + header!.width / 2, header!.y + header!.height / 2);

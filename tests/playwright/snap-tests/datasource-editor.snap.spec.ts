@@ -1,17 +1,22 @@
 import {expect, test} from '../fixtures/test';
-import {captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openDatasourcesDialog} from '../utils/ui-helpers';
+import {TEST_LAYER_NAMES, TEST_MAP_NAMES} from '../utils/test-params';
+import {captureDocsScreenshotWithLabels, navigateToStateSnapshotRoot, openDatasourcesDialog, setMapLayerVisibility} from '../utils/ui-helpers';
 
 test.use({stateSnapshot: 'style_editor_state'});
 
 test('read-only datasource document shares the editor workspace', async ({page}) => {
     await page.route('**/config', async route => {
         const response = await route.fetch();
-        await route.fulfill({response, json: {...await response.json(), readOnly: true}});
+        // The integration fixture can also be launched with an absolute local path.
+        const model = {sources: [{type: 'DataSourceProcess', cmd: './tests/playwright/fixtures/datasource.sh'}]};
+        await route.fulfill({response, json: {...await response.json(), model, readOnly: true}});
     });
     await navigateToStateSnapshotRoot(page);
+    await setMapLayerVisibility(page, TEST_MAP_NAMES[0], TEST_LAYER_NAMES[0], false);
     const dialog = await openDatasourcesDialog(page);
     const readOnly = dialog.getByText('Datasource configuration is read-only.', {exact: true});
     await expect(readOnly).toBeVisible();
+    await expect(dialog.locator('editor .cm-content')).toContainText('DataSourceProcess');
     await expect(dialog.locator('editor .cm-content')).toHaveAttribute('contenteditable', 'false');
     // This legacy snapshot saved a 163px-high dialog. Restoring it must leave
     // a usable text area, while small viewports still bound the entire window.
