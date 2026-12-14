@@ -165,7 +165,7 @@
     // Hide the tree's reserved leaf toggle. The sheet supplies its own
     // expand button at the layer checkbox, with its options directly below.
     > .p-tree-node-toggle-button { display: none; }
-    margin-inline-start: calc(1rem + 0.25em);
+    margin-inline-start: calc(var(--maps-tree-toggle-size) + var(--p-tree-node-gap));
     background: color-mix(in srgb, #8962ca 12%, transparent);
     border-radius: 0;
   }

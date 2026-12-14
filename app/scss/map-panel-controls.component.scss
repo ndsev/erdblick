@@ -139,6 +139,7 @@
   }
 
   .p-tree {
+    --maps-tree-toggle-size: 1rem;
     padding: 0.25em;
 
     .menu-toggler {
@@ -162,8 +163,8 @@
     }
 
     .p-tree-node-toggle-button {
-      width: 1.25em;
-      height: 1.25em;
+      width: var(--maps-tree-toggle-size);
+      height: var(--maps-tree-toggle-size);
     }
 
     .oblique {
