@@ -119,6 +119,25 @@ describe("FilterTileState", () => {
         expect(tile.subsetBlob).toEqual(new Uint8Array([1, 2, 3]));
     });
 
+    it("only lets a current, unexpired confirmation settle renewed demand", () => {
+        const tile = state();
+        const first = delivery();
+        tile.install(first);
+        tile.markPending(2);
+        expect(tile.install(delivery({ttlMs: 1}))).toBe(false);
+        expect(tile.install(delivery(), true)).toBe(false);
+        expect(tile.backendPending).toBe(true);
+
+        expect(tile.install(delivery())).toBe(true);
+        expect(tile.backendPending).toBe(false);
+        expect(tile.subsetBlob).toBe(first.blob);
+        expect(tile.valueVersion).toBe(1);
+
+        tile.markPending(3);
+        expect(tile.install(delivery())).toBe(false);
+        expect(tile.backendPending).toBe(true);
+    });
+
     it("throws before mutation when full tile identity does not match", () => {
         const tile = state();
 

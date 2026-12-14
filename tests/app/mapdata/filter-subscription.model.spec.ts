@@ -402,6 +402,35 @@ describe("FilterSubscriptionRef", () => {
         expect(updateFilterSubscription).toHaveBeenCalledWith(ref, true);
     });
 
+    it("settles a returning tile when the renderer still holds its unexpired value", () => {
+        const state = new FilterTileState("Map", "Layer", tile(1), "Features:Map:Layer:1", 1);
+        const ref = new FilterSubscriptionRef(
+            {updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn()},
+            "styled",
+            definition(),
+            {partitions: [tile(1)]},
+            {
+                onTile: (value, remainsPending): FilterTileInstallResult =>
+                    state.install(value, remainsPending)
+                        ? {status: "accepted", valueVersion: state.valueVersion}
+                        : {status: "superseded"}
+            }
+        );
+        const first = delivery(1, 1);
+        expect(ref.accept(first)).toBe("accepted");
+        ref.setCoverage({partitions: []});
+        ref.setCoverage({partitions: [tile(1)]});
+        state.markPending(ref.generation);
+        expect(ref.pendingPartitionCount).toBe(1);
+
+        expect(ref.accept(delivery(1, 1))).toBe("accepted");
+        expect(ref.pendingPartitionCount).toBe(0);
+        expect(state.backendPending).toBe(false);
+        expect(state.subsetBlob).toBe(first.blob);
+        expect(state.valueVersion).toBe(1);
+        expect(ref.accept(delivery(1, 1))).toBe("benign-rejection");
+    });
+
     it("retains the freshest concurrent refresh value in either arrival order", () => {
         vi.spyOn(Date, "now").mockReturnValue(1_000);
 

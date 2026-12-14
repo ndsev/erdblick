@@ -134,6 +134,13 @@ export class FilterTileState {
                 )
                 ? delivery.conversionTimestampMs + delivery.ttlMs
                 : Number.POSITIVE_INFINITY;
+            // A tile can return before the renderer releases its previous value.
+            // Acknowledge the new request without invalidating that same value.
+            if (incomingDeadline === retainedDeadline && this.backendPending &&
+                delivery.generation === this.pendingGeneration && !remainsPending) {
+                this.backendPending = false;
+                return true;
+            }
             if (incomingDeadline <= retainedDeadline) {
                 return false;
             }
