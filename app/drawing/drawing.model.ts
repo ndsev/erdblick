@@ -20,6 +20,22 @@ export type DrawingTool =
     | 'ellipse'
     | 'annotation';
 
+export const DRAWING_TOOLS: {id: DrawingTool; label: string; icon: string}[] = [
+    {id: 'select', label: 'Select / inspect', icon: 'near_me'},
+    {id: 'polyline', label: 'Polyline', icon: 'polyline'},
+    {id: 'pen', label: 'Free drawing', icon: 'draw'},
+    {id: 'point', label: 'Point', icon: 'add_location_alt'},
+    {id: 'polygon', label: 'Polygon', icon: 'pentagon'},
+    {id: 'ellipse', label: 'Ellipse', icon: 'circle'},
+    {id: 'annotation', label: 'Text annotation', icon: 'title'}
+];
+
+/** The measurement presets use the same placement controls as their drawing tools. */
+export function placementTool(mode: DrawingTool) {
+    const id = mode === 'angle' || mode === 'distance' ? 'polyline' : mode === 'area' ? 'polygon' : mode;
+    return DRAWING_TOOLS.find(tool => tool.id === id)!;
+}
+
 import type {MapInfoItem} from '../mapdata/source-catalog.model';
 
 /** Import formats only. Every accepted document and datasource is GeoJSON. */

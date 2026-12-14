@@ -29,6 +29,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "dockAutoCollapse",
     "dockOpenState",
     "dockWidth",
+    "drawingCompactToolbar",
     "drawingEditingPopovers",
     "drawingMeasurementPreferences",
     "drawingSnapGeometry",

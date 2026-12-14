@@ -1,3 +1,4 @@
+import {drawingBlockedByModal, drawingSurface} from './drawing-focus.util';
 import {ChangeDetectorRef, Component, HostListener, OnDestroy} from '@angular/core';
 import {Subscription} from 'rxjs';
 import {DrawingDocumentsService} from './drawing-documents.service';
@@ -153,14 +154,31 @@ import {MapViewState} from '../mapview/mapview.state';
                 <p-button label="Cancel" severity="secondary" [disabled]="deleting" (onClick)="cancelDelete()" />
             </div>
         </app-dialog>
-        <drawing-toolbar />
+        <app-dialog
+            [visible]="!!tools.toolChoice"
+            [modal]="true"
+            header="Unfinished drawing"
+            [closeOnEscape]="false"
+            [closable]="true"
+            (visibleChange)="!$event && tools.toolChoice?.resolve('cancel')"
+        >
+            @if (tools.toolChoice; as choice) {
+                <p>Resume the unfinished object or discard it to change tools.</p>
+                <div class="drawing-dialog-actions">
+                    <p-button [label]="'Resume ' + choice.previous" (onClick)="choice.resolve('resume')" />
+                    <p-button [label]="'Discard unfinished object and use ' + choice.requested"
+                              severity="danger" (onClick)="choice.resolve('discard')" />
+                    <p-button label="Cancel" severity="secondary" (onClick)="choice.resolve('cancel')" />
+                </div>
+            }
+        </app-dialog>
         <drawing-helpers />
     `
 })
 /** Full-UI file import, drag/drop, and floating measurement surfaces. */
 export class DrawingWorkspaceComponent implements OnDestroy {
     private readonly subscriptions = new Subscription();
-    private historyFocusOwned = false;
+    private historyView?: string;
     /** Subscribe explicitly for zoneless async worker and file-picker updates. */
     constructor(
         public readonly documents: DrawingDocumentsService,
@@ -169,7 +187,10 @@ export class DrawingWorkspaceComponent implements OnDestroy {
         cdr: ChangeDetectorRef
     ) {
         this.subscriptions.add(documents.changed.subscribe(() => cdr.markForCheck()));
-        this.subscriptions.add(tools.changed.subscribe(() => cdr.markForCheck()));
+        this.subscriptions.add(tools.changed.subscribe(() => {
+            if (!tools.workspaceOpen || this.historyView !== tools.viewId) this.historyView = undefined;
+            cdr.markForCheck();
+        }));
     }
     deleting = false;
     /** Keep native form submission inside the captured export dialog. */
@@ -256,13 +277,12 @@ export class DrawingWorkspaceComponent implements OnDestroy {
     @HostListener('document:focusin', ['$event'])
     trackHistoryFocus(event: Event): void {
         const target = event.target as HTMLElement | null;
-        this.historyFocusOwned =
-            !!target?.closest('.drawing-dock,.drawing-helper') ||
-            (target?.tagName === 'CANVAS' && this.ownsFocusedView);
+        this.historyView = this.ownsFocusedView && (drawingSurface(target) || target?.tagName === 'CANVAS')
+            ? this.tools.viewId : undefined;
     }
     private get ownsFocusedView(): boolean {
         return (
-            this.tools.visible &&
+            this.tools.workspaceOpen &&
             this.tools.compatibleView &&
             this.views.viewIdAt(this.views.focusedView) === this.tools.viewId
         );
@@ -270,23 +290,26 @@ export class DrawingWorkspaceComponent implements OnDestroy {
     /** Tool keys are consumed only outside editors and modal dialogs, in the focused view. */
     @HostListener('window:keydown', ['$event']) key(event: KeyboardEvent): void {
         const target = event.target as HTMLElement | null;
-        const modal = document.querySelector('[aria-modal="true"]');
-        if (modal?.getClientRects().length) return;
+        if (event.defaultPrevented || event.isComposing) return;
+        if (event.key === 'Escape' && this.tools.toolChoice) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.tools.toolChoice.resolve('cancel');
+            return;
+        }
+        if (!this.tools.workspaceOpen || drawingBlockedByModal()) return;
         if (
-            event.defaultPrevented ||
-            event.isComposing ||
             event.altKey ||
             target?.closest(
-                'input,textarea,select,[contenteditable="true"],.cm-editor,[aria-modal="true"],[role="menu"]'
+                'input,textarea,select,[contenteditable="true"],.cm-editor,[role="dialog"]:not(.drawing-helper),[role="menu"],[role="tab"]'
             )
         )
             return;
+        const canvas = this.ownsFocusedView && (target?.tagName === 'CANVAS' ||
+            (target === document.body && this.historyView === this.tools.viewId));
         if (event.ctrlKey || event.metaKey) {
             const key = event.key.toLowerCase();
-            const owns =
-                !!target?.closest('.drawing-dock,.drawing-helper') ||
-                (this.ownsFocusedView &&
-                    (target?.tagName === 'CANVAS' || (target === document.body && this.historyFocusOwned)));
+            const owns = drawingSurface(target) || canvas;
             if (owns && (key === 'z' || key === 'y') && this.documents.activeId) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -296,17 +319,14 @@ export class DrawingWorkspaceComponent implements OnDestroy {
             }
             return;
         }
+        if (!canvas) return;
         if (event.key === 'Escape' && this.tools.annotationPrompt) {
             event.preventDefault();
             this.tools.cancelGesture();
             this.tools.focusView();
             return;
         }
-        const owningCanvas =
-            target?.tagName === 'CANVAS' &&
-            this.tools.compatibleView &&
-            this.views.viewIdAt(this.views.focusedView) === this.tools.viewId;
-        if (event.key === 'Enter' && owningCanvas && this.documents.selection.primary) {
+        if (event.key === 'Enter' && this.documents.selection.primary) {
             event.preventDefault();
             event.stopPropagation();
             void this.tools
@@ -314,18 +334,9 @@ export class DrawingWorkspaceComponent implements OnDestroy {
                 .catch(error => this.documents.notify('edit', error));
             return;
         }
-        if (
-            !this.tools.active ||
-            !this.tools.compatibleView ||
-            this.views.viewIdAt(this.views.focusedView) !== this.tools.viewId
-        )
-            return;
+        if (!this.tools.active) return;
         if (event.key === 'Shift') this.tools.setShift(true);
-        if (
-            event.key === 'Delete' &&
-            this.tools.canDeleteFocusedVertex &&
-            !target?.closest('button,[role="tree"],[role="grid"],[role="dialog"]')
-        ) {
+        if (event.key === 'Delete' && this.tools.canDeleteFocusedVertex) {
             event.preventDefault();
             event.stopPropagation();
             void this.tools.deleteSelectedVertex();

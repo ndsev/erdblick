@@ -74,7 +74,14 @@ test.describe('Multi-view synchronisation', () => {
         await rightUiControls.getByTestId('move-up-button').click();
 
         const syncGroup = page.getByTestId('viewsync-select');
+        await expect(syncGroup).toHaveCount(1);
         await expect(syncGroup).toBeVisible();
+        const buttons = syncGroup.getByRole('button');
+        await expect(buttons).toHaveCount(4);
+        const first = (await buttons.first().boundingBox())!;
+        const last = (await buttons.last().boundingBox())!;
+        expect(last.x).toBeCloseTo(first.x, 0);
+        expect(last.y).toBeGreaterThan(first.y + first.height);
         const projectionToggle = syncGroup.locator('.material-symbols-outlined', {
             hasText: '3d_rotation'
         }).first();

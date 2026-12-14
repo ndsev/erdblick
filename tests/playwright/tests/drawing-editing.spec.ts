@@ -1,4 +1,4 @@
-import {expectDrawingPoints,openDrawingEditor,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints, openDrawingEditor, resizeDrawingTray, revealDrawingTools, startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -79,8 +79,7 @@ test('edits curves, saves the existing document and exits editing without a seco
     expect((await action(page,'list')).documents).toMatchObject([{mapId,name:'Existing survey',saved:true,dirty:false}]);
     await toolbar.getByTestId('drawing-tool-select').click();
     await expect(toolbar.getByRole('button',{name:'Done editing',exact:true})).toHaveCount(0);
-    await toolbar.getByTestId('drawing-options-toggle').click();
-    await page.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
+    await toolbar.getByRole('button',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);
     await page.mouse.click(b.x,b.y-80); // Local picks select without opening inspection.
     await expect(tray).toBeVisible();
@@ -95,9 +94,9 @@ test('edits curves, saves the existing document and exits editing without a seco
     const revision=(await action(page,'objects',{mapId})).revision;
     await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(a.x-20,a.y+20,{steps:5});await page.mouse.up();
     await expect.poll(async()=>(await action(page,'objects',{mapId})).revision).toBeGreaterThan(revision);
-    await toolbar.getByTestId('drawing-toolbar-close').click();
+    await toolbar.getByTestId('drawing-exit').click();
     const close=page.getByRole('dialog',{name:'Unsaved drawing',exact:true});await close.getByRole('button',{name:'Save',exact:true}).click();
-    await expect(close).toBeHidden();await expect(toolbar).toHaveCount(0);
+    await expect(close).toBeHidden();await expect(toolbar.getByTestId('drawing-exit')).toBeDisabled();
     await expect(page.getByRole('dialog',{name:/Save (document|workspace)/})).toHaveCount(0);
     await page.reload();await waitForAppReady(page);
     await expect.poll(async()=>(await action(page,'list')).documents).toMatchObject([{mapId,name:'Existing survey',saved:true,dirty:false}]);
@@ -115,7 +114,13 @@ test('opens a collapsed tray and scrolls to a picked object beyond the first vir
     await editor.getByRole('button',{name:'Open document in Objects tray',exact:true}).click();
     await editor.getByTestId('surface-close-button').click();
     await expect(editor).toHaveCount(0);
-    const tray=page.getByTestId('drawing-objects-tray');await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
+    const tray = page.getByTestId('drawing-objects-tray');
+    const visible = tray.getByRole('row');
+    await expect(visible.first()).toBeVisible();
+    const initialRows = await visible.count();
+    await resizeDrawingTray(page, 'sw', 260);
+    await expect.poll(() => visible.count()).toBeGreaterThan(initialRows);
+    await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
     const mapId=(await action(page,'list')).documents[0].mapId;
     const id=(await action(page,'objects',{mapId,offset:249,count:1})).rows[0].id;
     const canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
@@ -177,6 +182,8 @@ test('adds or deletes labels from a map-anchored popover with buttons and Enter 
         await expect.poll(async()=>(await action(page,'objects',{mapId})).total).toBe(count);
     }
     await page.setViewportSize({width:800,height:450});
+    await expect(page.getByTestId('drawing-launcher')).toBeVisible();
+    await revealDrawingTools(page);
     await toolbar.getByTestId('drawing-tool-annotation').click();await page.mouse.click(24,410);
     const popover=page.getByTestId('drawing-annotation-popover'),input=popover.getByRole('textbox',{name:'Annotation text',exact:true});
     await expect(input).toBeFocused();await input.fill('Keep through resize');

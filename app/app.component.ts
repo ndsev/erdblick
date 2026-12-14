@@ -212,7 +212,9 @@ export class AppComponent implements AfterViewInit, OnDestroy {
 
             const mainBar = target.closest('.main-bar') as HTMLElement | null;
             const omnibarWrapper = target.closest('.omnibar-wrapper') as HTMLElement | null;
-            if (mainBar) {
+            // PrimeNG restores focus to the hamburger after a mobile command. Promoting
+            // the entire menubar here would put its tray above the dialog just opened.
+            if (mainBar && !(event.type === 'focusin' && target.closest('.p-menubar-button[aria-expanded="false"]'))) {
                 this.dialogStack.bringToFront(mainBar);
             }
             if (omnibarWrapper) {

@@ -59,7 +59,7 @@ const edit = z.discriminatedUnion('type', [
 
 /** Drawing domain declarations. Registration performs no worker, storage or renderer IO. */
 export function registerDrawingActions(owner: DrawingDocumentsService, actions: AppActionRegistration): void {
-    actions = drawingActions(actions);
+    actions = drawingActions(actions, owner);
     const doc = (mapId: string) => {
         const result = owner.documents.get(mapId);
         if (!result) rejectAction('Drawing not found.', 'not_available', 'missing_document');

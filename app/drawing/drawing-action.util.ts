@@ -56,17 +56,21 @@ export const drawingTargetSchema = z.strictObject({
     position: drawingCoordinateSchema.optional()
 });
 
-/** Normalize domain diagnostics once for local, relay and document adapters. */
-export function drawingActions(registry: AppActionRegistration): AppActionRegistration {
+/** Wait for the full local catalog and normalize diagnostics for all three action adapters. */
+export function drawingActions(
+    registry: AppActionRegistration,
+    documents: {readonly restoring: boolean; whenReady(): Promise<void>}
+): AppActionRegistration {
     return {
         registerControl: (declaration, binding) => registry.registerControl(declaration, binding),
         registerAction: (declaration, execute, candidates) =>
             registry.registerAction(
                 declaration,
                 async (input, signal) => {
-                    if (signal?.aborted)
-                        rejectAction('Drawing operation cancelled.', 'cancelled', 'cancelled');
                     try {
+                        if (documents.restoring && !signal?.aborted) await documents.whenReady();
+                        if (signal?.aborted)
+                            rejectAction('Drawing operation cancelled.', 'cancelled', 'cancelled');
                         return await execute(input, signal);
                     } catch (error) {
                         if (error instanceof ViewerActionFailure) throw error;

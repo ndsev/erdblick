@@ -1,3 +1,4 @@
+import {drawingSurface} from './drawing-focus.util';
 import {AppResizeController} from '../layout/app-resize.controller';
 import type {AppDialogResizeHandle} from '../layout/app-dialog-resize.util';
 import {ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, ViewChild} from '@angular/core';
@@ -18,7 +19,7 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
             data-testid="drawing-objects-tray"
             #tray
             [style.width.px]="width"
-            [style.height.px]="collapsed ? null : tools.state.traySize.value.height"
+            [style.height.px]="collapsed ? null : height"
             [class.collapsed]="collapsed"
         >
             <header>
@@ -223,10 +224,10 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                         [attr.data-resize-corner]="corner"
                         aria-hidden="true"
                         (pointerdown)="beginResize($event,corner,tray)"
-                        (pointermove)="moveResize($event,tray)"
-                        (pointerup)="endResize($event,tray)"
-                        (pointercancel)="endResize($event,tray)"
-                        (lostpointercapture)="endResize($event,tray)"
+                        (pointermove)="moveResize($event)"
+                        (pointerup)="endResize($event)"
+                        (pointercancel)="endResize($event)"
+                        (lostpointercapture)="endResize($event)"
                     ></div>
                 }
             }
@@ -237,13 +238,13 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                     pButton
                     type="button"
                     [text]="true"
-                    (click)="tools.state.traySize.next({width:320,height:260});sizeOptions.hide()"
+                    (click)="saveSize({width:320,height:260});sizeOptions.hide()"
                 >Compact tray</button>
                 <button
                     pButton
                     type="button"
                     [text]="true"
-                    (click)="tools.state.traySize.next({width:480,height:480});sizeOptions.hide()"
+                    (click)="saveSize({width:480,height:480});sizeOptions.hide()"
                 >Large tray</button>
             </div>
         </p-popover>
@@ -253,11 +254,16 @@ export class DrawingTrayComponent implements OnDestroy {
     @Input() collapsed = false;
     @Input() minimumWidth = 0;
     @Input() availableWidth = 1600;
+    @Input() availableHeight = 1200;
+    private resizeStart?: {width: number; height: number};
+    private preview?: {width: number; height: number};
+
     get width(): number {
-        return Math.min(
-            this.availableWidth,
-            Math.max(this.minimumWidth, this.tools.state.traySize.value.width)
-        );
+        return Math.min(this.availableWidth, Math.max(this.minimumWidth,
+            this.preview?.width ?? this.tools.state.traySize.value.width));
+    }
+    get height(): number {
+        return Math.min(this.availableHeight, this.preview?.height ?? this.tools.state.traySize.value.height);
     }
     @ViewChild('titleInput') private titleInput?: ElementRef<HTMLInputElement>;
     @ViewChild('renameButton') private renameButton?: ElementRef<HTMLButtonElement>;
@@ -328,6 +334,11 @@ export class DrawingTrayComponent implements OnDestroy {
     private filterTimer?: ReturnType<typeof setTimeout>;
     private serial = 0;
     private signature = '';
+    private loadedCapacity = 0;
+    private get rowCapacity(): number {
+        // Include the header in the overscan so sizing never needs a synchronous layout read.
+        return Math.ceil(this.height / this.rowHeight) + 8;
+    }
     private revealed?: DrawingDocumentsService['trayReveal'];
     private revealing?: DrawingDocumentsService['trayReveal'];
     private destroyed = false;
@@ -355,6 +366,9 @@ export class DrawingTrayComponent implements OnDestroy {
             void this.revealSelection();
             this.cdr.markForCheck();
         });
+        this.subscription.add(tools.surfacesChanged.subscribe(() => {
+            if (this.viewport && this.loadedCapacity !== this.rowCapacity) void this.windowRows();
+        }));
         queueMicrotask(() => void this.windowRows());
     }
     /** Locate a picked object through its native ordinal, then load only its visible window. */
@@ -469,7 +483,9 @@ export class DrawingTrayComponent implements OnDestroy {
     /** Read only rows intersecting the viewport, with a small overscan on either side. */
     async windowRows(): Promise<void> {
         const serial = ++this.serial,
-            element = this.viewport?.nativeElement;
+            start = Math.max(0, Math.floor((this.viewport?.nativeElement.scrollTop ?? 0) / this.rowHeight) - 4);
+        this.loadedCapacity = this.rowCapacity;
+        const end = start + this.loadedCapacity;
         if (this.query.trim()) {
             try {
                 if (this.searchRevision !== this.signature + this.query.trim().toLocaleLowerCase())
@@ -478,24 +494,16 @@ export class DrawingTrayComponent implements OnDestroy {
                 this.documents.notify('tray', error);
             }
             if (serial !== this.serial) return;
-            const start = Math.max(0, Math.floor((element?.scrollTop ?? 0) / this.rowHeight) - 4);
-            this.visible = this.matches.slice(
-                start,
-                start + Math.ceil((element?.clientHeight || 320) / this.rowHeight) + 8
-            );
+            this.visible = this.matches.slice(start, end);
             this.cdr.markForCheck();
             return;
         }
-        const start = Math.max(0, Math.floor((element?.scrollTop ?? 0) / this.rowHeight) - 4),
-            end = Math.min(
-                this.totalRows,
-                start + Math.ceil((element?.clientHeight || 320) / this.rowHeight) + 8
-            );
+        const count = Math.min(end, this.totalRows) - start;
         const output: TrayRow[] = [],
             doc = this.documents.activeDocument;
-        if (doc && end > start)
+        if (doc && count > 0)
             try {
-                const rows = await this.documents.sources.rows(doc.mapId, start, Math.min(end - start, 100));
+                const rows = await this.documents.sources.rows(doc.mapId, start, Math.min(count, 100));
                 for (let i = 0; i < rows.length; ++i)
                     output.push({
                         key: 'tray-' + doc.mapId + '-' + rows[i].id,
@@ -674,7 +682,7 @@ export class DrawingTrayComponent implements OnDestroy {
         this.cdr.detectChanges();
         if (
             key &&
-            (document.activeElement?.closest('.drawing-dock') || document.activeElement === document.body)
+            (drawingSurface(document.activeElement) || document.activeElement === document.body)
         )
             this.viewport?.nativeElement.querySelector<HTMLButtonElement>(`[id="${key}"] .row-main`)?.focus();
     }
@@ -722,66 +730,58 @@ export class DrawingTrayComponent implements OnDestroy {
     /** Persist only user-chosen dimensions, never source or viewport state. */
     readonly resizeCorners = ['sw', 'se'] as const;
     private readonly resizeController = new AppResizeController();
+    /** Both handles use the same available space to the left of the toolbar anchor. */
     beginResize(event: PointerEvent, corner: AppDialogResizeHandle, element: HTMLElement): void {
-        this.resizeController.begin(
-            event,
-            event.currentTarget as HTMLElement,
-            corner,
-            element.getBoundingClientRect()
-        );
+        const {width, height} = element.getBoundingClientRect();
+        // Local resize coordinates keep the two handles independent of view splits and dock offsets.
+        if (this.resizeController.begin(event, event.currentTarget as HTMLElement, corner, {
+            left: corner === 'sw' ? this.availableWidth - width : 0, top: 0, width, height
+        })) this.resizeStart = {width, height};
     }
-    moveResize(event: PointerEvent, element: HTMLElement): void {
-        const view = this.tools.viewBounds;
-        const bounds = this.resizeController.move(event, {
-            viewportWidth: view?.right ?? innerWidth,
-            viewportHeight: view?.bottom ?? innerHeight,
-            minWidth: this.minimumWidth,
-            minHeight: 160,
-            maxWidth: this.availableWidth,
-            maxHeight: 1200
+
+    /** Preview without writing a preference for every pointer event. */
+    moveResize(event: PointerEvent): void {
+        const next = this.resizeController.move(event, {
+            viewportWidth: this.availableWidth, viewportHeight: this.availableHeight,
+            minWidth: Math.max(280, this.minimumWidth), minHeight: 160,
+            maxWidth: 1600, maxHeight: 1200
         });
-        if (!bounds) return;
-        // The dock owns position. A right-aligned tray grows left without moving the toolbar.
-        this.tools.state.traySize.next({
-            width: Math.max(this.minimumWidth, Math.min(this.availableWidth, bounds.width)),
-            height: bounds.height
+        if (next) this.preview = next;
+    }
+
+    /** Cancellation and lost capture leave both persisted dimensions intact. */
+    endResize(event: PointerEvent): void {
+        if (!this.resizeController.finish(event)) return;
+        const start = this.resizeStart, next = this.preview;
+        this.resizeStart = this.preview = undefined;
+        if (event.type !== 'pointerup' || !next || !start) return;
+        this.saveSize({
+            width: next.width === start.width ? undefined : next.width,
+            height: next.height === start.height ? undefined : next.height
         });
-        void this.windowRows();
     }
-    endResize(event: PointerEvent, element: HTMLElement): void {
-        if (this.resizeController.finish(event)) this.saveSize(element);
+
+    /** A temporary viewport clamp on one axis must never overwrite that preference. */
+    saveSize(change: {width?: number; height?: number}): void {
+        const size = this.tools.state.traySize.value;
+        const width = Math.min(1600, Math.max(280, change.width ?? size.width));
+        const height = Math.min(1200, Math.max(160, change.height ?? size.height));
+        if (width !== size.width || height !== size.height) this.tools.state.traySize.next({width, height});
     }
-    saveSize(element: HTMLElement): void {
-        if (!this.collapsed)
-            this.tools.state.traySize.next({
-                width: Math.max(this.minimumWidth, Math.min(this.availableWidth, element.offsetWidth)),
-                height: Math.max(160, Math.min(1200, element.offsetHeight))
-            });
-        void this.windowRows();
-    }
+
     /** Offer resizing without pointer precision. */
     resize(event: KeyboardEvent): void {
         if (!event.key.startsWith('Arrow')) return;
         event.preventDefault();
         event.stopPropagation();
-        const size = this.tools.state.traySize.value;
-        this.tools.state.traySize.next({
-            width: Math.max(
-                this.minimumWidth,
-                Math.min(
-                    this.availableWidth,
-                    size.width + (event.key === 'ArrowRight' ? 20 : event.key === 'ArrowLeft' ? -20 : 0)
-                )
-            ),
-            height: Math.max(
-                160,
-                Math.min(
-                    1200,
-                    size.height + (event.key === 'ArrowDown' ? 20 : event.key === 'ArrowUp' ? -20 : 0)
-                )
-            )
+        const dx = event.key === 'ArrowRight' ? 20 : event.key === 'ArrowLeft' ? -20 : 0;
+        const dy = event.key === 'ArrowDown' ? 20 : event.key === 'ArrowUp' ? -20 : 0;
+        const width = Math.min(this.availableWidth, Math.max(this.minimumWidth, this.width + dx));
+        const height = Math.min(this.availableHeight, this.height + dy);
+        this.saveSize({
+            width: dx && width !== this.width ? width : undefined,
+            height: dy && height !== this.height ? height : undefined
         });
-        void this.windowRows();
     }
     /** Arrow navigation moves focus; Enter deliberately changes the selection. */
     async navigate(event: KeyboardEvent): Promise<void> {

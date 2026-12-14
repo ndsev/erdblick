@@ -1,4 +1,5 @@
 import {EditorWorkspaceService} from "../editor/editor-workspace.service";
+import { DrawingState } from "../drawing/drawing.state";
 import {NgModel} from "@angular/forms";
 import {ToggleSwitchChangeEvent} from "primeng/toggleswitch";
 import {LocationPolicyService} from "../geolocation/location-policy.service";
@@ -89,6 +90,12 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                 </p-tablist>
                 <p-tabpanels>
                     <p-tabpanel value="general">
+                        <div class="slider-container">
+                            <label for="drawing-compact-toolbar">Always show compact tray for drawing tools</label>
+                            <p-toggleswitch inputId="drawing-compact-toolbar"
+                                [ngModel]="drawing.compactToolbar.value"
+                                (ngModelChange)="drawing.compactToolbar.next($event)"/>
+                        </div>
                         @for (viewId of viewSettings.viewIds; track viewId; let index = $index) {
                             <div class="slider-container">
                                 <label [for]="'map-scale-' + viewId">Map scale{{viewSettings.viewIds.length > 1 ? ' · View ' + (index + 1) : ''}}</label>
@@ -734,6 +741,7 @@ export class PreferencesComponent implements OnInit, OnDestroy {
         private searchSchema: FeatureSearchSchemaService,
         private dialogStack: DialogStackService,
         public readonly layout: LayoutService,
+        public readonly drawing: DrawingState,
         public readonly inspectionState: InspectionState,
         public readonly mapData: MapDataService,
         public readonly locationSearch: GeolocationState,

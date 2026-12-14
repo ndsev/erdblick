@@ -2,7 +2,6 @@ import {Injectable} from '@angular/core';
 import {z} from 'zod';
 
 const STORAGE_PREFIX = 'drawingDocumentData:';
-const ACTIVE_KEY = 'drawingActiveDocument';
 const position = z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]);
 const storedDrawingSchema = z.strictObject({
     schemaVersion: z.literal(3),
@@ -61,13 +60,6 @@ export class DrawingStorageService {
         this.checkRevision(mapId);
         window.localStorage.removeItem(STORAGE_PREFIX + mapId);
         this.observed.set(mapId, null);
-        if (this.activeId === mapId) this.activeId = '';
-    }
-
-    get activeId(): string { return window.localStorage.getItem(ACTIVE_KEY) ?? ''; }
-    set activeId(value: string) {
-        if (value) window.localStorage.setItem(ACTIVE_KEY, value);
-        else window.localStorage.removeItem(ACTIVE_KEY);
     }
 
     /** localStorage cannot make this comparison and the following write transactional across tabs. */

@@ -1,18 +1,24 @@
+import {drawingBlockedByModal} from './drawing-focus.util';
 import {DrawingDocumentsService} from './drawing-documents.service';
 import {
+    AfterViewChecked,
+    AfterViewInit,
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
     ElementRef,
     HostListener,
     OnDestroy,
-    ViewChild
+    QueryList,
+    ViewChild,
+    ViewChildren
 } from '@angular/core';
+import {Select} from 'primeng/select';
 import {Popover} from 'primeng/popover';
 import {ColorPickerChangeEvent} from 'primeng/colorpicker';
 import {Subscription} from 'rxjs';
 import {MenuItem} from 'primeng/api';
-import {DRAWING_UNITS, DrawingMeasurements, DrawingUnit} from './drawing.model';
+import {DRAWING_TOOLS, placementTool, DRAWING_UNITS, DrawingMeasurements, DrawingUnit} from './drawing.model';
 import {DRAWING_MEASUREMENT_GROUPS} from './drawing-measurements.util';
 import {DrawingToolsService} from './drawing-tools.service';
 import type {DrawingTool} from './drawing.model';
@@ -22,59 +28,88 @@ import {LayoutService} from '../layout/layout.service';
 /** Compact nonmodal map tools; contextual settings and the independent tray share one dock anchor. */
 @Component({
     selector: 'drawing-toolbar',
+    host: {'[class.floating]': '!!position'},
     standalone: false,
     changeDetection: ChangeDetectionStrategy.OnPush,
     templateUrl: './drawing-toolbar.component.html'
 })
-export class DrawingToolbarComponent implements OnDestroy {
-    readonly modes: {id: DrawingTool; label: string; icon: string}[] = [
-        {id: 'select', label: 'Select / inspect', icon: 'near_me'},
-        {id: 'polyline', label: 'Polyline', icon: 'polyline'},
-        {id: 'pen', label: 'Free drawing', icon: 'draw'},
-        {id: 'point', label: 'Point', icon: 'add_location_alt'},
-        {id: 'polygon', label: 'Polygon', icon: 'pentagon'},
-        {id: 'ellipse', label: 'Ellipse', icon: 'circle'},
-        {id: 'annotation', label: 'Text annotation', icon: 'title'}
-    ];
+export class DrawingToolbarComponent implements AfterViewInit, AfterViewChecked, OnDestroy {
+    readonly modes = DRAWING_TOOLS;
     readonly units = Object.entries(DRAWING_UNITS).map(([value, {label}]) => ({label, value}));
-    focusKey = 'polyline';
-    panel: 'menu' | 'measurements' | 'color' | 'tools' = 'menu';
+    panel: 'menu' | 'measurements' | 'color' = 'menu';
     menuItems: MenuItem[] = [];
     private popupTrigger?: HTMLElement;
-    docking = false;
-    position: {left: number; top: number} | null = null;
-    availableWidth = window.innerWidth - 16;
+    position: {left: number; top: number} | null;
+    collapsed = false;
+    expanded = false;
+    availableWidth = window.innerWidth;
+    stripHeight = window.innerHeight;
     trayHeight = 320;
-    private element?: HTMLElement;
+    trayTop = 48;
+    trayRight = 0;
+    flyoutRight = 0;
+    minimumWidth = 0;
+    trayWidth = window.innerWidth;
+    private menubar!: HTMLElement;
+    private element!: HTMLElement;
+    private buttonCount = 0;
     private observer?: ResizeObserver;
+    private overlayEvents?: AbortController;
+    private focusAfterLayout = false;
+    private roving?: HTMLButtonElement;
     private observedOptions?: HTMLElement;
     private frame?: number;
     private readonly dragController = new AppDragController();
     private readonly subscription: Subscription;
     @ViewChild('options') options?: Popover;
-    /** Observe the toolbar size, including wrapping and browser zoom. */
-    @ViewChild('bar') set bar(value: ElementRef<HTMLElement> | undefined) {
-        this.observer?.disconnect();
-        this.element = value?.nativeElement;
-        if (this.element) {
-            this.observer = new ResizeObserver(() => this.scheduleLayout());
-            this.observer.observe(this.element);
-            if (this.element.parentElement) this.observer.observe(this.element.parentElement);
+    @ViewChild('bar') private bar!: ElementRef<HTMLElement>;
+    @ViewChild('launcher') private launcher?: ElementRef<HTMLButtonElement>;
+    @ViewChildren(Select) private selects!: QueryList<Select>;
+    @ViewChild('tray', {read: ElementRef}) set tray(value: ElementRef<HTMLElement> | undefined) {
+        if (this.trayElement) this.observer?.unobserve(this.trayElement);
+        this.trayElement = value?.nativeElement;
+        if (this.trayElement) this.observer?.observe(this.trayElement);
+        this.scheduleLayout();
+    }
+    private trayElement?: HTMLElement;
+
+    /** Observe the slot independently of its absolutely positioned content. */
+    ngAfterViewInit(): void {
+        this.element = this.bar.nativeElement;
+        this.menubar = this.host.nativeElement.closest<HTMLElement>('.main-bar')!;
+        this.observer = new ResizeObserver(() => this.scheduleLayout());
+        // On small screens the fixed-width launcher moves when a sibling status control appears.
+        const slot = this.host.nativeElement;
+        for (const element of [slot, slot.parentElement, this.menubar, this.element, this.trayElement])
+            if (element) this.observer.observe(element);
+        this.scheduleLayout();
+    }
+
+    /** Track contextual actions even in a closed launcher, and keep one tab stop. */
+    ngAfterViewChecked(): void {
+        if (!this.element) return;
+        const count = this.element.getElementsByTagName('button').length - Number(!!this.position);
+        if (count !== this.buttonCount) {
+            this.buttonCount = count;
             this.scheduleLayout();
         }
+        if (this.element.hidden || (this.roving?.isConnected && !this.roving.disabled)) return;
+        const button = this.element.querySelector<HTMLButtonElement>('[data-focus="select"]:enabled') ??
+            this.element.querySelector<HTMLButtonElement>('button:enabled');
+        if (button) this.setTabStop(button);
     }
+
     /** Keep control and document state owned by their services. */
     constructor(
         public readonly tools: DrawingToolsService,
         public readonly documents: DrawingDocumentsService,
         private readonly cdr: ChangeDetectorRef,
+        private readonly host: ElementRef<HTMLElement>,
         private readonly layout: LayoutService
     ) {
         this.position = tools.state.toolbarPosition.value;
-        this.subscription = tools.changed.subscribe(() => {
-            this.cdr.markForCheck();
-            this.scheduleLayout();
-        });
+        this.subscription = tools.changed.subscribe(() => this.cdr.markForCheck());
+        this.subscription.add(tools.state.compactToolbar.subscribe(() => this.scheduleLayout()));
         this.subscription.add(layout.mapAreaChanged.subscribe(() => this.scheduleLayout()));
         // Numeric results live in Deck; only changed guidance needs a toolbar check.
         let guidance = '';
@@ -87,36 +122,18 @@ export class DrawingToolbarComponent implements OnDestroy {
                 }
             })
         );
-        this.subscription.add(
-            documents.changed.subscribe(() => {
-                if (documents.trayVisible) tools.visible = true;
-                this.cdr.markForCheck();
-                this.scheduleLayout();
-            })
-        );
+        this.subscription.add(documents.changed.subscribe(() => this.cdr.markForCheck()));
     }
-    get selectedMode(): DrawingTool {
-        if (this.tools.interaction !== 'draw') return 'select';
-        return ['distance', 'angle'].includes(this.tools.mode)
-            ? 'polyline'
-            : this.tools.mode === 'area'
-              ? 'polygon'
-              : this.tools.mode;
+
+    get selectedMode(): DrawingTool | undefined {
+        if (!this.tools.workspaceOpen) return undefined;
+        return this.tools.interaction === 'draw' ? placementTool(this.tools.mode).id : 'select';
     }
-    get selectedLabel(): string {
-        return this.modes.find(item => item.id === this.selectedMode)?.label.toLowerCase() ?? '';
+    get trayLabel(): string {
+        return (this.documents.trayVisible ? 'Hide' : 'Show') + ' Objects tray';
     }
-    get compact(): boolean {
-        return this.availableWidth < 635;
-    }
-    get visibleModes() {
-        return this.compact
-            ? this.modes.filter(
-                  item =>
-                      item.id === 'select' ||
-                      item.id === (this.selectedMode === 'select' ? 'polyline' : this.selectedMode)
-              )
-            : this.modes;
+    get pinLabel(): string {
+        return (this.position ? 'Dock' : 'Undock') + ' drawing toolbar';
     }
     readonly measurementGroups = DRAWING_MEASUREMENT_GROUPS;
     get unit() {
@@ -144,6 +161,8 @@ export class DrawingToolbarComponent implements OnDestroy {
     }
     get busy(): boolean {
         return (
+            this.documents.restoring ||
+            this.documents.switchingDocument ||
             this.tools.preparing ||
             this.tools.clearing ||
             this.tools.measurementBusy ||
@@ -162,7 +181,7 @@ export class DrawingToolbarComponent implements OnDestroy {
                     label: 'New drawing / measurement',
                     disabled: this.busy,
                     command: () => {
-                        this.options?.hide();
+                        this.dismiss();
                         void this.tools.newDocument();
                     }
                 },
@@ -170,32 +189,18 @@ export class DrawingToolbarComponent implements OnDestroy {
                     label: 'Edit GeoJson',
                     disabled: !this.documents.activeId,
                     command: () => {
-                        this.options?.hide();
+                        this.dismiss();
                         void this.openEditor();
-                    }
-                },
-                {
-                    label: (this.documents.trayVisible ? 'Hide' : 'Show') + ' Objects tray',
-                    command: () => {
-                        this.toggleTray();
-                        this.options?.hide();
                     }
                 },
                 {
                     label: (this.tools.state.editingPopovers.value ? 'Hide' : 'Show') + ' editing popovers',
                     command: () => this.toggleEditingPopovers()
-                },
-                {
-                    label: 'Dock at top-right',
-                    command: () => {
-                        this.snapTopRight();
-                        this.options?.hide();
-                    }
                 }
             ];
         if (same) this.options?.toggle(event, this.popupTrigger);
         else this.options?.show(event, this.popupTrigger);
-        requestAnimationFrame(() => this.fitOptions());
+        this.scheduleLayout();
     }
     /** Remember helper visibility without discarding unapplied coordinate or label fields. */
     toggleEditingPopovers(): void {
@@ -245,7 +250,7 @@ export class DrawingToolbarComponent implements OnDestroy {
     /** Report failed tool transitions without an unhandled event promise. */
     async select(mode: DrawingTool): Promise<void> {
         try {
-            await this.tools.select(mode);
+            await this.tools.select(mode, true);
         } catch (error) {
             this.documents.notify('tool', error);
         }
@@ -255,12 +260,16 @@ export class DrawingToolbarComponent implements OnDestroy {
         this.tools.snapGeometry = !this.tools.snapGeometry;
         this.tools.changed.next();
     }
-    /** Hiding the tray preserves its workspace and editing target. */
-    toggleTray(): void {
-        this.documents.trayVisible = !this.documents.trayVisible;
-        this.tools.highlight('');
-        this.documents.changed.next();
+    /** Exit drawing mode without changing the saved presentation. */
+    async exit(): Promise<void> {
+        try {
+            await this.tools.close();
+            if (!this.tools.workspaceOpen) this.tools.focusView();
+        } catch (error) {
+            this.documents.notify('close', error);
+        }
     }
+
     /** Canonical PrimeNG picker keeps focus while dragging its spectrum. */
     color(event: ColorPickerChangeEvent): void {
         event.originalEvent.preventDefault();
@@ -281,14 +290,71 @@ export class DrawingToolbarComponent implements OnDestroy {
             this.documents.notify('tool', error);
         }
     }
-    /** Return focus from the options popover to its invoking control. */
-    focusOptions(): void {
+    /** Only overlays owned by this toolbar participate in its dismiss and Escape sequence. */
+    private watchOverlays(): void {
+        if (this.overlayEvents) return;
+        this.overlayEvents = new AbortController();
+        const listener = {capture: true, signal: this.overlayEvents.signal};
+        document.addEventListener('pointerdown', event => {
+            const path = event.composedPath();
+            if (path.includes(this.element) || (this.launcher && path.includes(this.launcher.nativeElement)) ||
+                (this.observedOptions && path.includes(this.observedOptions)) ||
+                (event.target as Element).closest('.drawing-settings-select')) return;
+            this.dismiss();
+        }, listener);
+        // Zone.js shares the document capture listener with the CDK's passive keyboard observer.
+        // Capture at the window so Escape stays cancelable before it reaches nested overlays.
+        window.addEventListener('keydown', event => {
+            if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || drawingBlockedByModal()) return;
+            const child = this.selects.find(select => !!select.overlayVisible);
+            if (!child && !this.options?.overlayVisible && !this.expanded) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (child) child.hide(true);
+            else if (this.options?.overlayVisible) {
+                this.options.hide();
+                this.popupTrigger?.focus({preventScroll: true});
+            } else {
+                this.dismiss();
+                this.launcher?.nativeElement.focus();
+            }
+        }, {...listener, passive: false});
+    }
+
+    /** Outside clicks retain their target, including the first click on the map. */
+    private dismiss(): void {
+        this.options?.hide();
+        this.expanded = false;
+        this.overlayEvents?.abort();
+        this.overlayEvents = undefined;
+        this.cdr.markForCheck();
+        this.scheduleLayout();
+    }
+
+    /** Expand the same strip vertically, preserving canvas ownership on click-off. */
+    toggleFlyout(): void {
+        if (this.expanded) return this.dismiss();
+        this.expanded = true;
+        this.watchOverlays();
+        this.cdr.detectChanges();
+        const current = this.selectedMode;
+        const button = current && this.element.querySelector<HTMLButtonElement>('[data-focus="' + current + '"]:enabled');
+        (button || this.element.querySelector<HTMLButtonElement>('button:enabled'))?.focus();
+        this.scheduleLayout();
+    }
+
+    /** Stop observing detached settings without taking focus away from a form or dialog. */
+    panelHidden(): void {
         if (this.observedOptions) this.observer?.unobserve(this.observedOptions);
         this.observedOptions = undefined;
-        if (this.popupTrigger?.isConnected) this.popupTrigger.focus();
+        if (!this.expanded && !this.options?.overlayVisible) {
+            this.overlayEvents?.abort();
+            this.overlayEvents = undefined;
+        }
     }
     /** Move keyboard focus into the requested settings without leaving it on a removed menu item. */
     focusPanel(): void {
+        this.watchOverlays();
         this.observedOptions = this.options?.container ?? undefined;
         if (this.observedOptions) this.observer?.observe(this.observedOptions);
         this.fitOptions();
@@ -306,7 +372,7 @@ export class DrawingToolbarComponent implements OnDestroy {
             gap = 8;
         const minX = (area?.left ?? 0) + gap,
             maxX = (area?.right ?? window.innerWidth) - gap;
-        const minY = (area?.top ?? 40) + gap,
+        const minY = Math.max(this.menubar.getBoundingClientRect().bottom, area?.top ?? 0) + gap,
             maxY = (area?.bottom ?? window.innerHeight) - gap;
         panel.style.maxWidth = Math.max(0, maxX - minX) + 'px';
         panel.style.maxHeight = Math.max(0, maxY - minY) + 'px';
@@ -332,20 +398,35 @@ export class DrawingToolbarComponent implements OnDestroy {
             `calc(${bounds.left + bounds.width / 2 - left}px - var(--p-popover-arrow-offset))`
         );
     }
-    /** One animation frame batches owner-view resize and toolbar content changes. */
-    private scheduleLayout(): void {
-        if (this.frame === undefined)
-            this.frame = requestAnimationFrame(() => {
-                this.frame = undefined;
-                this.keepInViewport();
-                this.fitOptions();
-            });
+    /** Batch layout changes without doing DOM work for every drawing update. */
+    @HostListener('window:resize')
+    scheduleLayout(): void {
+        if (this.frame !== undefined) return;
+        this.frame = requestAnimationFrame(() => {
+            this.frame = undefined;
+            this.layoutStrip();
+            this.fitOptions();
+        });
     }
-    /** Reset the persistent dock preference. */
-    snapTopRight(): void {
-        this.tools.state.toolbarPosition.next(null);
-        this.keepInViewport();
+
+    /** Share one pin transition between the last button and a completed drag. */
+    pin(): void {
+        const slot = this.host.nativeElement.getBoundingClientRect();
+        const width = Math.min(this.availableWidth, this.rowWidth(true));
+        const floating = this.position ? null : {left: Math.max(0, slot.right - width), top: this.trayTop};
+        this.dismiss();
+        this.tools.state.toolbarPosition.next(floating);
+        this.focusAfterLayout = true;
+        this.layoutStrip();
     }
+
+    /** Captured events still report the pointer position over the actual menubar. */
+    private overBar(event: PointerEvent): boolean {
+        const rect = this.menubar.getBoundingClientRect();
+        return event.clientX >= rect.left && event.clientX <= rect.right &&
+            event.clientY >= rect.top && event.clientY <= rect.bottom;
+    }
+
     /** Capture the grip so moving the toolbar cannot draw or pan. */
     beginDrag(event: PointerEvent): void {
         if (
@@ -362,26 +443,18 @@ export class DrawingToolbarComponent implements OnDestroy {
     drag(event: PointerEvent): void {
         const position = this.dragController.move(event);
         if (!position) return;
-        this.place(position.left, position.top);
-        const bounds = this.bounds();
-        this.docking =
-            !!this.position &&
-            !!this.element &&
-            Math.abs(this.position.left + this.dockWidth - bounds.right + 8) < 28 &&
-            Math.abs(this.position.top - bounds.top - 8) < 28;
+        this.menubar.classList.toggle('drawing-drop-target', this.overBar(event));
+        this.layoutStrip(position);
     }
-    /** Releasing near the owning view's corner activates the top-right dock. */
-    endDrag(event?: PointerEvent): void {
+    /** Lost capture and cancellation restore the committed position without a write. */
+    endDrag(event: PointerEvent): void {
         if (!this.dragController.finish(event)) return;
-        const bounds = this.bounds();
-        const docked =
-            this.position &&
-            this.element &&
-            Math.abs(this.position.left + this.dockWidth - bounds.right + 8) < 28 &&
-            Math.abs(this.position.top - bounds.top - 8) < 28;
-        this.docking = false;
-        this.tools.state.toolbarPosition.next(docked ? null : this.position);
-        this.keepInViewport();
+        this.menubar.classList.remove('drawing-drop-target');
+        if (event.type === 'pointerup') {
+            if (this.overBar(event)) return this.pin();
+            this.tools.state.toolbarPosition.next(this.position);
+        }
+        this.scheduleLayout();
     }
     /** Moving the grip is available to keyboard users too. */
     moveWithKeyboard(event: KeyboardEvent): void {
@@ -390,88 +463,100 @@ export class DrawingToolbarComponent implements OnDestroy {
         event.stopPropagation();
         const bounds = this.element.getBoundingClientRect(),
             step = event.shiftKey ? 40 : 10;
-        this.place(
-            bounds.left + (event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0),
-            bounds.top + (event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0)
-        );
+        this.layoutStrip({
+            left: bounds.left + (event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0),
+            top: bounds.top + (event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0)
+        });
         this.tools.state.toolbarPosition.next(this.position);
     }
-    /** Roving focus follows toolbar convention and leaves typing to contextual inputs. */
+
+    /** Arrow keys follow the displayed orientation. Modified keys belong to the viewer. */
     navigate(event: KeyboardEvent): void {
-        if (
-            event.defaultPrevented ||
-            event.altKey ||
-            !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)
-        )
-            return;
-        const controls = Array.from(
-            this.element!.querySelectorAll<HTMLElement>(
-                '.tool-strip button:not(:disabled),.tool-strip input:not(:disabled)'
-            )
-        );
-        const index = controls.indexOf(event.target as HTMLElement);
+        const [back, forward] = this.collapsed ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+            ![back, forward, 'Home', 'End'].includes(event.key)) return;
+        const controls = Array.from(this.element.querySelectorAll<HTMLButtonElement>('button:enabled'));
+        const index = controls.indexOf(event.target as HTMLButtonElement);
         if (index < 0) return;
-        const next =
-            event.key === 'Home'
-                ? 0
-                : event.key === 'End'
-                  ? controls.length - 1
-                  : (index + (event.key === 'ArrowLeft' ? -1 : 1) + controls.length) % controls.length;
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 :
+            (index + (event.key === back ? -1 : 1) + controls.length) % controls.length;
         event.preventDefault();
         event.stopPropagation();
-        controls[next]?.focus();
-    }
-    /** Keep exactly one toolbar tab stop, including its picker and movable grip. */
-    trackFocus(event: FocusEvent): void {
-        const key = (event.target as HTMLElement).dataset['focus'];
-        if (key) this.focusKey = key;
+        controls[next].focus();
     }
 
-    get toolbarWidth(): number {
-        return this.element?.offsetWidth ?? 0;
+    /** Roving focus is local to the toolbar, outside the settings and the tray. */
+    trackFocus(event: FocusEvent): void {
+        this.setTabStop(event.target as HTMLButtonElement);
     }
-    get dockWidth(): number {
-        return this.element?.parentElement?.offsetWidth ?? this.element?.offsetWidth ?? 0;
+
+    /** Remember the current focus even if the user activates another control by mouse. */
+    private setTabStop(button: HTMLButtonElement): void {
+        if (this.roving) this.roving.tabIndex = -1;
+        this.roving = button;
+        button.tabIndex = 0;
     }
-    /** Dock 1.5em from the rightmost map edge, independently of map focus. */
-    private bounds(): {left: number; top: number; right: number; bottom: number} {
-        const view = this.layout.mapAreaBounds?.();
-        const inset = 1.5 * parseFloat(getComputedStyle(this.element ?? document.documentElement).fontSize);
-        const left = Math.max(0, view?.left ?? 0),
-            edge = Math.min(window.innerWidth, view?.right ?? window.innerWidth);
-        const right =
-            Math.max(left + 160, edge - Math.min(inset, Math.max(8, edge - left - this.dockWidth - 8))) + 8;
-        return {
-            left,
-            top: Math.max(40, view?.top ?? 40),
-            right: Math.min(edge, right),
-            bottom: Math.min(window.innerHeight, view?.bottom ?? window.innerHeight) - 48
-        };
+
+    /** The floating grip and frame are separate from the shared row of buttons. */
+    private rowWidth(floating: boolean): number {
+        const styles = getComputedStyle(this.host.nativeElement);
+        return this.buttonCount * parseFloat(styles.getPropertyValue('--drawing-step')) +
+            parseFloat(styles.getPropertyValue('--drawing-row-extra')) +
+            (floating ? parseFloat(styles.getPropertyValue('--drawing-float-extra')) : 0);
     }
-    /** Resizing or changing split-view layouts preserves reachability. */
-    @HostListener('window:resize') keepInViewport(): void {
-        if (!this.element || this.dragController.active) return;
-        const bounds = this.bounds();
-        const saved = this.tools.state.toolbarPosition.value;
-        this.place(saved?.left ?? bounds.right - this.dockWidth - 8, saved?.top ?? bounds.top + 8);
+
+    /** Size the strip against its own slot and the tray against the shared map area. */
+    private layoutStrip(drag?: {left: number; top: number}): void {
+        if (!this.element || (this.dragController.active && !drag)) return;
+        const slot = this.host.nativeElement.getBoundingClientRect();
+        const menu = this.menubar.getBoundingClientRect();
+        const area = this.layout.mapAreaBounds?.();
+        const left = Math.max(0, area?.left ?? 0), right = Math.min(innerWidth, area?.right ?? innerWidth);
+        const top = Math.max(menu.bottom, area?.top ?? 0) + 8;
+        // Leave the bottom row of projection, scale and coordinate controls reachable.
+        const bottom = Math.min(innerHeight, area?.bottom ?? innerHeight) - 48;
+        const saved = drag ?? this.tools.state.toolbarPosition.value;
+        const width = this.rowWidth(!!saved);
+        const collapsed = !saved && (this.tools.state.compactToolbar.value || slot.width < width);
+        if (collapsed !== this.collapsed) {
+            this.focusAfterLayout ||= this.element.contains(document.activeElement) ||
+                this.launcher?.nativeElement === document.activeElement;
+            this.dismiss();
+            this.collapsed = collapsed;
+        }
+        this.availableWidth = Math.max(0, right - left - 16);
+        this.stripHeight = Math.max(44, bottom - top - 108);
+        let edge = Math.min(right, slot.right);
+        this.trayTop = top;
+        this.minimumWidth = width;
+        if (saved) {
+            this.minimumWidth = Math.min(width, this.availableWidth);
+            this.position = {
+                left: Math.max(left + 8, Math.min(saved.left, right - this.minimumWidth - 8)),
+                top: Math.max(top, Math.min(saved.top, bottom - this.element.offsetHeight - 108))
+            };
+            edge = this.position.left + this.minimumWidth;
+            this.trayTop = this.position.top + this.element.offsetHeight + 8;
+        } else this.position = null;
+        this.trayRight = innerWidth - edge;
+        this.trayWidth = Math.max(0, edge - left);
+        this.trayHeight = Math.max(80, bottom - this.trayTop);
+        const tray = this.trayElement?.offsetWidth ?? 0;
+        const flyoutWidth = this.collapsed && this.expanded ? this.element.offsetWidth : 0;
+        this.flyoutRight = this.trayRight + (tray && tray + 8 + flyoutWidth <= this.trayWidth ? tray + 8 : 0);
+        this.cdr.detectChanges();
+        if (this.focusAfterLayout) {
+            this.focusAfterLayout = false;
+            (this.launcher?.nativeElement ?? this.roving)?.focus({preventScroll: true});
+        }
+        this.tools.surfacesChanged.next();
     }
-    /** Size the separate tray within the space below the compact toolbar. */
-    private place(left: number, top: number): void {
-        if (!this.element) return;
-        const bounds = this.bounds();
-        this.availableWidth = Math.max(160, bounds.right - bounds.left - 16);
-        if (!this.element.querySelector(`[data-focus="${this.focusKey}"]:not(:disabled)`))
-            this.focusKey = 'select';
-        this.position = {
-            left: Math.max(bounds.left + 8, Math.min(left, bounds.right - this.dockWidth - 8)),
-            top: Math.max(bounds.top + 8, Math.min(top, bounds.bottom - this.element.offsetHeight - 48))
-        };
-        this.trayHeight = Math.max(80, bounds.bottom - this.position.top - this.element.offsetHeight - 16);
-        this.cdr.markForCheck();
-    }
+
     /** Retire pointer, observer and frame lifetimes on teardown. */
     ngOnDestroy(): void {
-        this.endDrag();
+        this.dragController.finish();
+        this.menubar?.classList.remove('drawing-drop-target');
+        this.overlayEvents?.abort();
         this.observer?.disconnect();
         if (this.frame !== undefined) cancelAnimationFrame(this.frame);
         this.subscription.unsubscribe();

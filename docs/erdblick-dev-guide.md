@@ -1688,7 +1688,7 @@ region. Each view retains its own origin and the source retains its exact XYZ.
 
 One logical object remains one native feature; labels/ticks are derived attributes
 with their parent identity. `DrawingDocumentsService` owns source revisions,
-one active CodeMirror session, recovery and browser-local Save. Switching resolves Save, Discard or Keep drawing and releases editor history and controls on success. Visible native sources stay registered. Only the active session is restored lazily. Failed/incomplete/invalid saves refuse the switch. Pending points use CodeMirror inverted state effects; accepted edits carry a stable object identity, with bounded native reads on Undo/Redo. Explicit Save retains history, while background mutations persist without retaining another editor. UI, source edits,
+one active CodeMirror session, recovery and browser-local Save. Switching resolves Save, Discard or Keep drawing and releases editor history and controls on success. Visible native sources stay registered. Startup leaves clean documents idle and reopens at most one dirty draft with input paused. Drawing actions wait for recovery to finish before reading or changing the catalog. Failed or incomplete saves prevent the switch. Pending points use CodeMirror inverted state effects. Accepted edits carry a stable object identity, with bounded native reads on Undo/Redo. Explicit Save retains history, while background mutations persist without retaining another editor. UI, source edits,
 viewport handles and public drawing actions call these owners; see
 [the drawing contract](erdblick-drawing.md#implementation-and-limits).
 
@@ -1700,6 +1700,13 @@ worker and mutation contract. Document saves reveal sources only
 after durable storage commits, without replacing their parser or map identity.
 Explicit imports remain visible; recovered implicit drafts remain hidden.
 
+`MainBarComponent` mounts one toolbar for the full viewer and a single vertical
+sync group for split views. The toolbar compares its menubar slot with the width
+of the current controls, including contextual actions. A local `toolbarPosition`
+of `null` docks it. The dock uses the compact launcher when the row no longer
+fits or the browser-local `drawingCompactToolbar` preference is on. Both layouts
+share the same controls and tray. `DrawingToolsService.workspaceOpen`
+drives `viewer_drawing_state.visible` even for a targetless Select session.
 `DrawingToolsService.active` is the single input gate for placement and vertex
 editing. Retained edit targets are resume context, not input ownership. Separate
 input epochs reject late recovery, tool changes and edit selections after Pause.
@@ -1713,7 +1720,7 @@ Done editing clears the edit target and handles while retaining the document and
 shared object selection; Pause retains resume context. Map picks reveal the tray
 via one native branch ordinal and a bounded row window, including when the tray
 was hidden or collapsed. Local body picks select and edit the drawing immediately. The right-click menu routes local hits through that selection owner and excludes them from bulk inspection. Enter reopens a dismissed helper. Remote feature inspection is unchanged. The Maps Edit action opens drawing Select/tray through the same document-switch owner; raw editing is an explicit toolbar/tray action.
-Toolbar/tray Save updates named records directly; only explicit first Save opens a name form. The flat tray shares AppDialog pointer capture/bounds logic, remains at least as wide as the toolbar, and routes Center through the common height-aware fit helper. `drawing-editing.spec.ts` covers these flows.
+Tray Save updates named records directly. Only explicit first Save opens a name form. The flat tray shares AppDialog pointer capture and bounds logic. It uses the horizontal toolbar width as a minimum where space allows and retains the preferred size across temporary clamps. Center uses the common height-aware fit helper. `drawing-layout.spec.ts` and `drawing-editing.spec.ts` cover these flows.
 Segment diamonds consume native open/closed segment descriptors, including polygon closure. A polyline curve detour retains its tool/document/object identity; **Continue line** drains edits and resumes that object. Enter opens selected helpers. Polygon curves are edited after Finish, with no polygon continuation mode. Native insert/delete handles cyclic indices; ambiguous child addresses fall back to owning-object selection.
 
 `DrawingSelection` supplies typed document/object/kind/path references and one primary target. Read-only picks expose primary handles without authoring metadata changes. Pointer-down captures target/modifiers, and the movement threshold distinguishes Shift selection from dragging. One gesture edits one object; secondary selected descriptors do not load complete geometries. Pointer-up/cancel retires capture even when editing remains active. All selected helpers stay expanded; curve control selections share their edge diamond’s presentation key while retaining separate physical paths. The same canonical key drives focus, dismissal and MCP open-state readback. Only the primary full context and selected/focused secondary controls enter Deck.

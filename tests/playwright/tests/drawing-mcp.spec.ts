@@ -24,6 +24,11 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         expect(listed.message.result.tools.map((t:any)=>t.name).filter((n:string)=>n.startsWith('viewer_drawing_')).sort()).toEqual(expected);
         expect(await page.evaluate(()=>Object.keys((window as any).drawingMcpTools).filter(n=>n.startsWith('viewer_drawing_')).sort())).toEqual(expected);
         const initial=await m.call('state');expect(initial.active).toBe(false);expect(initial.activeTarget).toBeNull();
+        await m.workspace('new');
+        expect(await m.call('state')).toMatchObject({visible:true,active:false,trayVisible:true});
+        await m.workspace('close');
+        expect(await m.call('state')).toMatchObject({visible:false,active:false,trayVisible:false,activeTarget:null});
+        expect(await m.call('list')).toMatchObject({activeId:'',activeTarget:null,total:0});
         const first=(await m.workspace('new',{name:'First 🌍'})).activeId;
         const stale=await m.target();
         await m.edit(first,[{type:'insert',feature:authored('point',[[11,48,3]],{name:'One'})}]);
@@ -47,6 +52,7 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.workspace('discard');expect(await m.read(first)).not.toContain('Discard me');
         await m.workspace('open',{mapId:second});await m.workspace('save');
         await m.reload();expect((await m.call('list')).documents).toHaveLength(2);
+        expect(await m.call('state')).toMatchObject({visible:false,active:false,trayVisible:false,activeTarget:null});
         await m.workspace('open',{mapId:first});
         const before=(await m.call('list')).activeTarget;
         const secondObject=(await m.call('objects',{mapId:second})).rows[0].id;
@@ -163,8 +169,10 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.tool('finish');expect((await m.call('state')).active).toBe(false);
         await m.failure('tool',{action:'point',target:await m.target(),position:[11,48]});
         await m.reload();
-        // The document adapter can register before asynchronous drawing recovery finishes.
-        await expect.poll(async()=>(await m.call('state')).pendingObject).toBe(true);
+        expect((await m.call('state')).pendingObject).toBe(true);
+        await m.failure('tool',{action:'start',mode:'polygon',viewId},'unfinished_object');
+        expect(await m.call('state')).toMatchObject({pendingObject:true,active:false});
+        await expect(page.getByRole('dialog',{name:'Unfinished drawing'})).toHaveCount(0);
         await m.tool('start',{mode:'polyline',viewId});expect((await m.call('state')).pointCount).toBe(1);
         await m.tool('point',{position:[11.001,48,100]});
         expect((await m.tool('bend',{segment:0})).canContinue).toBe(true);

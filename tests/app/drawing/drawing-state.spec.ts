@@ -13,9 +13,18 @@ describe('Drawing state isolation', () => {
         expect(drawing.unit.value).toBe('miles');
         persistence.ngOnDestroy();
     });
-    it('keeps toolbar placement out of shared snapshots and URLs', () => {
+    it('keeps toolbar presentation and placement out of shared snapshots and URLs', () => {
         const persistence = testPersistence(), {drawing, url} = stateOwners(persistence);
+        expect(drawing.compactToolbar.value).toBe(false);
+        drawing.compactToolbar.next(true);
+        expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingCompactToolbar');
+        expect(JSON.stringify(url.serialize({}))).not.toContain('drawingCompactToolbar');
+        expect(drawing.compactToolbar.configDefault).toBe(false);
+        expect(drawing.toolbarPosition.value).toBeNull();
         drawing.toolbarPosition.next({left: 400, top: 150});
+        drawing.traySize.next({width: 860, height: 330});
+        expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingTraySize');
+        expect(JSON.stringify(url.serialize({}))).not.toContain('drawingTraySize');
         expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingToolbarPosition');
         expect(JSON.stringify(url.serialize({}))).not.toContain('drawingToolbarPosition');
         expect(drawing.toolbarPosition.configDefault).toBe(false);

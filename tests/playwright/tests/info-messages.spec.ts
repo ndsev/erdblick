@@ -61,6 +61,8 @@ for (const darkMode of ['on', 'off'] as const) {
             await page.setViewportSize({width: 390, height: 700});
             await expect(notice).toBeInViewport();
             const bounds = await notice.boundingBox();
+            const menu = (await page.locator('.main-bar').boundingBox())!;
+            expect(bounds!.y).toBeGreaterThanOrEqual(menu.y + menu.height);
             expect(bounds!.x).toBeGreaterThanOrEqual(0);
             expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
             await expect(notice.getByTestId('info-message-close')).toBeInViewport();

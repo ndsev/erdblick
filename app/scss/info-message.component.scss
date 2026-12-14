@@ -1,4 +1,12 @@
 info-message {
+  .p-toast-top-center, .p-toast-top-right {
+    top: var(--main-bar-clearance) !important;
+    max-height: calc(100dvh - var(--main-bar-clearance) - 8px) !important;
+  }
+  .p-toast-top-right {
+    right: min(3rem, 8vw);
+  }
+
   .info-message-announcement {
     position: absolute;
     width: 1px;

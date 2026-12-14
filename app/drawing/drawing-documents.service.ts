@@ -49,7 +49,6 @@ export interface DrawingDocument {
     revision: number;
     subscription: Subscription;
     stopInput?: (keepFields?: boolean) => Promise<void>;
-    closeInput?: () => Promise<void>;
     quiesceInput?: () => Promise<() => void>;
     nextInputHistory?: DrawingInputHistory | null;
     historyInput?: (apply: () => Promise<void>) => Promise<void>;
@@ -87,6 +86,8 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         prepareSelection(target: DrawingTarget): Promise<void>;
     };
     workspaceBusy: 'saving' | 'discarding' | undefined;
+    /** The tools own input lifetime, including sessions that never bound a placement tool. */
+    workspaceSession?: {enter(): void; leave(switching: boolean): Promise<void>};
     trayVisible = false;
     trayReveal?: {mapId: string; objectId: string};
     dialog: 'save' | 'close' | undefined;
@@ -164,6 +165,10 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             this.trayReveal = undefined;
         if (this.editingId !== mapId) this.selection.clear();
         this.editingId = mapId;
+        if (mapId) {
+            this.trayVisible = true;
+            this.workspaceSession?.enter();
+        }
         if (objectId) this.selection.update({mapId, objectId, path, kind: path ? 'vertex' : 'object'});
         else this.selection.clear();
         this.changed.next();
@@ -219,6 +224,11 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         return (this.restoration ??= this.restoreDocuments());
     }
 
+    /** The shell and automation can become interactive before local sources finish loading. */
+    async whenReady(): Promise<void> {
+        await this.restoration;
+    }
+
     /** A bad saved document does not prevent the viewer or other local maps from loading. */
     private async restoreDocuments(): Promise<void> {
         this.restoring = true;
@@ -244,11 +254,9 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             this.restoreErrors.push('Could not read saved drawings: ' + this.message(error));
         } finally {
             const draft = [...this.documents.values()].find(doc => this.dirty(doc));
-            const restored = draft?.mapId || this.storage.activeId;
-            if (restored && this.documents.has(restored)) {
-                this.attachSession(this.documents.get(restored)!);
-                this.activate(restored);
-                this.trayVisible = !!draft;
+            if (draft) {
+                this.attachSession(draft);
+                this.activate(draft.mapId);
             }
             for (const error of this.restoreErrors) this.notify('restore', error);
             this.restoring = false;
@@ -265,6 +273,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
 
     /** A failed or cancelled activation must remove the hidden destination draft. */
     async newDocument(name: string = UNTITLED_DRAWING, signal?: AbortSignal): Promise<DrawingDocument> {
+        if (this.restoring) await this.whenReady();
         const next = await this.create('geojson', name, EMPTY_DRAWING, false, {
             openEditor: false,
             signal,
@@ -328,7 +337,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         options: {
             openEditor?: boolean;
             stopInput?: (keepFields?: boolean) => Promise<void>;
-            closeInput?: () => Promise<void>;
             requirePersistence?: boolean;
             signal?: AbortSignal;
             implicit?: boolean;
@@ -695,7 +703,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         this.editors.closeSession(doc.sessionId);
         doc.releaseText();
         doc.stopInput = undefined;
-        doc.closeInput = undefined;
         doc.quiesceInput = undefined;
         doc.historyInput = undefined;
     }
@@ -1115,7 +1122,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             if (scope.startsWith(mapId + ':')) this.notify(scope, '');
         this.endEditor(doc);
         this.documents.delete(mapId);
-        if (this.activeId === mapId) this.activate('');
+        if (this.activeId === mapId) await this.releaseSession(this.switching);
         await this.sources.remove(mapId);
         this.changed.next();
     }
@@ -1238,6 +1245,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
 
     /** Serialize outgoing decisions before handing over the sole editing session. */
     async selectDocument(mapId: string, producer = false): Promise<void> {
+        if (this.restoring) await this.whenReady();
         if (!this.documents.has(mapId)) throw new Error('Drawing not found.');
         if (this.editorCheckpoint && this.editorCheckpoint.mapId !== mapId) await this.leaveEditor();
         if (mapId === this.activeId && !this.switching) {
@@ -1277,6 +1285,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
                                 throw new Error('Document activation was superseded.');
                             if (this.documents.has(previous.mapId)) {
                                 if (!producer) await previous.stopInput?.();
+                                await this.releaseSession(true);
                                 this.detachSession(previous);
                             }
                         }
@@ -1298,11 +1307,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
                         this.activate(previous.mapId);
                     }
                     throw error;
-                }
-                try {
-                    this.storage.activeId = mapId;
-                } catch (error) {
-                    this.notify('active', this.message(error));
                 }
             });
         this.switchTask = switchTo.finally(() => {
@@ -1574,36 +1578,36 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             this.changed.next();
             return false;
         }
-        this.trayVisible = false;
-        this.changed.next();
         return true;
+    }
+
+    /** Finalize only the outgoing session. An in-progress switch already owns the next activation. */
+    private async releaseSession(switching: boolean): Promise<void> {
+        this.fieldEditor?.cancel();
+        await this.workspaceSession?.leave(switching);
+        if (!switching) this.trayVisible = false;
+        this.activate('');
     }
 
     /** Close a workspace through one domain boundary shared by UI and automation. */
     async releaseWorkspace(doc = this.activeDocument): Promise<void> {
-        if (!doc || this.activeDocument !== doc) return;
+        if (this.activeDocument !== doc || this.switching) return;
+        if (!doc) {
+            await this.releaseSession(false);
+            return;
+        }
         if (this.needsDecision(doc)) throw new Error('Save or discard this drawing before closing it.');
-        const closeInput = doc.closeInput;
         await doc.stopInput?.();
         await doc.mutation;
         await doc.pending;
-        this.fieldEditor?.cancel();
-        this.selection.clear();
-        this.trayVisible = false;
+        if (this.activeDocument !== doc) return;
         if (!doc.saved) {
-            if (!(await this.discard(doc))) return;
-        } else {
-            if (!(await this.leaveEditor())) return;
+            // Removing the active source owns the corresponding session release.
+            await this.discard(doc);
+        } else if (await this.leaveEditor()) {
             this.detachSession(doc);
-            this.activate('');
-            try {
-                this.storage.activeId = '';
-            } catch (error) {
-                this.notify('active', this.message(error));
-            }
+            await this.releaseSession(false);
         }
-        await closeInput?.();
-        this.changed.next();
     }
 
     /** Discard is a single-document operation for the active document. */
@@ -1627,7 +1631,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             if (this.documents.has(doc.mapId)) this.persist(doc);
             this.finishSave();
             this.closeAfterSave = false;
-            this.trayVisible = false;
             return true;
         } finally {
             this.workspaceBusy = undefined;

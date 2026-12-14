@@ -13,7 +13,7 @@ for(const space of ['2D','3D'])test(`edits point, freehand and ellipse through t
     const a={x:bounds.x+bounds.width*.23,y:bounds.y+bounds.height*.57};
     const metrics=toolbar.getByTestId('drawing-measurements-toggle');if(await metrics.getAttribute('aria-pressed')!=='true')await metrics.click();
     for(const [index,mode] of ['point','pen','ellipse'].entries()){
-        const x=a.x+index*220,y=a.y-(mode==='ellipse'?220:0);
+        const x=a.x+index*180,y=a.y-(mode==='ellipse'?100:0);
         await toolbar.getByTestId('drawing-tool-'+mode).click();
         await expect(toolbar.getByTestId('drawing-tool-'+mode)).toHaveAttribute('aria-pressed','true');
         if(mode==='pen'){
@@ -69,6 +69,7 @@ test('anchors toolbar settings and persists the scale beside mirrored projection
         expect((await panel.boundingBox())!.y-(await button.boundingBox())!.y-(await button.boundingBox())!.height).toBeLessThanOrEqual(10);
         await page.keyboard.press('Escape');
     }
+    await page.getByRole('button',{name:'Undock drawing toolbar'}).click();
     const grip=(await page.getByTestId('drawing-toolbar-grip').boundingBox())!;
     await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down();
     await page.mouse.move(grip.x+grip.width/2,850,{steps:8});await page.mouse.up();

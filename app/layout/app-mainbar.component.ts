@@ -23,12 +23,6 @@ import {
 } from "./layout.model";
 import { LayoutService } from "./layout.service";
 import { MapDataService } from '../mapdata/mapdata.service';
-import {
-    VIEW_SYNC_LAYERS,
-    VIEW_SYNC_MOVEMENT,
-    VIEW_SYNC_POSITION,
-    VIEW_SYNC_PROJECTION
-} from "../mapview/mapview.model";
 import { MapViewService } from '../mapview/mapview.service';
 import { MapViewState } from "../mapview/mapview.state";
 import { SearchState } from "../search/search.state";
@@ -95,12 +89,30 @@ interface StyleSheetMenuNode {
                 </a>
             </ng-template>
             <ng-template #end>
-                <div style="display: flex; flex-direction: row; gap: 0; align-items: center">
+                <div class="main-bar-end" [class.split]="viewSettings.numViews > 1">
+                    @if (!environment.visualizationOnly) {
+                        <drawing-toolbar />
+                    }
                     <viewer-action-status></viewer-action-status>
                     <diagnostics-indicator></diagnostics-indicator>
                 </div>
             </ng-template>
         </p-menubar>
+        @if (!environment.visualizationOnly && viewSettings.numViews > 1) {
+            <p-buttonGroup class="viewsync-select" data-testid="viewsync-select">
+                @for (option of viewSettings.syncOptions; track option.code) {
+                    <p-toggleButton onIcon="" offIcon=""
+                                    [ngModel]="viewSettings.viewSync.includes(option.code)"
+                                    [ngClass]="{'green': viewSettings.viewSync.includes(option.code)}"
+                                    (ngModelChange)="toggleSyncOption(option.code)"
+                                    onLabel="" offLabel="" pTooltip="{{option.tooltip}}" [ariaLabel]="'Sync ' + option.name" tooltipPosition="left">
+                        <ng-template #icon>
+                            <span class="material-symbols-outlined">{{ option.icon }}</span>
+                        </ng-template>
+                    </p-toggleButton>
+                }
+            </p-buttonGroup>
+        }
         <input #searchJsonImportInput
                type="file"
                accept=".json,application/json"
@@ -168,6 +180,8 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
         public readonly layout: LayoutService,
         public readonly viewSettings: MapViewState,
         public readonly searchService: SearchState) {
+        if (this.drawingDocuments.restoring)
+            void this.drawingDocuments.whenReady().then(() => this.rebuildMenuItems());
         this.setupMobileMenuTracking();
         this.initializeViewerLayoutMobileState();
         this.rebuildMenuItems();
@@ -536,7 +550,7 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
                 icon: 'folder_open',
             items: [
                     {
-                        name: 'New drawing / measurement', icon: 'draw', command: () => this.drawingTools.newDocument()
+                        name: 'New drawing / measurement', icon: 'draw', disabled: this.drawingDocuments.restoring, command: () => this.drawingTools.newDocument()
                     },
                     {
                         name: 'Import GeoJSON / coordinates file', icon: 'upload_file', command: () => this.drawingDocuments.beginImport()
@@ -623,28 +637,10 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
                     {
                         name: 'Sync Views',
                         icon: 'sync',
-                        items: [
-                            {
-                                name: "Position",
-                                icon: "location_on",
-                                command: () => { this.toggleSyncOption(VIEW_SYNC_POSITION); }
-                            },
-                            {
-                                name: "Movement",
-                                icon: "drag_pan",
-                                command: () => { this.toggleSyncOption(VIEW_SYNC_MOVEMENT); }
-                            },
-                            {
-                                name: "Projection",
-                                icon: "3d_rotation",
-                                command: () => { this.toggleSyncOption(VIEW_SYNC_PROJECTION); }
-                            },
-                            {
-                                name: "Layers",
-                                icon: "layers",
-                                command: () => { this.toggleSyncOption(VIEW_SYNC_LAYERS); }
-                            }
-                        ]
+                        items: this.viewSettings.syncOptions.map(({name, icon, code}) => ({
+                            name, icon, syncCode: code,
+                            command: () => this.toggleSyncOption(code)
+                        }))
                     }
                 ]
             },
@@ -801,7 +797,7 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
     }
 
     /** Toggles one synchronized-view option and mirrors the change into state. */
-    private toggleSyncOption(code: string): void {
+    protected toggleSyncOption(code: string): void {
         const nextSelection = this.viewSettings.viewSync.includes(code)
             ? this.viewSettings.viewSync.filter(currentCode => currentCode !== code)
             : [...this.viewSettings.viewSync, code];
@@ -810,18 +806,6 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
 
     /** Returns whether a menu item corresponds to an active synchronized-view option. */
     protected isSyncViewOptionActive(item: MenuItem): boolean {
-        const itemName = item['name'];
-        switch (itemName) {
-            case 'Position':
-                return this.viewSettings.viewSync.includes(VIEW_SYNC_POSITION);
-            case 'Movement':
-                return this.viewSettings.viewSync.includes(VIEW_SYNC_MOVEMENT);
-            case 'Projection':
-                return this.viewSettings.viewSync.includes(VIEW_SYNC_PROJECTION);
-            case 'Layers':
-                return this.viewSettings.viewSync.includes(VIEW_SYNC_LAYERS);
-            default:
-                return false;
-        }
+        return !!item['syncCode'] && this.viewSettings.viewSync.includes(item['syncCode']);
     }
 }

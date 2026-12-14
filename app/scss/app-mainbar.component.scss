@@ -1,3 +1,12 @@
+// Shared by floating notifications and the viewer controls below the bar.
+:root {
+  --main-bar-height: 2.25rem;
+  --main-bar-clearance: calc(var(--main-bar-height) + 0.15rem + 8px);
+  @media (max-width: 56em) {
+    --main-bar-height: 3.1rem;
+  }
+}
+
 main-bar {
   position: absolute;
   top: 0.15em;
@@ -8,6 +17,78 @@ main-bar {
   align-items: center;
   width: 100%;
 
+  .viewsync-select {
+    position: absolute;
+    right: 0.25em;
+    top: calc(100% + 8px);
+    max-height: calc(100dvh - var(--main-bar-clearance) - 8px);
+    overflow: auto;
+    .p-buttongroup {
+      display: inline-flex;
+      flex-direction: column;
+    }
+    z-index: 110;
+    opacity: 0.75;
+
+    &:hover {
+      opacity: 1;
+    }
+
+    .p-buttongroup > .p-togglebutton {
+      border-radius: 0;
+      padding: 0;
+
+      &:first-child {
+        border-top-left-radius: var(--p-togglebutton-border-radius) !important;
+        border-top-right-radius: var(--p-togglebutton-border-radius) !important;
+      }
+
+      &:last-child {
+        border-bottom-left-radius: var(--p-togglebutton-border-radius) !important;
+        border-bottom-right-radius: var(--p-togglebutton-border-radius) !important;
+      }
+
+      .p-togglebutton-content {
+        gap: 0.25em;
+        padding: 0.25em;
+
+        .p-togglebutton-label {
+          display: none;
+        }
+
+        .material-symbols-outlined {
+          font-size: 1.25em;
+        }
+      }
+    }
+
+    .p-buttongroup > .green {
+      .p-togglebutton-content {
+        background: var(--p-button-success-background) !important;
+      }
+
+      .material-symbols-outlined {
+        color: var(--p-button-success-color) !important;
+      }
+    }
+  }
+
+  .p-menubar-end, .main-bar-end {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+  }
+  .main-bar-end {
+    justify-content: flex-end;
+    viewer-action-status, diagnostics-indicator { flex: none; }
+    &.split diagnostics-indicator { min-width: 2.75em; }
+  }
+  .main-bar.drawing-drop-target {
+    outline: 2px dashed var(--p-primary-color);
+    outline-offset: -2px;
+  }
+
   .maps-button {
     button {
       height: 2.25em;
@@ -17,7 +98,7 @@ main-bar {
 
   .main-bar {
     width: calc(100% - 2.75em);
-    height: 2.25em;
+    height: var(--main-bar-height);
     padding: 0 !important;
 
     .p-menubar-root-list {
@@ -88,6 +169,9 @@ main-bar {
   }
 
   &.main-bar-mobile-layout {
+    &:not(.main-bar-viewport-mobile-layout) .p-menubar-end {
+      margin-left: min(15.5em, 45%);
+    }
     .omnibar-wrapper {
       left: 5em;
     }
@@ -129,7 +213,15 @@ main-bar {
   &.main-bar-viewport-mobile-layout {
     top: 0 !important;
     left: 0 !important;
+    height: var(--main-bar-height);
     --main-bar-status-width: 4em;
+    --drawing-slot: 36px;
+    &:has(drawing-toolbar.floating) { --drawing-slot: 0px; }
+    .p-menubar-end { flex: none; margin-left: auto; }
+    // Even without a badge the status column leaves room for the vertical map controls.
+    diagnostics-indicator { min-width: 2.75em; }
+    .diagnostics-indicator { justify-content: center; }
+    drawing-toolbar { flex: 0 0 var(--drawing-slot); }
 
     // The optional MCP button shares the omnibar row with the diagnostics icons.
     &:has(viewer-action-status > p-button) {
@@ -140,7 +232,7 @@ main-bar {
       position: absolute;
       top: 0;
       left: 3em;
-      right: var(--main-bar-status-width);
+      right: calc(var(--main-bar-status-width) + var(--drawing-slot));
       min-width: 0;
       min-height: 3.5em;
       max-width: none;

@@ -326,6 +326,7 @@ hint: "Discover app.preferences channels for supported rendering, navigation, in
 
 Open **Edit -> Preferences** to access the main viewer preferences:
 
+- **Always show compact tray for drawing tools** under **General** keeps the [docked drawing toolbar](erdblick-drawing.md#toolbar-and-objects-tray) behind the **Drawing tools** button. By default the toolbar collapses only when it runs out of space.
 - **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in **Map display settings** edits the same browser preference.
 - **Max Tiles to Load** under **General** limits how much data the current view may page in
 - **Max Inspections** controls how many locked inspection panels can stay open

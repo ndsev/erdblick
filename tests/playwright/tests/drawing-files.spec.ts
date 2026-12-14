@@ -1,4 +1,4 @@
-import {localMapAction,openLocalDrawings,expectDrawingPoints,chooseDrawingMapAction,drawingMapRow,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
+import {revealDrawingTools,localMapAction,openLocalDrawings,expectDrawingPoints,chooseDrawingMapAction,drawingMapRow,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {openMainMenu, openLocationPreferences, resizeMapsPanel, waitForAppReady} from '../utils/ui-helpers';
 import type {Locator, Page} from '@playwright/test';
@@ -15,8 +15,7 @@ async function fileMenu(page: Page, name: string): Promise<void> {
 /** Select a shape and configure measurements through the visible toolbar controls. */
 async function selectTool(page:Page, mode:string):Promise<void>{
     const shape=mode==='area'?'polygon':['distance','angle'].includes(mode)?'polyline':mode;
-    if(!await page.getByTestId('drawing-tool-'+shape).isVisible())await page.getByRole('button',{name:'Choose drawing tool',exact:true}).click();
-    await page.getByTestId('drawing-tool-'+shape).last().click();
+    await (await revealDrawingTools(page)).getByTestId('drawing-tool-'+shape).click();
     await expect(page.getByTestId('drawing-toolbar').getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();
     if(['distance','angle','area'].includes(mode)){
         const toggle=page.getByTestId('drawing-measurements-toggle');
@@ -64,8 +63,8 @@ async function saveDialog(page: Page, name: string): Promise<void> {
 async function saveAndCloseToolbar(page: Page, name: string): Promise<void> {
     await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Save document',exact:true}).click();
     await saveDialog(page, name);
-    await page.getByTestId('drawing-toolbar-close').click();
-    await expect(page.getByTestId('drawing-toolbar')).toBeHidden();
+    await page.getByTestId('drawing-exit').click();
+    await expect(page.getByTestId('drawing-toolbar').getByTestId('drawing-exit')).toBeDisabled();
 }
 async function storedDocuments(page: Page): Promise<any[]> {
     return page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('drawingDocumentData:'))
@@ -323,6 +322,8 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().uploadCount), {timeout: 3000}).toBeGreaterThan(uploads);
     const previewMs = Date.now() - start;
     await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
+    const departure = page.getByRole('dialog', {name: 'Unsaved drawing'});
+    await departure.getByRole('button', {name: 'Discard', exact: true}).click({timeout: 120000});
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.locator('.cm-content')).toContainText('Record 0', {timeout: 120000});
     // CodeMirror virtualizes the formatted document; inspect its last records without mounting every line.
@@ -360,7 +361,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.35);
     await expectDrawingPoints(page, 2);
     await saveAndCloseToolbar(page, 'Measurement.geojson');
-    await expect(widget).toBeHidden();
+    await expect(widget.getByTestId('drawing-exit')).toBeDisabled();
     await page.getByTestId('maps-toggle').click();
     const tree = page.getByTestId('map-tree-0');
     await expect(tree.getByTestId('origin:local')).toBeVisible();
@@ -446,12 +447,14 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await expect(toolbar).toBeVisible();
     await expect(page.getByRole('dialog').filter({has: toolbar})).toHaveCount(0);
     await page.getByRole('button',{name:'Toggle Objects tray',exact:true}).click();
+    await toolbar.getByRole('button',{name:'Undock drawing toolbar'}).click();
+    await expect(toolbar.getByTestId('drawing-toolbar-grip')).toBeVisible();
     const before = (await toolbar.boundingBox())!;
     expect(before.height).toBeLessThan(160);
     // Put the toolbar at the right edge, leaving all drawing gestures unobstructed.
     const handle = (await toolbar.getByTestId('drawing-toolbar-grip').boundingBox())!;
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
-    await page.mouse.down(); await page.mouse.move(handle.x + handle.width / 2 - 480, handle.y + handle.height / 2 - 100, {steps: 12}); await page.mouse.up();
+    await page.mouse.down(); await page.mouse.move(handle.x + handle.width / 2 - 480, handle.y + handle.height / 2 + 40, {steps: 12}); await page.mouse.up();
     await expect.poll(async () => (await toolbar.boundingBox())!.x).toBeLessThan(before.x - 100);
     const colorPicker = toolbar.getByRole('button', {name: 'New object color', exact: true});
     await expect(colorPicker).toBeEnabled();
@@ -524,7 +527,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await expect(toolbar.getByTestId('drawing-tool-select')).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => window.ebDebug!.getCamera(0))).toBe(cameraBeforePen);
     await saveAndCloseToolbar(page, 'All tools.geojson');
-    await expect(toolbar).toBeHidden();
+    await expect(toolbar.getByTestId('drawing-exit')).toBeDisabled();
     const results = await storedDocuments(page);
     expect(results).toHaveLength(1);
     expect(JSON.parse(results[0].source).features).toHaveLength(7);
@@ -550,6 +553,8 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     await startDrawing(page,true);
     const toolbar = page.getByTestId('drawing-toolbar'), grip = toolbar.getByTestId('drawing-toolbar-grip');
     await page.getByRole('button',{name:'Toggle Objects tray',exact:true}).click();
+    await toolbar.getByRole('button',{name:'Undock drawing toolbar'}).click();
+    await expect(toolbar.getByTestId('drawing-toolbar-grip')).toBeVisible();
     const before = (await toolbar.boundingBox())!;
     expect(before.height).toBeLessThan(160);
     const camera = await page.evaluate(() => window.ebDebug!.getCamera(0));
@@ -601,7 +606,7 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     await expect(toolbar.getByRole('button', {name: 'Finish drawing', exact: true})).toBeVisible();
     await page.mouse.move(0, 0);
     await page.screenshot({path: testInfo.outputPath('drawing-toolbar-narrow.png')});
-    await toolbar.getByTestId('drawing-toolbar-close').click();
-    await expect(toolbar).toBeHidden();
+    await toolbar.getByTestId('drawing-exit').click();
+    await expect(toolbar.getByTestId('drawing-exit')).toBeDisabled();
     await expect(page.getByRole('dialog', {name: 'Unsaved drawing'})).toHaveCount(0);
 });

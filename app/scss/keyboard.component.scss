@@ -1,58 +1,38 @@
-keyboard-dialog {
-  .keyboard-dialog {
-    background-color: var(--p-content-background);
-    text-align: center;
-    width: 25em;
+keyboard-dialog .keyboard-dialog {
+  width: min(33rem, calc(100vw - 5rem));
+  .p-tabpanels {
+    max-height: min(60dvh, calc(100dvh - 13rem));
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-inline: 0.3rem;
   }
-
+  h4 { margin: 0.75rem 0; }
   .keyboard-list {
-    list-style-type: none;
+    list-style: none;
     padding: 0;
+    margin: 0;
 
     li {
+      display: grid;
+      grid-template-columns: minmax(0, 35%) 1fr;
+      gap: 0.75rem;
       align-items: center;
-      display: flex;
-      justify-content: space-between;
-      margin-bottom: 1em;
-
-      span {
-        background-color: var(--p-highlight-background);
-        border-radius: 0.5em;
-        color: var(--p-content-color);
-        display: inline-block;
-        font-weight: bold;
-        min-width: 4em;
-        padding: 0.5em 0.75em;
-        text-align: center;
-      }
+      margin-bottom: 0.75rem;
+      overflow-wrap: anywhere;
+      font-size: 0.9rem;
     }
   }
-
-  .control-desc {
-    color: var(--p-surface-500);
-    font-size: 0.9em;
-  }
-
-  .key {
-    background-color: #ffcc00;
-    border-radius: 0.5em;
-    color: #333;
-    font-size: 1em;
-    padding: 0.5em 0.75em;
-  }
-
   .key-multi {
     display: flex;
-    gap: 0.25em;
-
-    .key {
-      background-color: #00bcd4;
-      padding: 0.3em 0.6em;
-    }
+    flex-wrap: wrap;
+    gap: 0.25rem;
   }
-
-  .highlight {
-    background-color: #ff5722;
-    color: white;
+  kbd {
+    font: inherit;
+    font-weight: 600;
+    background: var(--p-highlight-background);
+    color: var(--p-highlight-color);
+    border-radius: 0.35rem;
+    padding: 0.25rem 0.5rem;
   }
 }

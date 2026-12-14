@@ -1,40 +1,83 @@
+$control: 32px;
+$narrow: 24px;
+$gap: 2px;
+$padding: 3px;
+$floating-padding: 4px;
+$border: 1px;
+$separator-margin: 2px;
+$separator: $border + 2 * $separator-margin;
+
+drawing-toolbar {
+  // Keep the horizontal fit measurable even while the strip is hidden or vertical.
+  // Two separators, side padding, no trailing gap and one narrower settings arrow.
+  --drawing-step: #{$control + $gap};
+  --drawing-row-extra: #{2 * ($separator + $gap + $padding) - $gap - ($control - $narrow)};
+  --drawing-float-extra: #{$narrow + $gap + 2 * ($floating-padding + $border - $padding)};
+  --drawing-control-size: #{$control};
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: $control;
+}
+
 :is(drawing-toolbar, .drawing-toolbar-popover) {
-  .drawing-dock {
+  .drawing-launcher {
+    position: absolute;
+    right: 0;
+    .session {
+      color: var(--p-highlight-color);
+      background: var(--p-highlight-background);
+    }
+  }
+  .drawing-toolbar {
+    position: absolute;
+    right: 0;
+    width: max-content;
+    color: var(--p-text-color);
+    &[hidden] { display: none; }
+    &.undocked, &.vertical {
+      position: fixed;
+      z-index: 181;
+      right: auto;
+      border: $border solid var(--p-content-border-color);
+      border-radius: 7px;
+      background: var(--p-content-background);
+      box-shadow: 0 2px 10px #0003;
+      overflow: auto;
+      overscroll-behavior: contain;
+      .tool-strip { padding: $floating-padding; }
+    }
+    &.undocked {
+      .tool-strip { flex-wrap: wrap; }
+    }
+    &.vertical {
+      .tool-strip { flex-direction: column; }
+      .separator {
+        width: 22px;
+        height: 1px;
+        border: none;
+        background: var(--p-content-border-color);
+        margin: $separator-margin 0;
+      }
+    }
+  }
+  drawing-tray {
     position: fixed;
     z-index: 180;
-    right: 8px;
-    top: 48px;
     width: max-content;
     color: var(--p-text-color);
   }
-  .drawing-toolbar {
-    margin-left: auto;
-    width: max-content;
-    min-width: min(490px, 100%);
-    max-width: 100%;
-    border: 1px solid var(--p-content-border-color);
-    border-radius: 7px;
-    background: var(--p-content-background);
-    box-shadow: 0 2px 10px #0003;
-  }
-  drawing-tray {
-    margin-top: 8px;
-  }
   .tool-strip {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    padding: 4px;
-    gap: 2px;
-  }
-  .compact .tool-strip {
-    gap: 1px;
-  }
-  .compact .separator {
-    display: none;
+    gap: $gap;
+    padding-inline: $padding;
   }
   // Share the dock controls without affecting the tray footer or popovers.
-  :where(.tool-strip, .objects-tray > header, .tray-row) button {
+  :where(.drawing-launcher, .tool-strip, .objects-tray > header, .tray-row) button {
     display: grid;
     place-items: center;
     flex: none;
@@ -67,7 +110,7 @@
     }
   }
   .tool-strip .grip {
-    width: 24px;
+    width: $narrow;
     cursor: grab;
     touch-action: none;
     color: var(--p-text-muted-color);
@@ -76,19 +119,17 @@
     cursor: grabbing;
   }
   .drawing-toolbar .material-symbols-outlined,
+  .drawing-launcher .material-symbols-outlined,
   .tool-options .material-symbols-outlined {
     font-size: 16px;
   }
   .separator {
     height: 22px;
-    border-left: 1px solid var(--p-content-border-color);
-    margin: 0 2px;
-  }
-  .tool-strip [data-focus="options"] {
-    margin-left: auto;
+    border-left: $border solid var(--p-content-border-color);
+    margin: 0 $separator-margin;
   }
   .tool-strip .settings-arrow {
-    width: 24px;
+    width: $narrow;
   }
   .color-swatch {
     display: block;
@@ -96,10 +137,6 @@
     height: 22px;
     border: 1px solid var(--p-content-border-color);
     border-radius: 4px;
-  }
-  .tool-choices {
-    display: flex;
-    flex-direction: column;
   }
   .tool-options p-colorpicker {
     display: block;
@@ -142,10 +179,5 @@
     border-radius: 5px;
     margin: 0.75rem 0;
     padding: 0.5rem;
-  }
-  .drawing-dock.docking {
-    outline: 2px dashed var(--p-primary-color);
-    outline-offset: 4px;
-    border-radius: 7px;
   }
 }

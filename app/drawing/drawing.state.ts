@@ -11,6 +11,7 @@ export class DrawingState {
     readonly snapGeometry;
     readonly editingPopovers;
     readonly unit;
+    readonly compactToolbar;
     readonly toolbarPosition;
     readonly traySize;
     readonly trayCollapsed;
@@ -27,6 +28,10 @@ export class DrawingState {
             schema: drawingUnitSchema, configDefault: true, snapshotPersist: true});
         this.trayCollapsed = state.registerState<boolean>({name:'drawingTrayCollapsed',defaultValue:false,schema:Boolish,snapshotPersist:false,configDefault:false});
         this.traySize = state.registerState<{width:number;height:number}>({name:'drawingTraySize',defaultValue:{width:420,height:320},schema:z.object({width:z.number().min(280).max(1600),height:z.number().min(160).max(1200)}),snapshotPersist:false,configDefault:false});
+        this.compactToolbar = state.registerState<boolean>({
+            name: 'drawingCompactToolbar', defaultValue: false, schema: Boolish,
+            configDefault: false, snapshotPersist: false
+        });
         this.toolbarPosition = state.registerState<{left: number; top: number} | null>({
             name: 'drawingToolbarPosition', defaultValue: null,
             schema: z.object({left: z.number().finite(), top: z.number().finite()}).nullable(),

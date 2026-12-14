@@ -51,12 +51,11 @@ test('renames the tray title inline and prefills the first save without publishi
     for (const x of [.15, .25]) await page.mouse.click(canvas.x + x * canvas.width, canvas.y + .5 * canvas.height);
     await expectDrawingPoints(page, 2);
     const strip = toolbar.getByRole('toolbar');
-    await expect(strip.getByRole('button', {name: /undo/i})).toHaveCount(0);
+    await expect(strip.getByRole('button', {name: /\bundo\b/i})).toHaveCount(0);
     await expect(tray.getByRole('button', {name: 'Undo drawing edit'})).toBeEnabled();
-    const actions = strip.locator('button').last();
-    await expect(actions).toHaveAccessibleName('Close drawing toolbar');
-    await expect(strip.locator('button').nth(-2)).toHaveAccessibleName('Discard current object');
-    await expect(strip.locator('button').nth(-3)).toHaveAccessibleName('Finish drawing');
+    const actions = ['Undock drawing toolbar', 'Hide Objects tray', 'Exit drawing mode', 'Discard current object', 'Finish drawing'];
+    for (const [index, label] of actions.entries())
+        await expect(strip.locator('button').nth(-index - 1)).toHaveAccessibleName(label);
     await strip.getByRole('button', {name: 'Finish drawing'}).click();
     const current = async () => (await action(page, 'list')).documents.find((doc: any) => doc.mapId === id);
     expect(await current()).toMatchObject({name: 'Untitled survey', saved: false});
@@ -138,8 +137,9 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect(tray.locator('.tray-target')).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
     const menu = page.getByTestId('drawing-options');
-    await expect(menu.getByRole('menuitem')).toHaveCount(5);
-    await menu.getByRole('menuitem',{name:'Hide Objects tray',exact:true}).click();
+    await expect(menu.getByRole('menuitem')).toHaveCount(3);
+    await page.keyboard.press('Escape');
+    await toolbar.getByRole('button',{name:'Hide Objects tray',exact:true}).click();
     await expect(tray).toHaveCount(0);await expect(toolbar).not.toContainText('Measured survey');
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
     await page.reload();await waitForAppReady(page);

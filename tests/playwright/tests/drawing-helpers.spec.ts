@@ -41,7 +41,7 @@ test('remembers the editing popover preference across reload and new drawings wh
     await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
     await page.reload();await waitForAppReady(page);
     expect((await action(page,'state')).editingPopovers).toBe(false);
-    await startDrawing(page);
+    await startDrawing(page, false, 'Earlier drawing');
     expect((await action(page,'state')).editingPopovers).toBe(false);
     const bounds=(await f.canvas.boundingBox())!;
     await page.mouse.click(bounds.x+bounds.width*.25,bounds.y+bounds.height*.6);

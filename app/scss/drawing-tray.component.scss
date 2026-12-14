@@ -2,14 +2,10 @@ drawing-tray {
   display: block;
   max-width: 100%;
   .objects-tray {
-    margin-left: auto;
-  }
-  .objects-tray {
     position: relative;
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    min-width: min(280px, 100%);
     min-height: min(160px, var(--tray-max-height, 60vh));
     max-width: 100%;
     max-height: var(--tray-max-height, 60vh);
@@ -36,6 +32,7 @@ drawing-tray {
   header {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.25rem;
     padding: 0.2rem;
   }
@@ -43,7 +40,7 @@ drawing-tray {
     display: flex;
     align-items: center;
     gap: 0.25rem;
-    flex: 1;
+    flex: 1 1 100px;
     min-width: 0;
     strong {
       overflow: hidden;

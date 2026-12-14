@@ -9,86 +9,39 @@ import { DialogStackService } from '../layout/dialog-stack.service';
     selector: 'keyboard-dialog',
     template: `
         <app-dialog header="Keyboard Controls" [(visible)]="dialogVisible" [position]="'center'"
-                  [resizable]="false" [modal]="false" [draggable]="true" class="pref-dialog"
+                  [resizable]="false" [modal]="false" [closeOnEscape]="false" [draggable]="true" class="pref-dialog"
                   [persistLayout]="true" [layoutId]="dialogLayoutId"
                   #keyboardDialog (onShow)="onDialogShow()">
             <div class="keyboard-dialog">
-                <ul class="keyboard-list">
-                    <li>
-                        <div class="key-multi">
-                            <span class="key highlight">Ctrl</span>
-                            <span class="key">K</span>
-                        </div>
-                        <div class="control-desc">Open Search</div>
-                    </li>
-                    <li>
-                        <div class="key-multi">
-                            <span class="key highlight">Ctrl</span>
-                            <span class="key">J</span>
-                        </div>
-                        <div class="control-desc">Zoom to Focused Inspection</div>
-                    </li>
-                    <li>
-                        <span class="key">M</span>
-                        <div class="control-desc">Open Maps & Styles Panel</div>
-                    </li>
-                    <li>
-                        <span class="key">W</span>
-                        <div class="control-desc">Move Camera Up</div>
-                    </li>
-                    <li>
-                        <span class="key">A</span>
-                        <div class="control-desc">Move Camera Left</div>
-                    </li>
-                    <li>
-                        <span class="key">S</span>
-                        <div class="control-desc">Move Camera Down</div>
-                    </li>
-                    <li>
-                        <span class="key">D</span>
-                        <div class="control-desc">Move Camera Right</div>
-                    </li>
-                    <li>
-                        <span class="key">Q</span>
-                        <div class="control-desc">Zoom In</div>
-                    </li>
-                    <li>
-                        <span class="key">E</span>
-                        <div class="control-desc">Zoom Out</div>
-                    </li>
-                    <li>
-                        <span class="key">R</span>
-                        <div class="control-desc">Reset Camera Orientation</div>
-                    </li>
-                    <li>
-                        <div class="key-multi">
-                            <span class="key highlight">Ctrl</span>
-                            <span class="key">X</span>
-                        </div>
-                        <div class="control-desc">Open Viewport Statistics</div>
-                    </li>
-                    <li>
-                        <div class="key-multi">
-                            <span class="key highlight">Ctrl</span>
-                            <span class="key">Left <-</span>
-                        </div>
-                        <div class="control-desc">Cycle through Viewers to the left</div>
-                    </li>
-                    <li>
-                        <div class="key-multi">
-                            <span class="key highlight">Ctrl</span>
-                            <span class="key">Right -></span>
-                        </div>
-                        <div class="control-desc">Cycle through Viewers to the right</div>
-                    </li>
-                    <li>
-                        <div class="key-multi">
-                            <span class="key highlight">Ctrl</span>
-                            <span class="key">Left Click</span>
-                        </div>
-                        <div class="control-desc">Open inspection and lock it immediately</div>
-                    </li>
-                </ul>
+                <p-tabs [(value)]="activeTab">
+                    <p-tablist>
+                        @for (tab of shortcuts; track tab.name) {
+                            <!-- PrimeNG tabs stop keydown propagation before the dialog stack sees Escape. -->
+                            <p-tab [value]="tab.name" (keydown.escape)="close()">{{tab.name}}</p-tab>
+                        }
+                    </p-tablist>
+                    <p-tabpanels>
+                        @for (tab of shortcuts; track tab.name) {
+                            <p-tabpanel [value]="tab.name">
+                                @for (group of tab.groups; track group.name) {
+                                    @if (group.name) { <h4>{{group.name}}</h4> }
+                                    <ul class="keyboard-list">
+                                        @for (hint of group.hints; track hint[1]) {
+                                            <li>
+                                                <div class="key-multi">
+                                                    @for (key of hint[0].split(' + '); track $index) {
+                                                        <kbd>{{key}}</kbd>
+                                                    }
+                                                </div>
+                                                <span class="control-desc">{{hint[1]}}</span>
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+                            </p-tabpanel>
+                        }
+                    </p-tabpanels>
+                </p-tabs>
             </div>
             <p-button (click)="close()" label="Close" icon="pi pi-times"></p-button>
         </app-dialog>
@@ -97,6 +50,62 @@ import { DialogStackService } from '../layout/dialog-stack.service';
 })
 /** Static keyboard shortcut reference dialog. */
 export class KeyboardComponent {
+    activeTab = 'General';
+    readonly shortcuts = [
+        {name: 'General', groups: [
+            {name: '', hints: [
+                ['Ctrl + K', 'Open Search'],
+                ['Ctrl + J', 'Zoom to Focused Inspection'],
+                ['M', 'Open Maps & Styles Panel'],
+                ['W', 'Move Camera Up'],
+                ['A', 'Move Camera Left'],
+                ['S', 'Move Camera Down'],
+                ['D', 'Move Camera Right'],
+                ['Q', 'Zoom In'],
+                ['E', 'Zoom Out'],
+                ['R', 'Reset Camera Orientation'],
+                ['Ctrl + X', 'Open Viewport Statistics'],
+                ['Ctrl + Left <-', 'Cycle through Viewers to the left'],
+                ['Ctrl + Right ->', 'Cycle through Viewers to the right'],
+                ['Ctrl + Left Click', 'Open inspection and lock it immediately']
+            ]}
+        ]},
+        {name: 'Drawing', groups: [
+            {name: 'On the map', hints: [
+                ['Shift', 'Hold to constrain direction to 45° steps. Geometry snaps take priority.'],
+                ['Backspace', 'Remove the last placed position. Repeat to remove earlier positions.'],
+                ['Esc', 'Stop placement without adding the cursor point.']
+            ]},
+            {name: 'Selection and editing', hints: [
+                ['Enter', 'Edit the selection or reopen its helper when enabled.'],
+                ['Delete', 'Remove the focused vertex when allowed.'],
+                ['Esc', 'Cancel the current edit, dismiss the helper, then leave editing, one step per press.'],
+                ['Enter / Esc', 'Apply or cancel a label or changes in the helper.']
+            ]},
+            {name: 'History outside text fields and the GeoJSON editor', hints: [
+                ['Ctrl/Cmd + Z', 'Undo.'],
+                ['Ctrl/Cmd + Y', 'Redo. Ctrl/Cmd + Shift + Z also works.']
+            ]},
+            {name: 'Toolbar', hints: [
+                ['Tab', 'Enter or leave the toolbar.'],
+                ['← / →', 'Move between tools. Use ↑ / ↓ in the vertical toolbar.'],
+                ['Home / End', 'Go to the first or last available tool.'],
+                ['Enter / Space', 'Activate the focused control.'],
+                ['Esc', 'Close the innermost open settings or toolbar.']
+            ]},
+            {name: 'Floating grip and helper header', hints: [
+                ['Alt + Arrows', 'Move by 10 px. Hold Shift to move by 40 px.'],
+                ['Esc', 'Cancel a helper drag.']
+            ]},
+            {name: 'Objects tray', hints: [
+                ['↑ / ↓', 'Move between rows. Home and End jump to the first and last.'],
+                ['Space', 'Select the focused object.'],
+                ['Enter', 'Select the object or edit the selected object.'],
+                ['F2', 'Rename the focused object. Enter saves and Esc cancels.'],
+                ['Arrows', 'Resize by 20 px on the resize handle.']
+            ]}
+        ]}
+    ];
     readonly dialogLayoutId = KEYBOARD_DIALOG_LAYOUT_ID;
 
     @ViewChild('keyboardDialog') keyboardDialog?: AppDialogComponent;
@@ -115,6 +124,7 @@ export class KeyboardComponent {
 
     /** Promotes the keyboard-help dialog above other overlays. */
     onDialogShow() {
+        this.activeTab = 'General';
         this.dialogStack.bringToFront(this.keyboardDialog);
     }
 

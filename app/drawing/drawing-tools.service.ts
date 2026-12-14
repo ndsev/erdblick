@@ -11,7 +11,7 @@ import {
     drawingCoordinateSchema
 } from './drawing-action.util';
 import {z} from 'zod';
-import {boundedCollection} from '../action/action.model';
+import {boundedCollection, rejectAction} from '../action/action.model';
 import type {AppActionContributor, AppActionRegistration} from '../action/action-contributor.model';
 import {Injectable, OnDestroy, Optional} from '@angular/core';
 import {Subject, Subscription} from 'rxjs';
@@ -24,9 +24,9 @@ import {DrawingState} from './drawing.state';
 import type {DrawingInputHistory} from './drawing-history.model';
 import {
     DRAWING_UNITS,
+    placementTool,
     DrawingUnit,
     EMPTY_DRAWING,
-    UNTITLED_DRAWING,
     DrawingTool,
     DrawingPosition,
     DrawingHandle,
@@ -96,7 +96,13 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     readonly helpers: DrawingHelpersController;
     readonly changed = new Subject<void>();
     readonly readoutChanged = new Subject<void>();
-    visible = false;
+    readonly surfacesChanged = new Subject<void>();
+    workspaceOpen = false;
+    toolChoice?: {
+        previous: string;
+        requested: string;
+        resolve(answer: 'resume' | 'discard' | 'cancel'): void;
+    };
     active = false;
     clearing = false;
     get viewId(): string {
@@ -254,6 +260,13 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         private readonly viewState: MapViewState,
         @Optional() private readonly inspection?: InspectionSelectionService
     ) {
+        docs.workspaceSession = {
+            enter: () => this.enterWorkspace(),
+            leave: switching => (this.closing ??= this.closeMeasurement(switching).finally(() => {
+                this.closing = undefined;
+            }))
+        };
+        if (docs.activeId) this.enterWorkspace();
         this.helpers = new DrawingHelpersController(docs, () => state.editingPopovers.value);
         this.subscriptions.add(this.helpers.highlightChanged.subscribe(() => views.drawingChanged.next()));
         this.previousBasis = this.measurementBasis;
@@ -380,25 +393,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         );
         this.subscriptions.add(
             docs.changed.subscribe(() => {
-                if (this.committedId && docs.activeId && docs.activeId !== this.committedId) {
-                    this.committedId = undefined;
-                    this.objectId = undefined;
-                    this.points = [];
-                    this.curves = {};
-                    this.continuedAuthor = undefined;
-                    this.continuation = undefined;
-                    this.placementMeasurementsEnabled = undefined;
-                    this.handles = [];
-                    this.committedText = '';
-                }
-                if (
-                    this.editing &&
-                    (!docs.documents.has(this.editing.mapId) || docs.activeId !== this.editing.mapId)
-                ) {
-                    this.cancelGesture();
-                    this.editing = undefined;
-                    this.handles = [];
-                }
                 if (
                     this.editing &&
                     !this.editGesture &&
@@ -447,7 +441,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     ): Promise<boolean> {
         const edit =
             this.active &&
-            this.visible &&
+            this.workspaceOpen &&
             this.compatibleView &&
             this.mode === 'select' &&
             viewId === this.viewId;
@@ -505,7 +499,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** Reveal the selected row using the existing tray layout, without entering an edit tool. */
     private async revealInTray(mapId: string, id: string): Promise<void> {
-        this.visible = true;
         this.state.trayCollapsed.next(false);
         await this.docs.revealInTray(mapId, id);
         this.changed.next();
@@ -569,8 +562,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (epoch !== this.inputEpoch || this.destroyed) return;
         this.mode = 'select';
         this.editing = {mapId, object, fieldsOnly: options.fieldsOnly, readOnly: options.active === false};
-        this.visible = true;
-        this.docs.trayVisible = true;
+        this.enterWorkspace();
         const doc = this.docs.documents.get(mapId);
         if (doc) this.bindDocumentInput(doc);
         this.active = options.active !== false && this.compatibleView;
@@ -745,7 +737,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.active = this.compatibleView;
             this.editing.readOnly = false;
             this.mode = 'select';
-            this.visible = true;
+            this.enterWorkspace();
         }
         if (this.active) {
             this.helpers.openSelection();
@@ -946,7 +938,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
 
     registerActions(actions: AppActionRegistration): void {
-        actions = drawingActions(actions);
+        actions = drawingActions(actions, this.docs);
         actions.registerAction(
             {
                 name: 'viewer_drawing_state',
@@ -1047,10 +1039,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         this.docs.requireResolvedSwitch(input.mapId);
                         await this.docs.openTray(input.mapId);
                     }
-                    this.docs.trayVisible = input.action !== 'hide';
-                    if (input.action !== 'hide') this.state.trayCollapsed.next(input.action === 'collapse');
-                    if (input.action !== 'show') this.highlight('');
-                    this.docs.changed.next();
+                    this.setTray(input.action !== 'hide', input.action === 'hide' ? undefined : input.action === 'collapse');
                 }
                 if (input.action !== 'read') this.changed.next();
                 const selection = this.docs.selection.primary;
@@ -1115,6 +1104,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 const abort = () => this.finish(true, true);
                 signal?.addEventListener('abort', abort, {once: true});
                 try {
+                    if (this.transition || this.closing)
+                        rejectAction('Finish the current drawing action before switching tools.', 'busy', 'document_busy');
                     let resolvedPosition: DrawingPosition | undefined;
                     if (
                         ['point', 'preview', 'backspace', 'clear', 'new', 'bend', 'resolve'].includes(
@@ -1178,14 +1169,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         input.viewId ?? (this.viewId || this.viewState.viewIdAt(this.viewState.focusedView));
                     if (!this.viewState.viewIds.includes(target))
                         throw new Error('Specify an existing viewId.');
-                    if (
-                        input.mode &&
-                        input.mode !== 'select' &&
-                        input.mode !== this.mode &&
-                        this.points.length &&
-                        !this.completeShape
-                    )
-                        throw new Error('Finish or clear the incomplete object before switching tools.');
+                    if (input.mode) this.checkTool(input.mode);
                     if (input.viewId && target !== this.viewId)
                         this.viewState.focusedViewIdState.next(target);
                     if (input.mode) await this.select(input.mode);
@@ -1204,7 +1188,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         if (this.annotationPrompt && input.annotation.trim())
                             this.completeAnnotation(input.annotation);
                     }
-                    if (input.action === 'start' && input.mode !== 'select') this.start();
+                    if (input.action === 'start' && !input.mode) this.start();
                     if (input.action === 'finish') await this.pause();
                     if (input.action === 'done') {
                         this.doneEditing();
@@ -1225,7 +1209,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         await this.beginCurve(input.segment, false, signal);
                     }
                     if (input.action === 'new') {
-                        if (this.points.length && !this.completeShape)
+                        if (this.unfinishedMode)
                             throw new Error('Finish or clear the incomplete object before starting another.');
                         await this.newDrawing();
                     }
@@ -1296,7 +1280,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             snap: this.snapGeometry,
             mode: this.mode,
             interaction: this.interaction,
-            visible: this.visible,
+            visible: this.workspaceOpen,
             editingPopovers: this.state.editingPopovers.value,
             color: this.color,
             unit: this.measurementUnit,
@@ -1339,12 +1323,30 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         );
     }
 
-    /** Open the palette and resume incomplete input in the focused view. */
+    /** Enter once, so changing tools cannot undo an explicit tray hide. */
+    private enterWorkspace(): void {
+        if (this.workspaceOpen) return;
+        this.workspaceOpen = true;
+        this.docs.trayVisible = true;
+        this.changed.next();
+    }
+
+    /** Header folding and visibility are independent. Automation can request both explicitly. */
+    setTray(visible: boolean, collapsed?: boolean): void {
+        this.docs.trayVisible = this.workspaceOpen && visible;
+        if (collapsed !== undefined) this.state.trayCollapsed.next(collapsed);
+        if (!visible || collapsed) this.highlight('');
+        this.docs.changed.next();
+    }
+
+    /** Resume incomplete input in the focused view. */
     start(): void {
         if (this.clearing || this.destroyed) return;
         const epoch = ++this.inputEpoch;
-        this.visible = true;
-        this.docs.trayVisible = true;
+        const alreadyOpen = this.workspaceOpen;
+        this.enterWorkspace();
+        const pending = this.docs.activeDocument?.pendingObject;
+        if (pending && !this.points.length && !this.editing) this.mode = pending.mode;
         this.active = this.mode !== 'select' && this.canResume;
         if (this.active && this.editing) this.editing.readOnly = false;
         if (this.compatibleView) this.docs.notify('view', '');
@@ -1355,7 +1357,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     if (epoch === this.inputEpoch && this.active && !this.destroyed) this.recoverPending();
                 })
                 .catch(error => {
-                    if (epoch === this.inputEpoch && !this.destroyed) this.fail(error);
+                    if (epoch === this.inputEpoch && !this.destroyed) {
+                        this.active = false;
+                        if (!alreadyOpen && !this.docs.activeId) {
+                            this.workspaceOpen = false;
+                            this.docs.trayVisible = false;
+                        }
+                        this.fail(error);
+                    }
                 });
         this.changed.next();
     }
@@ -1363,14 +1372,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (this.committedId && this.docs.documents.has(this.committedId)) return Promise.resolve();
         return (this.starting ??= (async () => {
             let doc = this.docs.documents.get(this.docs.activeId);
-            if (!doc || this.docs.activeId !== doc.mapId) {
-                doc = await this.docs.create('geojson', UNTITLED_DRAWING, EMPTY_DRAWING, false, {
-                    openEditor: false,
-                    implicit: true
-                });
-                await this.docs.openTray(doc.mapId);
-            }
-            this.committedId = doc.mapId;
+            if (!doc) doc = await this.docs.newDocument();
             this.bindDocumentInput(doc);
         })().finally(() => {
             this.starting = undefined;
@@ -1379,8 +1381,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     private recoverPending(): void {
         const pending = this.docs.documents.get(this.committedId ?? '')?.pendingObject;
-        if (!pending || this.points.length) return;
-        this.mode = pending.mode;
+        if (!pending || pending.mode !== this.mode || this.points.length) return;
         this.color = pending.color;
         this.objectIdentity = pending.identity;
         const author = pending.authoring as unknown as DrawingAuthoring;
@@ -1426,46 +1427,99 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.docs.persist(doc);
     }
 
-    /** A tool switch retains finished objects in the same working document. */
-    select(mode: DrawingTool): Promise<void> {
-        return (this.transition ??= this.selectMode(mode).finally(() => {
+    /** A recovered object can exist before any renderer or placement controls are bound. */
+    private get unfinishedMode(): DrawingTool | undefined {
+        return this.docs.activeDocument?.pendingObject?.mode ??
+            (this.points.length && !this.completeShape ? this.mode : undefined);
+    }
+
+    /** Reject automation before changing focus, preferences or editor state. */
+    private checkTool(mode: DrawingTool): void {
+        const previous = this.unfinishedMode;
+        if (previous && mode !== 'select' && placementTool(mode) !== placementTool(previous))
+            rejectAction('Resume or clear the unfinished object before switching tools.', 'busy', 'unfinished_object');
+    }
+
+    /** File commands can start outside the toolbar. Publish busy state before the first worker reply. */
+    private runTransition(action: () => Promise<void>): Promise<void> {
+        if (this.transition) return this.transition;
+        this.transition = action().finally(() => {
             this.transition = undefined;
             this.changed.next();
-        }));
+        });
+        this.changed.next();
+        return this.transition;
     }
-    /** Serialize asynchronous tool changes so pending source creation cannot swallow the next gesture. */
-    private async selectMode(mode: DrawingTool): Promise<void> {
-        if (this.clearing) return;
+
+    /** Serialize tool activation and the single interactive decision about unfinished input. */
+    select(mode: DrawingTool, interactive = false): Promise<void> {
+        return this.runTransition(() => this.selectMode(mode, interactive));
+    }
+
+    /** Only the unfinished controls belong to this operation, never an accepted feature. */
+    private discardUnfinished(doc: DrawingDocument): boolean {
+        const previous = doc.pendingObject;
+        doc.pendingObject = undefined;
+        if (!this.docs.persist(doc)) {
+            doc.pendingObject = previous;
+            return false;
+        }
+        this.docs.recordInput(doc, null, false);
+        this.resetPlacement();
+        this.objectId = undefined;
+        this.committedText = '';
+        this.invalidatePreview();
+        this.publishPreview();
+        this.changed.next();
+        return true;
+    }
+
+    /** A matching preset resumes once. A different tool must never silently resume the old one. */
+    private async selectMode(mode: DrawingTool, interactive: boolean): Promise<void> {
+        if (this.docs.restoring) await this.docs.whenReady();
+        if (this.clearing || this.destroyed) return;
+        if (!interactive) this.checkTool(mode);
         if (!(await this.docs.leaveEditor(true))) return;
         await this.helpers.apply();
         if (mode === 'select') {
             await this.pause();
             if (this.editing) this.editing.readOnly = true;
-            // Pending placement retains its original tool and controls; Select/Inspect changes
-            // input ownership.
-            this.visible = true;
-            this.docs.trayVisible = true;
+            this.enterWorkspace();
             this.changed.next();
             return;
         }
-        const pending = this.docs.activeDocument?.pendingObject;
-        if (!this.active && pending?.mode === mode) {
+        const previous = this.unfinishedMode;
+        if (previous && placementTool(previous) !== placementTool(mode)) {
+            if (!interactive) this.checkTool(mode);
+            const active = this.active;
+            await this.pause();
+            const doc = this.docs.activeDocument;
+            if (!doc) return;
+            const identity = doc.pendingObject?.identity ?? this.objectIdentity;
+            const answer = await new Promise<'resume' | 'discard' | 'cancel'>(resolve => {
+                this.toolChoice = {previous: placementTool(previous).label, requested: placementTool(mode).label, resolve};
+                this.changed.next();
+            });
+            this.toolChoice = undefined;
+            if (this.destroyed || doc !== this.docs.activeDocument ||
+                identity !== (doc.pendingObject?.identity ?? this.objectIdentity) || this.unfinishedMode !== previous) return;
+            if (answer === 'cancel' || (answer === 'discard' && !this.discardUnfinished(doc))) {
+                this.active = active && this.compatibleView;
+                return;
+            }
+        }
+        const resume = this.unfinishedMode;
+        if (resume) {
             this.editing = undefined;
-            this.handles = [];
-            this.mode = mode;
-            this.points = [];
-            await this.ensureDocument();
-            this.recoverPending();
-            this.start();
+            this.mode = resume;
+            if (!this.annotationPrompt) this.start();
+            await this.starting;
             return;
         }
         if (mode === this.mode && this.active) return;
         if (mode === this.mode && this.canResume && !this.completeShape) {
             this.start();
-            return;
-        }
-        if (this.points.length && !this.completeShape) {
-            this.docs.notify('incomplete', 'Finish or clear the incomplete object before switching tools.');
+            await this.starting;
             return;
         }
         const paused = this.pause(),
@@ -1473,23 +1527,22 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         await paused;
         if (epoch !== this.inputEpoch || this.destroyed) return;
         await this.newDrawing(mode);
+        await this.starting;
     }
     /** Start an independent local document using the same activation boundary as automation. */
     newDocument(): Promise<void> {
-        return (this.transition ??= (async () => {
-            if (!(await this.docs.leaveEditor(true))) return;
-            await this.docs.newDocument();
-            await this.newDrawing();
-            await this.starting;
-            this.focusView();
-        })()
-            .catch(error => {
+        return this.runTransition(async () => {
+            try {
+                if (this.docs.restoring) await this.docs.whenReady();
+                if (!(await this.docs.leaveEditor(true))) return;
+                await this.docs.newDocument();
+                await this.newDrawing();
+                await this.starting;
+                this.focusView();
+            } catch (error) {
                 this.docs.notify('new-document', error);
-            })
-            .finally(() => {
-                this.transition = undefined;
-                this.changed.next();
-            }));
+            }
+        });
     }
     /** Start another object in the active document; independent documents use newDocument. */
     async newDrawing(mode = this.mode): Promise<void> {
@@ -1499,8 +1552,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         await this.starting;
         await this.queue;
         if (epoch !== this.inputEpoch || this.destroyed) return;
-        const old = this.docs.documents.get(this.committedId ?? '');
-        if (old?.pendingObject) {
+        if (this.unfinishedMode) {
             this.docs.notify('incomplete', 'Finish or clear the incomplete object before starting another.');
             return;
         }
@@ -1510,32 +1562,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             const quantity = mode === 'area' ? 'area' : mode === 'angle' ? 'angles' : 'distances';
             this.rememberMeasurements({[quantity]: true, enabled: true});
         }
-        this.placementMeasurementsEnabled = undefined;
-        this.annotation = '';
-        this.annotationPrompt = false;
-        this.continuation = undefined;
-        this.continuedAuthor = undefined;
-        this.curves = {};
-        this.strokeTolerance = undefined;
+        this.resetPlacement();
         // Re-enter document binding so only the active working set is reused and
         // its pause/save callback is restored after a previous Save or editor visit.
         this.editing = undefined;
-        this.handles = [];
         this.committedId = undefined;
         this.objectId = undefined;
         this.objectIdentity = crypto.randomUUID();
         this.committedText = '';
-        this.points = [];
-        this.cursor = undefined;
-        this.rawCursor = undefined;
-        this.heightEdit = undefined;
-        this.placementHint = '';
-        this.metricsHint = '';
-        this.totalMeters = 0;
-        this.tailMeters = 0;
-        this.areaSquareMeters = 0;
-        this.perimeterMeters = 0;
-        this.angleDegrees = 0;
         this.start();
     }
     get compatibleView(): boolean {
@@ -1558,10 +1592,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private bindDocumentInput(doc: DrawingDocument): void {
         this.committedId = doc.mapId;
         doc.stopInput = keepFields => this.releaseDocumentInput(keepFields);
-        doc.closeInput = () =>
-            (this.closing ??= this.closeMeasurement().finally(() => {
-                this.closing = undefined;
-            }));
         doc.quiesceInput = async () => {
             const active = this.active;
             await this.pause(false, true);
@@ -1686,16 +1716,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (doc) doc.stopInput = undefined;
         this.committedId = undefined;
         this.objectId = undefined;
-        this.points = [];
-        this.cursor = undefined;
-        this.curves = {};
-        this.continuedAuthor = undefined;
-        this.placementMeasurementsEnabled = undefined;
-        this.continuation = undefined;
-        this.strokeTolerance = undefined;
-        this.handles = [];
+        this.resetPlacement();
         this.committedText = '';
-        this.totalMeters = 0;
         this.changed.next();
     }
     get selectedHandle(): DrawingHandle | undefined {
@@ -2477,7 +2499,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
 
     /** Place the text only after the user supplies its label; cancelling leaves no placeholder feature. */
     completeAnnotation(text: string): void {
-        if (!text.trim()) return;
+        if (!this.annotationPrompt || !text.trim()) return;
         if (new TextEncoder().encode(text).length > 4096) {
             this.docs.notify('annotation', 'A label supports at most 4,096 UTF-8 bytes.', 'warning');
             return;
@@ -2651,7 +2673,33 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.clearingTask = undefined;
         }));
     }
+    /** Reset transient geometry without touching the active source or its history. */
+    private resetPlacement(): void {
+        this.points = [];
+        this.cursor = undefined;
+        this.rawCursor = undefined;
+        this.curves = {};
+        this.continuedAuthor = undefined;
+        this.placementMeasurementsEnabled = undefined;
+        this.continuation = undefined;
+        this.strokeTolerance = undefined;
+        this.handles = [];
+        this.focusedHandlePath = '';
+        this.annotation = '';
+        this.annotationPrompt = false;
+        this.heightEdit = undefined;
+        this.placementHint = '';
+        this.metricsHint = '';
+        this.totalMeters = this.tailMeters = this.areaSquareMeters = this.angleDegrees = this.perimeterMeters = 0;
+    }
+
     private async clearMeasurement(): Promise<void> {
+        const pending = this.docs.activeDocument;
+        if (pending?.pendingObject && (!this.completeShape || !this.points.length)) {
+            await this.queue;
+            if (pending === this.docs.activeDocument) this.discardUnfinished(pending);
+            return;
+        }
         this.invalidatePreview();
         this.dragging = false;
         this.clearing = true;
@@ -2659,22 +2707,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.committedPending = [];
         this.previewPending = undefined;
         await Promise.all([this.starting, this.queue, this.previewQueue]);
-        this.points = [];
-        this.cursor = undefined;
-        this.rawCursor = undefined;
-        this.totalMeters = 0;
-        this.tailMeters = 0;
-        this.curves = {};
-        this.continuedAuthor = undefined;
-        this.placementMeasurementsEnabled = undefined;
-        this.continuation = undefined;
-        this.strokeTolerance = undefined;
-        this.handles = [];
-        this.areaSquareMeters = 0;
-        this.angleDegrees = 0;
-        this.perimeterMeters = 0;
-        this.annotation = '';
-        this.annotationPrompt = false;
+        this.resetPlacement();
         const doc = this.committedId ? this.docs.documents.get(this.committedId) : undefined;
         this.errors.input = '';
         this.docs.notify('incomplete', '');
@@ -2705,27 +2738,21 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.changed.next();
     }
     /** Drain accepted controls before deciding whether there is anything to keep. */
-    async close(): Promise<void> {
-        if (!(await this.docs.leaveEditor(true))) return;
-        await this.pause(true, true);
-        if (!this.docs.requestClose()) return;
-        if (this.docs.activeDocument?.closeInput) await this.docs.releaseWorkspace();
-        else {
-            await this.docs.releaseWorkspace();
-            await this.closeMeasurement();
-        }
+    close(): Promise<void> {
+        if (!this.workspaceOpen || this.starting || this.curveTransition) return Promise.resolve();
+        return this.runTransition(async () => {
+            if (!(await this.docs.leaveEditor(true))) return;
+            await this.pause(true, true);
+            if (this.docs.requestClose()) await this.docs.releaseWorkspace();
+        });
     }
-    private async closeMeasurement(): Promise<void> {
-        this.finish();
-        this.visible = false;
+
+    /** Successful removal, exit and replacement all drain the same transient state. */
+    private async closeMeasurement(switching: boolean): Promise<void> {
+        this.toolChoice?.resolve('cancel');
+        this.finish(!switching);
         this.editing = undefined;
-        this.handles = [];
-        this.changed.next();
-        this.continuation = undefined;
-        this.continuedAuthor = undefined;
-        this.placementMeasurementsEnabled = undefined;
-        this.curves = {};
-        this.strokeTolerance = undefined;
+        this.highlight('');
         await this.clearingTask;
         this.clearing = true;
         await Promise.all([this.queue, this.previewQueue]);
@@ -2740,14 +2767,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.previewPending = undefined;
         this.committedText = '';
         this.previewText = '';
-        this.points = [];
-        this.cursor = undefined;
-        this.rawCursor = undefined;
-        this.totalMeters = 0;
-        this.tailMeters = 0;
-        this.areaSquareMeters = 0;
-        this.angleDegrees = 0;
-        this.perimeterMeters = 0;
+        this.objectId = undefined;
+        this.objectIdentity = crypto.randomUUID();
+        this.resetPlacement();
+        this.shift = false;
+        if (!switching) {
+            this.workspaceOpen = false;
+            this.docs.trayVisible = false;
+        }
         this.clearing = false;
         this.errors.input = '';
         this.errors.document = '';
@@ -3061,6 +3088,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     /** Release callbacks and pending animation work with the application. */
     ngOnDestroy(): void {
         this.destroyed = true;
+        this.docs.workspaceSession = undefined;
+        this.toolChoice?.resolve('cancel');
         this.helpers.destroy();
         this.invalidatePreview();
         clearTimeout(this.colorTimer);
@@ -3070,5 +3099,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (this.frame !== undefined) cancelAnimationFrame(this.frame);
         this.changed.complete();
         this.readoutChanged.complete();
+        this.surfacesChanged.complete();
     }
 }

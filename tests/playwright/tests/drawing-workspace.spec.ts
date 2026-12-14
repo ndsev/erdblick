@@ -210,8 +210,8 @@ test('draws before naming, saves one document, restores it, drags an annotation 
             [
                 {
                     locator: toolbar.getByTestId('drawing-tool-select'),
-                    through: toolbar.getByTestId('drawing-options-toggle'),
-                    label: 'Tools, measurements, snapping and color',
+                    through: toolbar.getByRole('button', {name: 'Undock drawing toolbar'}),
+                    label: 'Drawing toolbar',
                     placement: 'left'
                 },
                 {

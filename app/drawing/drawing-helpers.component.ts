@@ -1,3 +1,4 @@
+import {drawingBlockedByModal} from './drawing-focus.util';
 import {AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, QueryList,  ViewChildren} from '@angular/core';
 import {Subscription} from 'rxjs';
 import {DrawingToolsService} from './drawing-tools.service';
@@ -31,6 +32,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     private readonly subscriptions=new Subscription();
     private readonly observed=new Set<HTMLElement>();
     private layoutChanged=true;
+    private occupied?: DOMRect[];
     private lastBounds='';
     private readonly dragController=new AppDragController();
     private dragging?:{card:HelperCard;offset?:[number,number];left:number;top:number};
@@ -38,6 +40,11 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
 
     /** Observe scalar presentation changes without fetching geometry during map movement. */
     constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef) {
+        this.subscriptions.add(tools.surfacesChanged.subscribe(() => {
+            this.occupied = undefined;
+            this.layoutChanged = true;
+            if (this.cards.length) this.schedule();
+        }));
         this.subscriptions.add(tools.helpers.changed.subscribe(()=>this.update()));
         this.subscriptions.add(tools.changed.subscribe(()=>this.update()));
         this.subscriptions.add(tools.helpers.focusRequested.subscribe(key=>{this.focusPending=key;this.schedule();}));
@@ -110,9 +117,9 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
         const signature=[bounds.left,bounds.top,bounds.width,bounds.height,contentTop,bottom].join(',');
         this.layoutChanged=this.layoutChanged||signature!==this.lastBounds;this.lastBounds=signature;
         this.maxHeight=Math.max(100,Math.min(420,bottom-contentTop-8));
-        const occupied:DOMRect[]=[];
-        const dock=document.querySelector<HTMLElement>('.drawing-dock')?.getBoundingClientRect();
-        if(dock)occupied.push(dock);
+        const occupied = this.occupied ??= Array.from(document.querySelectorAll(
+            'drawing-tray, .drawing-toolbar.undocked, .drawing-toolbar.vertical:not([hidden])'
+        )).map(element => element.getBoundingClientRect()).filter(rect => rect.width && rect.height);
         for(const card of this.cards) {
             const target=card.helper?.target,live=this.tools.helpers.provisional;
             let position=target&&live&&live.mapId===target.mapId&&live.objectId===target.objectId&&
@@ -140,7 +147,9 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
                 card.left=p.left;card.top=p.top;
                 card.leader=[anchor[0],anchor[1],Math.max(card.left,Math.min(card.left+card.width,anchor[0])),Math.max(card.top,Math.min(card.top+card.height,anchor[1]))].join(' ');
             } else {
-                const p=clamp(card.positioned?card.left:dock?dock.left-card.width-8:bounds.right-card.width-8,card.positioned?card.top:contentTop);
+                const keep = card.positioned && (!this.layoutChanged || !!card.manualOffset);
+                const right = Math.min(bounds.right, ...occupied.map(rect => rect.left));
+                const p = clamp(keep ? card.left : right-card.width-8, keep ? card.top : contentTop);
                 card.left=p.left;card.top=p.top;card.leader=undefined;
             }
             card.positioned=true;
@@ -149,7 +158,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
         // The first click of a tray double-click can finish loading the helper after
         // inline rename has started. Moving focus then would commit the name on blur.
         if (this.focusPending && (document.activeElement?.matches('drawing-tray .row-name-input') ||
-            document.querySelector('[aria-modal="true"]')?.getClientRects().length)) {
+            drawingBlockedByModal())) {
             this.focusPending = '';
         }
         if(this.focusPending) {

@@ -8,12 +8,36 @@ export function expectDrawingPoints(page: Page, count: number) {
     );
 }
 
+/** The shared AppDialog handles have a narrow L-shaped hit area along the bottom and side. */
+export async function resizeDrawingTray(page: Page, corner: 'sw'|'se', dy: number, dx = 0) {
+    const tray = page.getByTestId('drawing-objects-tray');
+    const before = (await tray.boundingBox())!;
+    const handle = (await tray.locator('[data-resize-corner="' + corner + '"]').boundingBox())!;
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height - 3;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, {steps: 4});
+    await page.mouse.up();
+    await expect.poll(async () => Math.round((await tray.boundingBox())!.height - before.height),
+        {timeout: 8000}).toBe(dy);
+}
+
 /** Resolve the outgoing document before a UI switch. */
 export async function saveOutgoingDrawing(page: Page, name: string) {
     await page.getByRole('dialog', {name: 'Unsaved drawing'}).getByRole('button', {name: 'Save', exact: true}).click();
     await page.locator('#drawing-save-name').fill(name);
     await page.getByTestId('drawing-save-confirm').click();
     await expect(page.locator('#drawing-save-name')).toHaveCount(0);
+}
+
+/** Reveal compact controls only when the next operation needs the strip. */
+export async function revealDrawingTools(page: Page) {
+    const launcher = page.getByTestId('drawing-launcher');
+    if (await launcher.isVisible() && await launcher.getAttribute('aria-expanded') === 'false')
+        await launcher.click();
+    const toolbar = page.getByTestId('drawing-toolbar');
+    await expect(toolbar).toBeVisible();
+    return toolbar;
 }
 
 /** Create an independent document through File, then optionally enable its measurement defaults. */
@@ -23,9 +47,9 @@ export async function startDrawing(page:Page,measurements=false, outgoingName?:s
     await menu.getByRole('menuitem',{name:/New drawing \/ measurement$/}).click();
     if (outgoingName) await saveOutgoingDrawing(page, outgoingName);
     await expect.poll(async()=>(await drawingAction(page,'list')).activeId).not.toBe(previous);
-    const toolbar=page.getByTestId('drawing-toolbar');
-    await expect(toolbar.getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();
+    await expect.poll(async () => (await drawingAction(page, 'state')).active).toBe(true);
     if(measurements){
+        const toolbar = await revealDrawingTools(page);
         const toggle=toolbar.getByTestId('drawing-measurements-toggle');
         if(await toggle.getAttribute('aria-pressed')!=='true')await toggle.click();
     }
@@ -52,7 +76,7 @@ export async function chooseDrawingMapAction(page: Page, name: string, action: '
 
 /** Open the raw editor through the workspace action. */
 export async function openDrawingEditor(page:Page):Promise<void>{
-    await page.getByTestId('drawing-options-toggle').click();
+    await (await revealDrawingTools(page)).getByTestId('drawing-options-toggle').click();
     await page.getByRole('menuitem',{name:'Edit GeoJson',exact:true}).click();
     await expect(page.locator('editor-surface[data-editor-kind="drawing"] .cm-content')).toBeVisible();
 }

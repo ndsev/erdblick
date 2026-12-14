@@ -731,6 +731,121 @@ describe('Drawing input ownership and implicit sources', () => {
             expect(f.tools.editing!.object.feature['erdblick:drawing']!.points).toHaveLength(3);
         }
     );
+    it('disables the strip immediately during File → New and coalesces repeated requests', async () => {
+        const f = toolFixture();
+        const states: boolean[] = [];
+        const updates = f.tools.changed.subscribe(() => states.push(f.tools.preparing));
+        const first = f.tools.newDocument();
+        expect(states).toContain(true);
+        expect(f.tools.newDocument()).toBe(first);
+        await first;
+        expect(states.at(-1)).toBe(false);
+        expect(f.docs.documents.size).toBe(1);
+        await f.tools.select('point', true);
+        expect(f.tools.mode).toBe('point');
+        expect(f.tools.active).toBe(true);
+        updates.unsubscribe();
+    });
+
+    it('closes targetless Select, workspace-only activations and unfinished annotations', async () => {
+        const f = toolFixture();
+        await f.tools.select('select');
+        expect(f.docs.activeId).toBe('');
+        expect(f.tools.workspaceOpen).toBe(true);
+        await f.tools.close();
+        expect(f.tools.workspaceOpen).toBe(false);
+        await f.docs.newDocument();
+        expect(f.tools.workspaceOpen).toBe(true);
+        await f.docs.releaseWorkspace();
+        expect(f.tools.workspaceOpen).toBe(false);
+        expect(f.docs.trayVisible).toBe(false);
+        await f.tools.select('annotation');
+        f.input.click(f.view, [1, 2]);
+        expect(f.tools.annotationPrompt).toBe(true);
+        f.tools.annotation = 'unsent';
+        await f.tools.close();
+        f.tools.completeAnnotation('late');
+        expect(f.tools.annotationPrompt).toBe(false);
+        expect(f.tools.annotation).toBe('');
+        expect(f.docs.documents.size).toBe(0);
+        expect(f.tools.workspaceOpen).toBe(false);
+    });
+
+    it('keeps hidden trays hidden across tool changes and leaves clean saved sources idle on reload', async () => {
+        const f = toolFixture();
+        await f.tools.select('point');
+        const doc = f.docs.activeDocument!;
+        f.input.click(f.view, [1, 2]);
+        await f.tools.pause();
+        f.tools.setTray(false);
+        await f.tools.select('polygon');
+        expect(f.docs.trayVisible).toBe(false);
+        expect(await f.docs.save(doc)).toBe(true);
+        const restored = toolFixture();
+        await restored.docs.restore();
+        expect(restored.docs.activeId).toBe('');
+        expect(restored.tools.workspaceOpen).toBe(false);
+        expect(restored.docs.trayVisible).toBe(false);
+        const before = restored.docs.captureTarget(doc.mapId);
+        await restored.tools.select('point');
+        restored.input.click(restored.view, [2, 3]);
+        await restored.tools.pause();
+        expect(restored.docs.activeId).not.toBe(doc.mapId);
+        expect(restored.docs.captureTarget(doc.mapId)).toEqual(before);
+        expect(restored.docs.documents.get(doc.mapId)!.draft).toEqual(doc.draft);
+    });
+
+    it('retains the pending shape if clearing its recovery entry fails', async () => {
+        const f = toolFixture();
+        await f.tools.select('polyline');
+        f.input.click(f.view, [1, 2]);
+        await f.tools.pause();
+        const doc = f.docs.activeDocument!;
+        const pending = doc.pendingObject;
+        expect(pending?.mode).toBe('polyline');
+        const choice = f.tools.select('polygon', true);
+        await vi.waitFor(() => expect(f.tools.toolChoice).toBeDefined());
+        vi.spyOn(f.docs, 'persist').mockReturnValueOnce(false);
+        f.tools.toolChoice!.resolve('discard');
+        await choice;
+        expect(doc.pendingObject).toEqual(pending);
+        expect(f.tools.points).toEqual([[1, 2, 0]]);
+        expect(f.tools.mode).toBe('polyline');
+    });
+
+    it.each(['resume', 'cancel', 'discard'] as const)('handles %s for a recovered tool conflict without losing features', async answer => {
+        const f = toolFixture();
+        await f.tools.select('point');
+        f.input.click(f.view, [0, 0]);
+        await f.tools.pause();
+        await f.tools.select('distance');
+        f.input.click(f.view, [1, 2]);
+        await f.tools.pause();
+        f.docs.flushPersistence();
+        const restored = toolFixture();
+        await restored.docs.restore();
+        const doc = restored.docs.activeDocument!;
+        expect(doc.pendingObject?.mode).toBe('distance');
+        const accepted = doc.draft;
+        await expect(restored.tools.select('polygon')).rejects.toMatchObject({message: expect.stringContaining('unfinished')});
+        expect(restored.tools.toolChoice).toBeUndefined();
+        const choice = restored.tools.select('polygon', true);
+        await vi.waitFor(() => expect(restored.tools.toolChoice?.previous).toBe('Polyline'));
+        restored.tools.toolChoice!.resolve(answer);
+        await choice;
+        expect(doc.draft).toBe(accepted);
+        expect(JSON.parse(accepted).features).toHaveLength(1);
+        expect(restored.tools.active).toBe(answer !== 'cancel');
+        expect(restored.tools.points).toHaveLength(answer === 'resume' ? 1 : 0);
+        expect(!!doc.pendingObject).toBe(answer !== 'discard');
+        if (answer === 'discard') {
+            expect(restored.tools.mode).toBe('polygon');
+            restored.input.click(restored.view, [5, 6]);
+            await restored.tools.pause();
+            expect(restored.tools.points).toEqual([[5, 6, 0]]);
+        }
+    });
+
     it('returns to the recovered pending vertex after undoing the first accepted segment', async () => {
         const f = toolFixture();
         await f.tools.select('distance');
@@ -1032,6 +1147,7 @@ describe('Drawing input ownership and implicit sources', () => {
         } as never);
         disposers.push(() => shell.ngOnDestroy());
         const event = new KeyboardEvent('keydown', {key: 'Escape', cancelable: true});
+        Object.defineProperty(event, 'target', {value: document.createElement('canvas')});
         shell.key(event);
         expect(event.defaultPrevented).toBe(true);
         expect(f.tools.editing?.readOnly).toBe(false);
@@ -1116,6 +1232,16 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(branch).toHaveBeenCalledWith(doc.mapId, {id: row.id, count: 1});
         expect(rows.mock.calls.length).toBeLessThan(5);
         expect(rows.mock.calls.every(call => call[2] <= 100)).toBe(true);
+
+        viewport.scrollTop = 0;
+        await tray.windowRows();
+        const pageSize = tray.visible.length;
+        tray.saveSize({height: 900});
+        f.tools.surfacesChanged.next();
+        await vi.waitFor(() => expect(tray.visible.length).toBeGreaterThan(pageSize));
+        rows.mockClear();
+        f.tools.surfacesChanged.next();
+        expect(rows).not.toHaveBeenCalled();
     });
 
     it('adds and removes curve handles for the clicked segment through the shared history', async () => {
@@ -1193,7 +1319,7 @@ describe('Drawing input ownership and implicit sources', () => {
         await shell.saveAndClose();
         expect(nameForm).not.toHaveBeenCalled();
         expect(f.docs.dialog).toBeUndefined();
-        expect(f.tools.visible).toBe(false);
+        expect(f.tools.workspaceOpen).toBe(false);
         expect(f.docs.dirty(doc)).toBe(false);
         expect(f.docs.documents.get(doc.mapId)).toBe(doc);
     });
@@ -1562,6 +1688,7 @@ describe('Drawing browser persistence', () => {
         const second = documentFixture();
         await second.docs.restore();
         const newer = second.docs.documents.get(original.mapId)!;
+        await second.docs.openTray(newer.mapId);
         second.editors.updateSessionSource(newer.sessionId, geo('2 2 other tab\n'));
         await second.docs.validate(newer);
         await saveAndSwitch(second.docs, second.docs.create('geojson', 'other.geojson'));
@@ -1669,7 +1796,7 @@ describe('Measurement GeoJSON documents', () => {
         const doc = [...first.docs.documents.values()][0];
         expect(doc.name).toBe('Untitled');
         expect(first.docs.closeDialog).toBe(true);
-        expect(tools.visible).toBe(true);
+        expect(tools.workspaceOpen).toBe(true);
         first.docs.cancelSave();
         const geojson = JSON.parse(doc.draft);
         expect(geojson.type).toBe('FeatureCollection');
@@ -1701,7 +1828,7 @@ describe('Measurement GeoJSON documents', () => {
         const active = [...second.docs.documents.values()].find(item => item.mapId !== doc.mapId)!;
         await second.docs.open(active.mapId);
         expect(secondTools.active).toBe(false);
-        expect(secondTools.visible).toBe(true);
+        expect(secondTools.workspaceOpen).toBe(true);
         expect(active.stopInput).toBeDefined();
         expect(await second.service.rows(active.mapId, 0, 10)).toHaveLength(1);
         await second.docs.edit(active, {
@@ -1985,7 +2112,7 @@ it('keeps completed angle and ellipse input stopped when reopening the palette',
             views.drawingInput!.click(view, point);
         const count = tools.points.length;
         tools.start();
-        expect(tools.visible).toBe(true);
+        expect(tools.workspaceOpen).toBe(true);
         expect(tools.active).toBe(false);
         expect(views.drawingInput!.click(view, [2, 2])).toBe(false);
         expect(tools.points).toHaveLength(count);
@@ -2056,10 +2183,11 @@ describe('Phase 0+ working sets and domain dispatch', () => {
         expect(JSON.parse(first.draft).features[0].properties.name).toBe('Edited');
         const restored = documentFixture();
         await restored.docs.restore();
-        expect(restored.docs.activeId).toBe(first.mapId);
+        expect(restored.docs.activeId).toBe('');
+        expect(JSON.parse(restored.docs.documents.get(first.mapId)!.draft).features).toHaveLength(2);
         expect(
             [...restored.docs.documents.values()].filter(d => restored.editors.hasSession(d.sessionId))
-        ).toHaveLength(1);
+        ).toHaveLength(0);
     });
     it('uses actual registry and MCP dispatch for revisions, edits, undo, staged transfer and cancellation', async () => {
         const {AppActionRegistry} = await import('../../../app/action/action-registry.service');
@@ -2188,8 +2316,8 @@ describe('Phase 0+ working sets and domain dispatch', () => {
         expect(f.docs.documents.size).toBe(1);
         const restored = documentFixture();
         await restored.docs.restore();
-        expect(restored.docs.activeId).toBe(doc.mapId);
-        expect(JSON.parse(restored.docs.activeDocument!.draft).features).toHaveLength(3);
+        expect(restored.docs.activeId).toBe('');
+        expect(JSON.parse(restored.docs.documents.get(doc.mapId)!.draft).features).toHaveLength(3);
         expect(Object.keys(localStorage).filter(key => key.startsWith('drawingCollectionData:'))).toEqual([]);
     });
     it('does not append the committed ellipse handle again to its cursor preview', async () => {
@@ -3547,6 +3675,27 @@ it('formats in the existing worker without rounding integers, saving, or replaci
 });
 
 describe('Drawing MCP lifecycle and draft ownership', () => {
+    it('returns a consistent document list and session even when queried during startup', async () => {
+        const first = toolFixture();
+        await first.tools.select('polyline');
+        first.input.click(first.view, [1, 2]);
+        await first.tools.pause();
+        first.docs.flushPersistence();
+        const f = toolFixture();
+        const {AppActionRegistry} = await import('../../../app/action/action-registry.service');
+        const registry = new AppActionRegistry(f.persistence);
+        registry.registerContributors([f.docs, f.tools]);
+        const recovery = f.docs.restore();
+        expect(f.docs.restoring).toBe(true);
+        const [list, state] = await Promise.all([
+            registry.execute('viewer_drawing_list', {}),
+            registry.execute('viewer_drawing_state', {})
+        ]);
+        expect(list).toMatchObject({total: 1, activeId: first.docs.activeId});
+        expect(state).toMatchObject({visible: true, active: false, pendingObject: true});
+        await recovery;
+    });
+
     it('awaits implicit creation and placed-point history, while read-only status creates no document', async () => {
         const f = toolFixture(),
             {AppActionRegistry} = await import('../../../app/action/action-registry.service');
@@ -3721,7 +3870,7 @@ describe('Final drawing workspace contracts', () => {
         await f.tools.close();
         expect(f.docs.closeDialog).toBe(true);
         f.docs.cancelSave();
-        expect(f.tools.visible).toBe(true);
+        expect(f.tools.workspaceOpen).toBe(true);
         expect(f.docs.activeDocument).toBe(doc);
         expect(doc.saved).toBe(false);
         await f.tools.openDocument(doc.mapId);
@@ -3732,7 +3881,7 @@ describe('Final drawing workspace contracts', () => {
         expect(await f.docs.discardCurrent()).toBe(true);
         await f.docs.releaseWorkspace();
         expect(f.docs.activeId).toBe('');
-        expect(f.tools.visible).toBe(false);
+        expect(f.tools.workspaceOpen).toBe(false);
         expect(f.editors.hasSession(doc.sessionId)).toBe(false);
     });
 });
