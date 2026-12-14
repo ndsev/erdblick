@@ -26,7 +26,7 @@ drawing-toolbar {
 :is(drawing-toolbar, .drawing-toolbar-popover) {
   .drawing-launcher {
     position: absolute;
-    right: 0;
+    right: 0.3em;
     .session {
       color: var(--p-highlight-color);
       background: var(--p-highlight-background);

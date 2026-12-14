@@ -1,5 +1,7 @@
 keyboard-dialog .keyboard-dialog {
-  width: min(33rem, calc(100vw - 5rem));
+  .p-tab {
+    padding: 0.5em;
+  }
   .p-tabpanels {
     max-height: min(60dvh, calc(100dvh - 13rem));
     overflow: auto;
