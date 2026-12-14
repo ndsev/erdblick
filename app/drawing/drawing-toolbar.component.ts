@@ -523,10 +523,13 @@ export class DrawingToolbarComponent implements AfterViewInit, AfterViewChecked,
                 this.launcher?.nativeElement === document.activeElement;
             this.dismiss();
             this.collapsed = collapsed;
+            // The inset launcher is created by the next view update.
+            if (collapsed) this.scheduleLayout();
         }
         this.availableWidth = Math.max(0, right - left - 16);
         this.stripHeight = Math.max(44, bottom - top - 108);
-        let edge = Math.min(right, slot.right);
+        const anchor = collapsed && this.launcher ? this.launcher.nativeElement.getBoundingClientRect() : slot;
+        let edge = Math.min(right, anchor.right);
         this.trayTop = top;
         this.minimumWidth = width;
         if (saved) {
