@@ -56,7 +56,7 @@ test.describe('UI quick-fix regressions', () => {
         const content = dialog.locator('.p-dialog-content');
         expect(await dialog.locator('[data-resize-corner]').evaluateAll(handles =>
             handles.map(handle => handle.getAttribute('data-resize-corner')).sort()
-        )).toEqual(['e', 'se', 'sw']);
+        )).toEqual(['e', 'se']);
 
         await content.evaluate(element => {
             const probe = document.createElement('div');
@@ -87,6 +87,20 @@ test.describe('UI quick-fix regressions', () => {
         await requireTestMapSource(request);
         const styleId = 'Road row controls';
         const layerId = 'WayLayer';
+        // TestMap normally omits coverage. Give the layer a real focus target
+        // so the narrow layout exercises its single inline action.
+        await page.route(/\/sources(?:\?.*)?$/, async route => {
+            const response = await route.fetch();
+            const sources = await response.json();
+            const {MortonCode, PackedTileId, Wgs84} = await import('@ndsev/ndslive-math');
+            const [x, y] = new Wgs84(42.5, 11.615).toNdsCoordinates();
+            const layer = sources.find((source: {mapId: string}) => source.mapId === 'TestMap').layers[layerId];
+            layer.coverage = [PackedTileId.fromMortonAndLevel(MortonCode.fromNdsCoordinates(x, y), 13).value];
+            const headers = response.headers();
+            delete headers['content-length'];
+            delete headers['content-encoding'];
+            await route.fulfill({response, headers, json: sources});
+        });
         await page.route('**/static-config/config.json', async route => {
             const response = await route.fetch();
             await route.fulfill({response, json: {...await response.json(),
@@ -128,10 +142,12 @@ test.describe('UI quick-fix regressions', () => {
 
         await resizeMapsPanel(page, 400);
         const mapActions = mapRow.getByRole('button', {name: 'Map actions for TestMap'});
-        const layerActions = layerRow.getByRole('button', {name: 'Layer actions for WayLayer'});
+        await expect(layerRow.locator('.row-actions-trigger')).toHaveCount(0);
+        await expect(layerRow.getByRole('button', {name: 'Focus on WayLayer'})).toBeVisible();
         const bounds = async (control: typeof mapRow) => (await control.boundingBox())!;
         async function expectAlignedPresets() {
             const map = await bounds(mapRow.locator('.row-preset'));
+            expect(map.width).toBeLessThan(130);
             for (const control of await layerItem.locator('.row-preset').all()) {
                 const layer = await bounds(control);
                 expect(layer.width).toBeCloseTo(map.width, 0);
@@ -220,7 +236,10 @@ test.describe('UI quick-fix regressions', () => {
 
         const choose = async (control: typeof mapPreset, name: string) => {
             await control.click();
-            await page.getByRole('option', {name, exact: true}).click();
+            const choice = page.getByRole('option', {name, exact: true});
+            const size = await control.evaluate(el => getComputedStyle(el).fontSize);
+            await expect(choice).toHaveCSS('font-size', size);
+            await choice.click();
         };
         await choose(mapPreset, 'Overview');
         await expect(mapSwitch).toBeChecked();
@@ -246,7 +265,6 @@ test.describe('UI quick-fix regressions', () => {
 
         await resizeMapsPanel(page, 850);
         await expectAlignedPresets();
-        await expect(layerActions).toBeHidden();
         await expect(mapActions).toBeHidden();
         await layerRow.hover();
         await expect(auto.locator('span')).toBeVisible();

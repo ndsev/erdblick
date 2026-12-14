@@ -286,7 +286,7 @@
   .p-tree-root {
     overflow-x: hidden;
     --row-control-height: 1.45rem;
-    --preset-width: clamp(5rem, min(32cqi, 100cqi - 15rem), 10.5rem);
+    --preset-width: clamp(5rem, 27cqi, 7.5rem);
   }
 
   // The label gets all space to the left of the controls currently in flow.
@@ -304,7 +304,7 @@
     min-width: 0;
     height: var(--row-control-height);
     align-items: center;
-    .p-select-label { min-width: 0; padding: 0 0.4em; font-size: 0.9em; }
+    .p-select-label { min-width: 0; padding: 0 0.35em; }
     .p-select-dropdown { width: 1.25rem; }
 
     &.p-disabled {
@@ -352,9 +352,9 @@
   // Keep the flag state legible without colouring a whole column of idle tools.
   .p-tree-node-content :is(.row-controls, .style-preset-row) {
     :is(.p-button, .p-inputnumber-button) {
-      color: var(--p-form-field-color);
-      background: var(--p-form-field-background);
-      border: 1px solid var(--p-form-field-border-color);
+      color: color-mix(in srgb, var(--p-form-field-color) 72%, transparent);
+      background: color-mix(in srgb, var(--p-form-field-background) 48%, transparent);
+      border: 1px solid color-mix(in srgb, var(--p-form-field-border-color) 65%, transparent);
       &[aria-pressed=true] {
         color: color-mix(in srgb, var(--p-green-500) 55%, var(--p-form-field-color));
         background: color-mix(in srgb, var(--p-green-500) 12%, var(--p-form-field-background));
@@ -385,21 +385,16 @@
   // Leave presets at the right edge. Reveal groups in order of use. Keep the
   // overflow trigger on the left until the last of a row's actions fits.
   @container map-tree (width < 26rem) {
-    .map-controls .row-quick-actions, .layer-controls .row-quick-actions > button { display: none; }
+    .map-controls .row-quick-actions { display: none; }
   }
   @container map-tree (width < 28rem) {
     .map-controls .edit-geojson { display: none; }
   }
+  // The final action can replace the menu in its existing slot.
   @container map-tree (width < 30rem) {
-    .map-controls .coverage-flags, .map-controls .edit-drawing { display: none; }
+    .map-controls :is(.coverage-flags, .service-metadata, .edit-drawing, .p-button-danger) { display: none; }
   }
-  @container map-tree (width < 33rem) {
-    .map-controls :is(.service-metadata, .p-button-danger) { display: none; }
-  }
-  @container map-tree (min-width: 26rem) {
-    .layer-controls .row-actions-trigger { display: none; }
-  }
-  @container map-tree (min-width: 33rem) {
+  @container map-tree (min-width: 30rem) {
     .map-controls .row-actions-trigger { display: none; }
   }
 
@@ -499,6 +494,12 @@
     width: 100%;
     margin: 0.25em 0.25em 0.25em 0;
   }
+}
+
+// PrimeNG appends the list to the body, outside the panel's type scale.
+.map-tab .row-preset.p-select .p-select-label,
+.map-preset-options .p-select-option {
+  font-size: 0.8rem;
 }
 
 .map-row-menu {

@@ -139,10 +139,10 @@ layer or the layers in that map preset. **Disabled** turns the row off and
 remembers its settings. Check the box to restore them. A row without named
 presets offers **Enabled** and **Disabled**.
 
-The level control stays beside the layer preset. **A** turns automatic
+Layer focus and the level control stay beside the layer preset. **A** turns automatic
 level selection on or off. Widen the panel for separate minus and plus
 buttons and the full **AUTO** label. As space opens up, actions appear
-beside the preset. The three-dot menu on their left disappears when all
+beside the preset. The map’s three-dot menu on their left disappears when all
 the actions fit.
 
 Expand a layer to see its stylesheets. Sheets with presets come

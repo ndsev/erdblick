@@ -100,7 +100,7 @@ const MAP_FILTER_DELAY_MS = 300;
         <app-dialog #mapLayerDialog class="map-layer-dialog" data-testid="map-layer-dialog" header=""
                   [visible]="layerDialogVisible"
                   (visibleChange)="setMapsPanelVisible($event)"
-                  [position]="'left'" [draggable]="false" [resizeFrom]="['e', 'se', 'sw']"
+                  [position]="'left'" [draggable]="false" [resizeFrom]="['e', 'se']"
                   (onShow)="onMapLayerDialogShow()">
             <p-button class="close-maps-button" icon="pi pi-times" severity="secondary" (click)="closeMapsPanel()"
                       (mousedown)="$event.stopPropagation()"/>
@@ -422,7 +422,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                                         </button>
                                                     }
                                                 </div>
-                                                <p-select class="row-preset map-preset-select"
+                                                <p-select class="row-preset map-preset-select" panelStyleClass="map-preset-options"
                                                           [options]="mapPresetOptionsForView(node.id, index)"
                                                           [ngModel]="node.visible[index] ? node.selectedMapPresetIds[index] : false"
                                                           (ngModelChange)="selectMapPreset(node.id, index, $event)"
@@ -454,11 +454,6 @@ const MAP_FILTER_DELAY_MS = 300;
                                                 </span>
                                             </div>
                                             <div class="row-controls layer-controls">
-                                                @if (node.canFocus) {
-                                                    <button pButton type="button" class="row-actions-trigger" icon="pi pi-ellipsis-v"
-                                                            [attr.aria-label]="'Layer actions for ' + node.id" aria-haspopup="menu"
-                                                            (click)="showLayerActions($event, index, node.mapId, node.id)"></button>
-                                                }
                                                 <div class="row-quick-actions">
                                                     @if (node.canFocus) {
                                                         <button pButton type="button" [attr.aria-label]="'Focus on ' + node.id"
@@ -476,7 +471,7 @@ const MAP_FILTER_DELAY_MS = 300;
                                     </ng-template>
                                     <ng-template #layerPresetSelector let-preset let-sheet="sheet">
                                         @let visible = mapService.maps.getMapLayerVisibility(index, preset.mapId, preset.layerId);
-                                        <p-select class="row-preset style-preset-select"
+                                        <p-select class="row-preset style-preset-select" panelStyleClass="map-preset-options"
                                                   [options]="sheet ? sheet.selectOptions : preset.selectOptions"
                                                   [ngModel]="visible ? (sheet ? (sheet.selected?.key ?? '') : preset.selectedPresetKeys[index]) : false"
                                                   (ngModelChange)="selectLayerPreset(preset, index, $event, sheet)"
@@ -1007,12 +1002,6 @@ export class MapPanelComponent implements OnDestroy {
                 disabled: metadata.length === 0, items: metadata});
         }
         this.openRowMenu(event, items);
-    }
-
-    /** The level control is always inline. Only the focus action needs overflow. */
-    showLayerActions(event: MouseEvent, view: number, mapId: string, layerId: string): void {
-        this.openRowMenu(event, [{label: 'Focus on layer', symbol: 'center_focus_strong',
-            command: () => this.focusLayer(event, view, mapId, layerId)}]);
     }
 
     showMetadataMenu(event: MouseEvent, view: number, mapId: string): void {
