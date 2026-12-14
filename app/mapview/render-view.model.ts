@@ -3,6 +3,7 @@
  * Application services and components use these public shapes without loading
  * a particular Deck controller or owning its rendering resources.
  */
+import type { Signal } from "@angular/core";
 import { BehaviorSubject, type Observable } from "rxjs";
 import { Viewport } from "../../build/libs/core/erdblick-core";
 import { TileFeatureId } from "../inspection/inspection.model";
@@ -92,6 +93,8 @@ export interface IRenderSceneHandle {
  */
 export interface IRenderView {
     readonly viewId: string;
+    /** Ground distance at the scale bar and the corresponding CSS pixel width. */
+    readonly mapScale: Signal<{width: number; meters: number} | undefined>;
     readonly viewIndex: number;
     readonly hoveredFeatureIds: BehaviorSubject<TileFeatureId[]>;
     readonly firstPersonViewActive: BehaviorSubject<boolean>;

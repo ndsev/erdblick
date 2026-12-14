@@ -8,6 +8,7 @@ import {
 } from "vitest";
 
 import {
+    GPU_SCENE_LOOKUP_WIDTH,
     GpuScene,
     type GpuSceneRenderReservation
 } from "../../../../app/mapview/deck/gpu-scene.visualization";
@@ -987,6 +988,26 @@ describe("GpuScene contribution lifecycle", () => {
     expect(activeTexture(device, "erdblick-gpu-z-index-table")).toBeTruthy();
   });
 
+  it("batches nearby order addresses without disturbing gaps or reversing overlapping updates", () => {
+    const { device, scene } = createScene();
+    const addresses = scene["orderAddressLookup"];
+    const width = GPU_SCENE_LOOKUP_WIDTH;
+    addresses.setRange(0, new Float32Array(4 * width).fill(7));
+    const texture = activeTexture(device, "erdblick-gpu-order-addresses");
+    const writes = texture.writes.length;
+    addresses.setRanges([
+      { firstSlot: width, values: new Float32Array(2 * width + 2).fill(5) },
+      { firstSlot: width - 3, values: [9] },
+      { firstSlot: width - 1, values: [2, 1] },
+      { firstSlot: 4 * width - 1, values: [3] },
+    ]);
+    // One partial row, two full rows together, a tail and one distant slot.
+    expect(texture.writes.length - writes).toBe(4);
+    expect([...texture.values.slice(width - 3, width + 2)]).toEqual([9, 7, 2, 1, 5]);
+    expect([...texture.values.slice(3 * width, 3 * width + 3)]).toEqual([5, 5, 7]);
+    expect(texture.values.at(-1)).toBe(3);
+  });
+
   it("uploads only an address when a tile reuses an existing order", () => {
     const { device, scene } = createScene();
     const install = (identity: string, tileId: number) => {
@@ -1317,10 +1338,10 @@ describe("GpuScene contribution lifecycle", () => {
         lod: 7,
       },
     ];
-    for (const [identity, tileId] of [
-      ["replace", 1],
-      ["retained", 2],
-    ] as const) {
+    // Leave enough retained slots between the old and new revisions that
+    // publication still requires two separate writes after range batching.
+    for (let tileId = 1; tileId <= 32; ++tileId) {
+      const identity = tileId === 1 ? "replace" : "retained-" + tileId;
       const reservation = scene.prepareRender(
         "origin",
         [11, 48, 0],

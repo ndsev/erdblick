@@ -125,7 +125,8 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     get measurementBasis(): 'ground' | 'physical' {
         return this.space === '2d' ? 'ground' : 'physical';
     }
-    private previousBasis?: 'ground' | 'physical';
+    private previousBasis: 'ground' | 'physical';
+    private previousCompatibleView: boolean;
     placementHint = '';
     metricsHint = '';
     heightEdit?: {
@@ -256,6 +257,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.helpers = new DrawingHelpersController(docs, () => state.editingPopovers.value);
         this.subscriptions.add(this.helpers.highlightChanged.subscribe(() => views.drawingChanged.next()));
         this.previousBasis = this.measurementBasis;
+        this.previousCompatibleView = this.compatibleView;
         this.subscriptions.add(this.changed.subscribe(() => views.drawingChanged.next()));
         views.drawingInput = {
             labelReplacement: viewId =>
@@ -350,17 +352,25 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.subscriptions.add(
             views.viewStateChanged.subscribe(reason => {
                 if (reason !== ViewRecalculationReason.Viewport) return;
-                if (this.previousBasis !== this.measurementBasis) {
+                const compatible = this.compatibleView;
+                const basisChanged = this.previousBasis !== this.measurementBasis;
+                // Reproject visible drawing aids, but a camera pan alone changes
+                // neither the tool palette nor the renderer’s drawing layers.
+                if (!basisChanged && this.previousCompatibleView === compatible && !this.active &&
+                    !this.cursor && !this.editGesture && !this.handles.length && !this.helpers.helper &&
+                    !this.annotationPrompt) return;
+                this.previousCompatibleView = compatible;
+                if (basisChanged) {
                     const active = this.active;
                     this.resetProvisionalGeometry();
-                    this.active = active && this.compatibleView;
+                    this.active = active && compatible;
                     this.previousBasis = this.measurementBasis;
                     this.measurementSelectionKey = '';
                     void this.refreshMeasurementSelection();
                 }
                 this.docs.notify(
                     'view',
-                    this.compatibleView
+                    compatible
                         ? ''
                         : 'Pointer drawing is unavailable in this view. Select a map view to continue.', 'warning'
                 );
@@ -813,6 +823,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.handlePress = undefined;
         this.resetProvisionalGeometry();
         this.previousBasis = this.measurementBasis;
+        this.previousCompatibleView = this.compatibleView;
         this.measurementSelectionKey = '';
         void this.refreshMeasurementSelection();
         if (this.previewId && this.sources.sources.has(this.previewId))

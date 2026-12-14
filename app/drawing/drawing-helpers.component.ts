@@ -95,7 +95,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
 
     /** Coalesce projection and clean field refresh to one frame for the complete helper host. */
     private schedule():void {
-        if(this.frame!==undefined)return;
+        if(!this.cards.length||this.frame!==undefined)return;
         this.frame=requestAnimationFrame(()=>{this.frame=undefined;this.layout();});
     }
 

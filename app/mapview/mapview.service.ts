@@ -119,8 +119,6 @@ export class MapViewService implements AppActionContributor {
     private static readonly SEARCH_COVERAGE_TILE_LIMIT = 1 << 20;
 
     /** Optional full-UI drawing input owner, keyed by stable view identity. */
-    readonly mapScales = new Map<string, {width: number; meters: number}>();
-    readonly scaleChanged = new Subject<void>();
     readonly drawingChanged = new Subject<void>();
     readonly drawingViewBounds = new Map<string, () => DOMRect>();
     /** Renderer-owned projection and focus, valid only for the captured canvas lifetime. */

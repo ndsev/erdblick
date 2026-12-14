@@ -93,6 +93,8 @@ interface SubsetPickSnapshot {
     readonly catalogRevision: number;
     /** False for foreign or mixed rows; classify local subsets only when picked. */
     singleLocalFeatureChannel?: boolean;
+    /** Selection reconciliation can ask the same immutable packet on every pan. */
+    lastTarget?: {id: string; references: readonly GpuScenePickReference[]};
     lastFeatureRow?: {featureId: string; reference: GpuScenePickReference};
 }
 
@@ -892,24 +894,25 @@ export class TileSubsetLayerVisualization {
         if (target.scope === "feature" && source.lastFeatureRow?.featureId === targetFeatureId) {
             return [source.lastFeatureRow.reference];
         }
-        if (target.scope === "shapepoint") {
-            const args = [target.baseFeatureId, target.geometryOrdinal, target.pointIndex, target.sourceId] as const;
-            const sample = target.sampleLocator;
-            return this.withGpuPickSubset(source, subset => sample
-                ? subset.findShapePointSamplePickReferences(...args, sample.attributeIndex, sample.fieldName, sample.candidateIndex)
-                : subset.findShapePointPickReferences(...args)) ?? [];
-        }
-        const entryIndex = target.scope === "attribute"
-            ? target.attributeIndex
-            : target.scope === "relation"
-                ? target.relationIndex
-                : -1;
-        return this.withGpuPickSubset(source, subset => subset.findPickReferences(
-            target.baseFeatureId,
-            target.scope,
-            BigInt(entryIndex),
-            BigInt(target.scope === "feature" ? -1 : target.validityIndex ?? -1)
-        )) ?? [];
+        if (source.lastTarget?.id === targetFeatureId) return source.lastTarget.references;
+        const references = this.withGpuPickSubset(source, subset => {
+            if (target.scope === "shapepoint") {
+                const args = [target.baseFeatureId, target.geometryOrdinal, target.pointIndex, target.sourceId] as const;
+                const sample = target.sampleLocator;
+                return sample
+                    ? subset.findShapePointSamplePickReferences(...args, sample.attributeIndex, sample.fieldName, sample.candidateIndex)
+                    : subset.findShapePointPickReferences(...args);
+            }
+            const entryIndex = target.scope === "attribute" ? target.attributeIndex
+                : target.scope === "relation" ? target.relationIndex : -1;
+            return subset.findPickReferences(
+                target.baseFeatureId, target.scope, BigInt(entryIndex),
+                BigInt(target.scope === "feature" ? -1 : target.validityIndex ?? -1)
+            );
+        });
+        if (!references) return [];
+        source.lastTarget = {id: targetFeatureId, references};
+        return references;
     }
 
     /** Keep one decoded model while the tile owner can release it on disposal. */

@@ -1,3 +1,4 @@
+import {signal} from "@angular/core";
 import {DeckGpuPresentation} from "./deck-gpu.presentation";
 import {closestVisibleProjectedSegmentPoint, type GeometrySnapCandidate} from './deck-geometry.util';
 import {DrawingPointerQueue} from './drawing-pointer.controller';
@@ -155,6 +156,7 @@ export abstract class DeckMapView implements IRenderView {
     /** Presentation indices are resolved from logical identity each time a renderer publishes. */
     protected get _viewIndex(): number { return this.viewSettings.viewIds.indexOf(this.viewId); }
     readonly viewId: string;
+    readonly mapScale = signal<{width: number; meters: number} | undefined>(undefined);
     readonly canvasId: string;
     private readonly canvasLayout: DeckCanvasLayout;
     protected deck: DeckGlDeck<DeckView> | null = null;
@@ -1114,12 +1116,12 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Coalesces camera-driven native tile-footprint updates to one operation per frame. */
     private scheduleViewportUpdate(): void {
-        this.updateMapScale();
         if (this.viewportUpdateRaf !== null) {
             return;
         }
         this.viewportUpdateRaf = window.requestAnimationFrame(() => {
             this.viewportUpdateRaf = null;
+            this.updateMapScale();
             this.updateViewport();
         });
     }
@@ -1863,9 +1865,13 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Sample ground distance at the scale bar, clear of the mirrored navigation column. */
     private updateMapScale(): void {
-        const viewport = this.deck?.getViewports()[0];
+        // A resize frame can run before Deck creates its view manager. The
+        // initial scale subscription samples again when the device is ready.
+        if (!this.deck?.isInitialized) return;
+        const viewport = this.deck.getViewports()[0];
         if (!viewport || !this.viewSettings.viewScaleState.getValue(this.viewId) || this.firstPersonSession) {
-            this.mapViewState.mapScales.delete(this.viewId); this.mapViewState.scaleChanged.next(); return;
+            this.mapScale.set(undefined);
+            return;
         }
         const mirrored = this.viewSettings.viewIds.length > 1 && this.viewSettings.viewIds[0] === this.viewId;
         const bounds=this.deckContainer?.getBoundingClientRect();
@@ -1874,12 +1880,15 @@ export abstract class DeckMapView implements IRenderView {
         const x=Math.max(0,Math.min(viewport.width-100,mirrored?edge+15:edge-115));
         const y=bounds&&control?Math.min(viewport.height-1,control.bottom-bounds.top-6):viewport.height-10;
         const start = viewport.unproject([x, y], {targetZ: 0}), end = viewport.unproject([x + 100, y], {targetZ: 0});
-        if ([...start, ...end].some(value => !Number.isFinite(value)) || Math.abs(start[1]) > 85.05113 || Math.abs(end[1]) > 85.05113) { this.mapViewState.mapScales.delete(this.viewId); this.mapViewState.scaleChanged.next(); return; }
+        if ([...start, ...end].some(value => !Number.isFinite(value)) || Math.abs(start[1]) > 85.05113 || Math.abs(end[1]) > 85.05113) {
+            this.mapScale.set(undefined);
+            return;
+        }
         const length = coreLib.drawingDistance(start[0], start[1], end[0], end[1]);
         if (!(length > 0)) return;
         const power = 10 ** Math.floor(Math.log10(length)), ratio = length / power;
         const meters = (ratio >= 5 ? 5 : ratio >= 2 ? 2 : 1) * power;
-        this.mapViewState.mapScales.set(this.viewId, {width: 100 * meters / length, meters}); this.mapViewState.scaleChanged.next();
+        this.mapScale.set({width: 100 * meters / length, meters});
     }
 
     /** Drawing and hit testing use the same visible controls and projected grip anchors. */

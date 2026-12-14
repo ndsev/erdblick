@@ -1,6 +1,5 @@
 import {DrawingState} from '../drawing/drawing.state';
 import {ChangeDetectorRef} from '@angular/core';
-import {MapViewService} from './mapview.service';
 import {
     AfterViewInit,
     Component,
@@ -57,7 +56,7 @@ import { IRenderView } from "./render-view.model";
                     <div class="compass-needle" #compassNeedle (click)="mapView()?.resetOrientation()"></div>
                 </div>
                 <div class="scene-mode-toggle" data-testid="scene-mode-toggle">
-                    @if (scaleEnabled && scale; as bar) { <div data-testid="map-scale" class="map-scale-bar" title="Local ground distance at this bar; varies with position and pitch">
+                    @if (scale; as bar) { <div data-testid="map-scale" class="map-scale-bar" title="Local ground distance at this bar; varies with position and pitch">
                         <span>{{bar.label}}</span>
                         <div [style.width.px]="bar.width" style="height:5px;border:1px solid currentColor;border-top:0"></div>
                     </div> }
@@ -106,16 +105,14 @@ export class ErdblickViewUIComponent implements AfterViewInit, OnDestroy {
         public stateService: AppStateService,
         private keyboardService: KeyboardService,
         private ngZone: NgZone,
-        public readonly viewSettings: MapViewState, private readonly views: MapViewService, cdr: ChangeDetectorRef, private readonly drawingState: DrawingState) {
+        public readonly viewSettings: MapViewState, cdr: ChangeDetectorRef, private readonly drawingState: DrawingState) {
         this.numViews = toSignal(this.viewSettings.numViewsState, { initialValue: this.viewSettings.numViewsState.getValue() });
         this.mapView$ = toObservable(this.mapView);
         this.mapViewSubscription.add(drawingState.unit.subscribe(() => cdr.markForCheck()));
-        this.mapViewSubscription.add(views.scaleChanged.subscribe(() => cdr.markForCheck()));
     }
 
-    get scaleEnabled(): boolean { return this.viewSettings.viewScaleState.getValue(this.mapView()?.viewIndex ?? 0); }
     get scale() {
-        const bar = this.views.mapScales.get(this.viewSettings.viewIdAt(this.mapView()?.viewIndex ?? 0));
+        const bar = this.mapView()?.mapScale();
         if (!bar) return undefined;
         const unit = this.drawingState.unit.value;
         if (unit !== 'miles') {

@@ -154,13 +154,16 @@ describe("TileSubsetLayerVisualization", () => {
         const picks = contributions[0];
         // Restored selections without a pointer still do a complete native lookup.
         expect(picks.findPickReferences!("Road.5")).toEqual([reference, peer]);
+        // Camera-only updates should reuse the result, even for mixed channels.
+        expect(picks.findPickReferences!("Road.5")).toEqual([reference, peer]);
+        expect(find).toHaveBeenCalledOnce();
         for (const entryOrdinal of [5, 6]) {
             const row = {...reference, entryOrdinal};
             const id = `Road.${entryOrdinal}`;
             expect(picks.resolvePick!(row)).toBe(id);
             expect(picks.findPickReferences!(id)).toEqual(test.reusable ? [row] : [reference, peer]);
         }
-        expect(find).toHaveBeenCalledTimes(test.reusable ? 1 : 3);
+        expect(find).toHaveBeenCalledTimes(test.reusable ? 1 : 2);
         expect(schema.mock.calls.length).toBeLessThanOrEqual(1);
     });
 

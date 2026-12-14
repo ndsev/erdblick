@@ -11,14 +11,25 @@ import type { RenderViewCameraState } from "../../../../app/mapview/render-view.
 /** Constructs a real camera owner with inert collaborators and no WebGL canvas. */
 function createView() {
     const state = { setView: vi.fn(), numViews: 2, focusedView: 1, viewSync: [] };
-    const viewState = { setViewport: vi.fn(), drawingViewBounds: new Map(), drawingViewGeometry: new Map(),
-        mapScales: new Map(), scaleChanged: {next: vi.fn()} };
+    const viewState = { setViewport: vi.fn(), drawingViewBounds: new Map(), drawingViewGeometry: new Map() };
     const view = new DeckMapView3D(1, 'camera-test', {} as never, viewState as never,
         {} as never, { setHoveredFeatures: vi.fn() } as never, {} as never,
         {} as never, {} as never, state as never, {} as never,
         { setCameraInteracting: vi.fn(), clearDeckPresentationDiagnostics: vi.fn() } as never, Object.assign(state as never, { viewIdAt: (index: number) => String(index), viewIds: ["0", "1"] }) as never, state as never as never, state as never as never, {} as never);
     return { view, state, viewState };
 }
+
+it('waits for the Deck view manager before sampling the scale on an early resize', () => {
+    const {view} = createView();
+    const deck = {isInitialized: false, getViewports: vi.fn(() => [])};
+    view['deck'] = deck as never;
+    view['updateMapScale']();
+    expect(deck.getViewports).not.toHaveBeenCalled();
+    deck.isInitialized = true;
+    view['updateMapScale']();
+    expect(deck.getViewports).toHaveBeenCalledOnce();
+    expect(view.mapScale()).toBeUndefined();
+});
 
 describe('Deck view removal camera handoff', () => {
     it('reads a detached live pose without persistence and exposes gesture ownership', async () => {

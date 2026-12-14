@@ -347,44 +347,55 @@ class FloatLookupTable {
     this.validateRanges(updates);
     const valuesPerSlot = this.texelsPerSlot * this.componentsPerTexel;
     let requiredSlots = this.capacitySlots;
-    const normalized = updates.map(({ firstSlot, values }) => {
-      const source =
-        values instanceof Float32Array ? values : Float32Array.from(values);
-      requiredSlots = Math.max(
-        requiredSlots,
-        firstSlot + source.length / valuesPerSlot,
-      );
-      return { firstSlot, source };
-    });
-    this.ensureCapacity(requiredSlots);
-    for (const { firstSlot, source } of normalized) {
-      const slotCount = source.length / valuesPerSlot;
-      if (slotCount === 0) {
-        continue;
-      }
-      let texelOffset = firstSlot * this.texelsPerSlot;
-      let remainingTexels = slotCount * this.texelsPerSlot;
-      let sourceValue = 0;
-      while (remainingTexels > 0) {
-        const x = texelOffset % GPU_SCENE_LOOKUP_WIDTH;
-        const y = Math.floor(texelOffset / GPU_SCENE_LOOKUP_WIDTH);
-        const width = Math.min(
-          remainingTexels,
-          GPU_SCENE_LOOKUP_WIDTH - x,
-        );
-        this.gpuTexture!.writeData(
-          source.subarray(sourceValue, sourceValue + width * this.componentsPerTexel),
-          { x, y, width, height: 1 },
-        );
-        this._uploadedBytes += width * this.componentsPerTexel * Float32Array.BYTES_PER_ELEMENT;
-        this._uploadCount += 1;
-        texelOffset += width;
-        sourceValue += width * this.componentsPerTexel;
-        remainingTexels -= width;
-      }
-      this.values.set(source, firstSlot * valuesPerSlot);
+    for (const { firstSlot, values } of updates) {
+      requiredSlots = Math.max(requiredSlots, firstSlot + values.length / valuesPerSlot);
     }
+    this.ensureCapacity(requiredSlots);
+
+    // Updating the CPU mirror in submission order preserves overlapping writes.
+    // Upload nearby spans together: luma and the browser both pay per call,
+    // even for a single four-byte order address. Intervening texels stay intact.
+    for (const { firstSlot, values } of updates) {
+      this.values.set(values, firstSlot * valuesPerSlot);
+    }
+    const sorted = updates.length > 1
+      ? [...updates].sort((a, b) => a.firstSlot - b.firstSlot)
+      : updates;
+    const maxGap = 64 / this.componentsPerTexel; // At most 256 extra bytes per join.
+    let first = 0;
+    let end = 0;
+    for (const { firstSlot, values } of sorted) {
+      if (!values.length) continue;
+      const start = firstSlot * this.texelsPerSlot;
+      if (end && start > end + maxGap) {
+        this.uploadTexels(first, end);
+        first = start;
+      } else if (!end) {
+        first = start;
+      }
+      end = Math.max(end, start + values.length / this.componentsPerTexel);
+    }
+    if (end) this.uploadTexels(first, end);
     this._revision += 1;
+  }
+
+  /** Send a contiguous interval in at most three writes: head, full rows, tail. */
+  private uploadTexels(first: number, end: number): void {
+    while (first < end) {
+      const x = first % GPU_SCENE_LOOKUP_WIDTH;
+      const width = Math.min(end - first, GPU_SCENE_LOOKUP_WIDTH - x);
+      const height = width === GPU_SCENE_LOOKUP_WIDTH
+        ? Math.floor((end - first) / GPU_SCENE_LOOKUP_WIDTH)
+        : 1;
+      const next = first + width * height;
+      const data = this.values.subarray(first * this.componentsPerTexel, next * this.componentsPerTexel);
+      this.gpuTexture!.writeData(data, {
+        x, y: Math.floor(first / GPU_SCENE_LOOKUP_WIDTH), width, height,
+      });
+      this._uploadedBytes += data.byteLength;
+      this._uploadCount += 1;
+      first = next;
+    }
   }
 
   /** Mark a recycled slot inactive while preserving the texture allocation. */

@@ -671,6 +671,30 @@ function toolFixture() {
 }
 
 describe('Drawing input ownership and implicit sources', () => {
+    it('does not rebuild idle drawing controls and layers when only the camera moves', () => {
+        const {tools, views, owners} = toolFixture();
+        const controls = vi.fn(), layers = vi.fn();
+        tools.changed.subscribe(controls);
+        views.drawingChanged.subscribe(layers);
+        const pan = () => views.viewStateChanged.next(ViewRecalculationReason.Viewport);
+        pan();
+        pan();
+        expect(controls).not.toHaveBeenCalled();
+        expect(layers).not.toHaveBeenCalled();
+
+        owners.viewSettings.mode2dState.next(0, tools.space !== '2d');
+        pan();
+        expect(controls).toHaveBeenCalled();
+        expect(layers).toHaveBeenCalled();
+        controls.mockClear();
+        pan();
+        expect(controls).not.toHaveBeenCalled();
+
+        tools.annotationPrompt = true;
+        pan();
+        expect(controls).toHaveBeenCalled();
+    });
+
     it.each(['polyline', 'polygon'] as const)(
         'undoes each rapid %s vertex across the minimum geometry threshold and continues after redo',
         async mode => {
