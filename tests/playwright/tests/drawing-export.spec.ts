@@ -34,7 +34,7 @@ test('exports compact or complete geometry without saving, then reimports and re
     const {rows,revision}=await action(page,'objects',{mapId});
     expect(rows[0].geometryType).toBe('LineString');expect(rows[0].vertexCount).toBeGreaterThan(3);
     await action(page,'edit',{mapId,revision,operations:[{type:'set',id:rows[0].id,path:'/properties/name',value:'Edited survey 🗺️'}]});
-    await localMapAction(page, 'Survey.geojson', 'Open in Editor');
+    await localMapAction(page, 'Survey.geojson', 'Edit GeoJson');
     const before=await action(page,'list'), compact=await readDocument(page,mapId);
     expect(before.documents.find((doc:any)=>doc.mapId===mapId).dirty).toBe(true);
     expect(JSON.parse(compact).features[0].geometry).toBeNull();

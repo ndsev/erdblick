@@ -71,7 +71,7 @@ test('selects without mutation, shares the GeoJSON editor, and reopens helpers w
     await height.fill('23.5');await height.press('Enter');
     await expect.poll(async()=>(await feature(page,f.mapId,f.objectId))['erdblick:drawing'].points[0][2]).toBe(23.5);
     await expect(helper).toHaveCount(1);
-    await f.toolbar.getByRole('button',{name:'Drawing options',exact:true}).click();await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
+    await f.toolbar.getByRole('button',{name:'Drawing options',exact:true}).click();await page.getByRole('menuitem',{name:'Edit GeoJson',exact:true}).click();
     const quick=page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(quick.locator('.cm-content')).toContainText('23.5');
     await expect(quick.getByRole('tab')).toHaveCount(0);

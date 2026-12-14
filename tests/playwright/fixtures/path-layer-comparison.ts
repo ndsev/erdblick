@@ -1,4 +1,5 @@
-import {COORDINATE_SYSTEM, Deck} from '@deck.gl/core';
+import {COORDINATE_SYSTEM, Deck, WebMercatorViewport} from '@deck.gl/core';
+import {webgl2Adapter} from '@luma.gl/webgl';
 import {IconLayer, PathLayer, TextLayer} from '@deck.gl/layers';
 import {lngLatToWorld, unitsPerMeter, worldToLngLat} from '@math.gl/web-mercator';
 import type {Device} from '@luma.gl/core';
@@ -25,6 +26,44 @@ import {
 const ORIGIN: [number, number, number] = [11.94668514, 57.64600107, 0];
 const WIDTH = 620;
 const HEIGHT = 500;
+
+/** Sample one raised stroke crossing a lower road and the clear background. */
+export async function contactProfiles() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 32;
+    const gl = canvas.getContext('webgl2', {alpha: true, antialias: false})!;
+    const device = await webgl2Adapter.attach(gl);
+    const shading = new DeckContactShading(device, gl);
+    try {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shading.prepare()!.handle as WebGLFramebuffer);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clearDepth(1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.clearColor(1, 1, 1, 1);
+        gl.scissor(0, 16, 32, 8);
+        gl.clearDepth(0.90);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.scissor(16, 0, 8, 32);
+        gl.clearDepth(0.899);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        shading.render(new WebMercatorViewport({width: 32, height: 32}));
+
+        // On white, a translucent black shadow and a darkened opaque stroke
+        // lose the same amount of light (alpha minus premultiplied red).
+        const profile = (y: number) => {
+            const pixels = new Uint8Array(4 * 5);
+            gl.readPixels(13, y, 5, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            return [0, 4, 8, 12, 16].map(i => pixels[i + 3] - pixels[i]);
+        };
+        return {background: profile(8), crossing: profile(20)};
+    } finally {
+        shading.destroy();
+        device.destroy();
+    }
+}
 
 /** Identical input geometry and styling for the two independent renderers. */
 interface TestPath {

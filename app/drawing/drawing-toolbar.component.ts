@@ -167,7 +167,7 @@ export class DrawingToolbarComponent implements OnDestroy {
                     }
                 },
                 {
-                    label: 'Open in Editor',
+                    label: 'Edit GeoJson',
                     disabled: !this.documents.activeId,
                     command: () => {
                         this.options?.hide();

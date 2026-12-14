@@ -34,7 +34,7 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await page.goto('/?v2=1&vid=0&n=1&vx=0&dd=0&tb=1&bg=world-overview~37');
     await waitForAppReady(page);
     await openLayerDialog(page);
-    const header = page.getByTestId('map-tab-0').locator('p-accordion-header');
+    const header = page.getByTestId('map-tab-0').locator('.single-map-header');
     const group = header.getByRole('group', {name: 'Map display controls'});
     const chevron = group.getByRole('button', {name: 'Map display settings'});
     const menu = page.getByRole('dialog', {name: 'Map display settings'});
@@ -44,7 +44,10 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     ];
     await expect(header.locator('button[aria-haspopup=dialog]')).toHaveCount(1);
     await expect(group.getByRole('button')).toHaveCount(5);
-    const expanded = await header.getAttribute('aria-expanded');
+    await expect(page.getByTestId('map-tab-0').locator('p-accordion-header')).toHaveCount(0);
+    const background = await page.locator('.map-filter').evaluate(el => getComputedStyle(el).backgroundColor);
+    expect(background).not.toBe('rgba(0, 0, 0, 0)');
+    await expect(header).toHaveCSS('background-color', background);
 
     for (const {name, enabled} of settings) {
         const button = group.getByRole('button', {name, exact: true});
@@ -58,13 +61,12 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await expect(chevron).toHaveAttribute('aria-expanded', 'true');
     await expect(menu.getByRole('switch', {name: 'Vertices', exact: true})).toBeFocused();
     const bounds = await chevron.boundingBox();
-    const titleChevron = await header.locator('.p-accordionheader-toggle-icon').boundingBox();
+    await expect(header.locator('.p-accordionheader-toggle-icon')).toHaveCount(0);
     for (const {name} of settings) {
         const toggle = await group.getByRole('button', {name, exact: true}).boundingBox();
         expect(bounds!.width).toBe(toggle!.width - 4);
         expect(bounds!.height).toBe(toggle!.height);
     }
-    expect(titleChevron!.x - bounds!.x - bounds!.width).toBeGreaterThanOrEqual(10);
     const mark = (await chevron.locator('svg path').boundingBox())!;
     expect(Math.abs(mark.x + mark.width / 2 - bounds!.x - bounds!.width / 2)).toBeLessThan(0.5);
     expect(Math.abs(mark.y + mark.height / 2 - bounds!.y - bounds!.height / 2)).toBeLessThan(0.5);
@@ -87,7 +89,7 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await modes.getByRole('button', {name: 'XYZ'}).press('Escape');
     await expect(menu).toBeHidden();
     await expect(chevron).toBeFocused();
-    await expect(header).toHaveAttribute('aria-expanded', expanded!);
+    await expect(page.getByTestId('map-tree-0')).toBeVisible();
     const gridButton = group.getByRole('button', {name: 'Tile Grid'});
     await gridButton.click();
     await gridButton.click();

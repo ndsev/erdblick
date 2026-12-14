@@ -124,7 +124,7 @@ test.describe('UI quick-fix regressions', () => {
         await expect(mapPreset).toBeEnabled();
         await expect(layerItem).toHaveAttribute('aria-expanded', 'false');
         await expect(layerRow.getByRole('combobox')).toBeEnabled();
-        await expect(layerRow.locator('.level-indicator')).toBeVisible();
+        await expect(layerRow.locator('.layer-level-controls')).toBeVisible();
 
         await resizeMapsPanel(page, 400);
         const mapActions = mapRow.getByRole('button', {name: 'Map actions for TestMap'});
@@ -132,23 +132,21 @@ test.describe('UI quick-fix regressions', () => {
         const bounds = async (control: typeof mapRow) => (await control.boundingBox())!;
         async function expectAlignedPresets() {
             const map = await bounds(mapRow.locator('.row-preset'));
-            const actions = await bounds(mapActions);
-            expect(actions.width).toBeCloseTo(actions.height, 0);
-            expect(actions.x - map.x - map.width).toBeGreaterThan(0);
-            expect(actions.x - map.x - map.width).toBeLessThan(8);
             for (const control of await layerItem.locator('.row-preset').all()) {
                 const layer = await bounds(control);
                 expect(layer.width).toBeCloseTo(map.width, 0);
                 expect(layer.x).toBeCloseTo(map.x, 0);
             }
-            for (const control of await layerItem.locator('.row-actions-trigger, .style-preset-row .style-option-edit-button').all()) {
+            const panel = await bounds(tree);
+            expect(panel.x + panel.width - map.x - map.width).toBeLessThan(8);
+            for (const control of await tree.locator('.row-actions-trigger:visible, .style-option-edit-button:visible').all()) {
                 const box = await bounds(control);
-                expect(box.x).toBeCloseTo(actions.x, 0);
                 expect(box.width).toBeCloseTo(box.height, 0);
+                expect(box.x + box.width).toBeLessThan(map.x);
             }
         }
         await expectAlignedPresets();
-        const badge = await bounds(layerRow.locator('.level-indicator'));
+        const badge = await bounds(layerRow.locator('.layer-level-controls'));
         const preset = await bounds(layerRow.locator('.row-preset'));
         expect(preset.x - badge.x - badge.width).toBeLessThan(8);
         await mapRow.hover();
@@ -170,19 +168,19 @@ test.describe('UI quick-fix regressions', () => {
         await expect(limit).toHaveCount(0);
         await page.keyboard.press('Escape');
 
-        await layerRow.hover();
-        await expect(layerRow.locator('.row-quick-actions')).toHaveCSS('opacity', '1');
-        await expect(layerRow.getByRole('spinbutton')).toBeVisible();
-        await expect(layerRow.locator('.level-indicator')).toBeHidden();
+        const auto = layerRow.getByRole('button', {name: 'Automatic data level for WayLayer'});
+        const oldAuto = await auto.getAttribute('aria-pressed');
+        const spin = layerRow.getByRole('spinbutton');
+        const up = layerRow.locator('.p-inputnumber-increment-button');
+        const down = layerRow.locator('.p-inputnumber-decrement-button');
+        await expect(spin).toBeVisible();
+        expect((await bounds(up)).x).toBeCloseTo((await bounds(down)).x, 0);
+        expect((await bounds(up)).x).toBeGreaterThan((await bounds(spin)).x);
+        expect((await bounds(up)).y).toBeLessThan((await bounds(down)).y);
+        await expect(auto.locator('span')).toBeHidden();
         await tree.screenshot({path: testInfo.outputPath('compact-level.png')});
-        await layerActions.click();
-        const menu = page.locator('.map-row-menu:visible');
-        const menuAuto = menu.getByRole('button', {name: 'Automatic data level for WayLayer'});
-        const oldAuto = await menuAuto.getAttribute('aria-pressed');
-        await expect(menu.getByRole('spinbutton')).toBeVisible();
-        await menuAuto.click();
-        await expect(menuAuto).toHaveAttribute('aria-pressed', String(oldAuto !== 'true'));
-        await page.keyboard.press('Escape');
+        await auto.click();
+        await expect(auto).toHaveAttribute('aria-pressed', String(oldAuto !== 'true'));
 
         await toggle(layerItem).click();
         await expect(layerRow.getByRole('combobox')).toHaveCount(0);
@@ -208,41 +206,59 @@ test.describe('UI quick-fix regressions', () => {
         await expectAlignedPresets();
         await mapSwitch.uncheck();
         await expect(mapItem).toHaveAttribute('aria-expanded', 'true');
-        await expect(mapPreset).toBeDisabled();
-        await expect(layerPreset).toBeDisabled();
+        await expect(mapPreset).toBeEnabled();
+        await expect(layerPreset).toBeEnabled();
+        await expect(mapPreset).toHaveText('Disabled');
+        await expect(layerPreset).toHaveText('Disabled');
         await page.getByTestId('map-filter-input').hover();
         await expect(mapActions).toBeVisible();
-        await expect(layerActions).toBeVisible();
-        const expandedBadge = await bounds(layerRow.locator('.level-indicator'));
-        expect((await bounds(layerActions)).x - expandedBadge.x - expandedBadge.width).toBeLessThan(8);
         for (const scheme of ['dark', 'light'] as const) {
             await page.emulateMedia({colorScheme: scheme});
             await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('erdblick-dark'))).toBe(scheme === 'dark');
-            await expect(mapRow.locator('.row-preset')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
             await tree.screenshot({path: testInfo.outputPath(`disabled-${scheme}.png`)});
         }
 
+        const choose = async (control: typeof mapPreset, name: string) => {
+            await control.click();
+            await page.getByRole('option', {name, exact: true}).click();
+        };
+        await choose(mapPreset, 'Overview');
+        await expect(mapSwitch).toBeChecked();
+        await expect(layerPreset).toHaveText('Lines');
+        await choose(mapPreset, 'Disabled');
+        await expect(mapSwitch).not.toBeChecked();
+        await mapSwitch.check();
+        await expect(mapPreset).toHaveText('Overview');
+        await expect(layerPreset).toHaveText('Lines');
+        await choose(layerPreset, 'Disabled');
+        await expect(layerRow.getByRole('checkbox')).not.toBeChecked();
+        await choose(layerPreset, 'Hidden');
+        await expect(layerRow.getByRole('checkbox')).toBeChecked();
+        await expect(layerPreset).toHaveText('Hidden');
+        await choose(layerPreset, 'Disabled');
+        await layerRow.getByRole('checkbox').check();
+        await expect(layerPreset).toHaveText('Hidden');
+
+        await resizeMapsPanel(page, 500);
+        const shortcuts = mapRow.locator('.row-quick-actions');
+        await expect(shortcuts).toBeVisible();
+        await tree.screenshot({path: testInfo.outputPath('middle-controls.png')});
+
         await resizeMapsPanel(page, 850);
         await expectAlignedPresets();
+        await expect(layerActions).toBeHidden();
+        await expect(mapActions).toBeHidden();
         await layerRow.hover();
-        await expect(layerActions).toBeVisible();
+        await expect(auto.locator('span')).toBeVisible();
+        expect((await bounds(up)).x).toBeGreaterThan((await bounds(down)).x);
+        expect((await bounds(up)).y).toBeCloseTo((await bounds(down)).y, 0);
         const levelEditor = await bounds(layerRow.locator('.layer-level-controls'));
-        expect((await bounds(layerActions)).x - levelEditor.x - levelEditor.width).toBeLessThan(8);
+        const row = await bounds(layerRow);
+        expect(row.x + row.width - levelEditor.x - levelEditor.width).toBeLessThan(8);
         await tree.screenshot({path: testInfo.outputPath('expanded-level.png')});
-        const levelInput = layerRow.getByRole('spinbutton');
-        await expect(levelInput).toBeVisible();
-        await levelInput.click();
-        await page.getByTestId('map-filter-input').hover();
-        await expect(layerRow.locator('.row-quick-actions')).toHaveCSS('opacity', '0');
-        await page.keyboard.press('Tab');
-        await expect(layerRow.locator('.row-quick-actions')).toHaveCSS('opacity', '1');
-        await mapRow.hover();
-        await expect(layerRow.locator('.row-quick-actions')).toHaveCSS('opacity', '0');
-        await layerRow.hover();
-        await expect(layerRow.getByRole('button', {name: 'Automatic data level for WayLayer'}))
-            .toHaveAttribute('aria-pressed', String(oldAuto !== 'true'));
+        await expect(auto).toHaveAttribute('aria-pressed', String(oldAuto !== 'true'));
         await mapSwitch.hover();
-        await expect(mapActions).toBeVisible();
+        await expect(mapActions).toBeHidden();
         const flags = mapRow.getByRole('group', {name: 'Coverage'});
         const wideLimit = flags.getByRole('button', {name: 'Limit data to coverage'});
         await expect(wideLimit).toHaveAttribute('aria-pressed', 'false');
@@ -250,14 +266,19 @@ test.describe('UI quick-fix regressions', () => {
         await wideLimit.click();
         await expect(wideLimit).toHaveAttribute('aria-pressed', 'true');
         expect((await bounds(wideLimit)).height).toBeCloseTo((await bounds(mapRow.locator('.row-preset'))).height, 0);
+        const bg = (control: typeof mapRow) => control.evaluate(el => getComputedStyle(el).backgroundColor);
+        const inactive = flags.getByRole('button', {name: 'Show coverage'});
+        const hoveredFlag = await bg(wideLimit);
+        const hoveredTool = await bg(inactive);
+        expect(hoveredFlag).not.toBe(hoveredTool);
         await page.getByTestId('map-filter-input').hover();
-        await expect(mapRow.locator('.row-quick-actions')).toHaveCSS('opacity', '0');
-        await mapActions.click();
-        await expect(limit).toBeChecked();
-        await page.keyboard.press('Escape');
-        await page.getByTestId('map-filter-input').hover();
+        await expect.poll(() => bg(inactive)).not.toBe(hoveredTool);
+        await expect.poll(() => bg(wideLimit)).not.toBe(hoveredFlag);
+        expect(await bg(wideLimit)).not.toBe(await bg(inactive));
         await tree.screenshot({path: testInfo.outputPath('idle-wide.png')});
         const checkbox = await bounds(layerRow.locator('.p-checkbox'));
+        const sheet = await bounds(styleRow.locator('xpath=ancestor::*[contains(@class, "p-tree-node-content")][1]'));
+        expect(Math.abs(sheet.x - checkbox.x)).toBeLessThan(2);
         const expand = await bounds(expandOptions);
         const offset = (expand.x + expand.width / 2) - (checkbox.x + checkbox.width / 2);
         expect(Math.abs(offset)).toBeLessThan(2);
@@ -266,6 +287,9 @@ test.describe('UI quick-fix regressions', () => {
             await expectAlignedPresets();
             await expectNoHorizontalScroll(page);
         }
+        await mapActions.click();
+        await expect(limit).toBeChecked();
+        await page.keyboard.press('Escape');
         await mapSwitch.check();
         const namesPreset = layerItem.getByRole('combobox', {name: 'Layer preset for WayLayer / Names'});
         await namesPreset.click();
@@ -300,21 +324,33 @@ test.describe('UI quick-fix regressions', () => {
         await resizeMapsPanel(page, 400);
         const layer = tree.locator('.map-layer-row');
         const item = layer.locator('xpath=ancestor::*[@role="treeitem"][1]');
-        await expect(layer.getByRole('combobox')).toHaveText('Standard Options');
-        await layer.getByRole('combobox').click();
-        await expect(page.getByRole('option')).toHaveText(['Standard Options']);
-        await page.keyboard.press('Escape');
+        const map = tree.locator('.map-tree-row');
+        for (const row of [map, layer]) {
+            const select = row.getByRole('combobox');
+            await row.getByRole('checkbox').check();
+            await expect(select).toHaveText('Enabled');
+            await select.click();
+            await expect(page.getByRole('option')).toHaveText(['Enabled', 'Disabled']);
+            await page.getByRole('option', {name: 'Disabled'}).click();
+            await expect(row.getByRole('checkbox')).not.toBeChecked();
+            await select.click();
+            await page.getByRole('option', {name: 'Enabled'}).click();
+            await expect(row.getByRole('checkbox')).toBeChecked();
+        }
         await item.locator(':scope > .p-tree-node-content .p-tree-node-toggle-button').click();
         await expect(item.getByText('Places style', {exact: true})).toBeVisible();
         await expect(item.getByRole('button', {name: 'Edit style sheet Places'})).toBeVisible();
-        await expect(item.getByText('No style options.')).toHaveCSS('font-style', 'italic');
-        await expect(item.getByRole('combobox')).toHaveText('Standard Options');
+        const emptySheet = item.getByRole('button', {name: 'Options for Places'});
+        await expect(emptySheet).toBeDisabled();
+        await expect(emptySheet).toHaveAttribute('aria-expanded', 'false');
+        await expect(item.getByText('No style options.')).toHaveCount(0);
+        await expect(item.getByRole('combobox')).toHaveText('Enabled');
         await expect.poll(() => item.locator('.p-select-label').evaluate(label => label.scrollWidth - label.clientWidth))
             .toBeLessThanOrEqual(1);
         await tree.screenshot({path: testInfo.outputPath('poi-style.png')});
     });
 
-    test('long labels take back the space for idle shortcuts beside standard options', async ({page}, testInfo) => {
+    test('long labels take back available space without jumping on hover', async ({page}, testInfo) => {
         const name = 'Long label — ' + 'name of a detailed map and layer '.repeat(5);
         await page.route(/\/sources(?:\?.*)?$/, async route => {
             const response = await route.fetch();
@@ -330,7 +366,7 @@ test.describe('UI quick-fix regressions', () => {
         });
         await navigateToRoot(page);
         await openLayerDialog(page);
-        await resizeMapsPanel(page, 850);
+        await resizeMapsPanel(page, 520);
         const tree = page.getByTestId('map-tree-0');
         const map = tree.locator('.map-tree-row');
         const item = map.locator('xpath=ancestor::*[@role="treeitem"][1]');
@@ -340,23 +376,19 @@ test.describe('UI quick-fix regressions', () => {
         const layer = tree.locator('.map-layer-row');
         await expect(layer).toBeVisible();
         await expectNoHorizontalScroll(page);
-        await expect(map.locator('.row-preset')).toHaveCount(0);
-        await expect(layer.getByRole('combobox')).toHaveText('Standard Options');
         const filter = page.getByTestId('map-filter-input');
         for (const row of [map, layer]) {
             await filter.hover();
-            const label = row.locator('label');
+            const label = row.locator('.map-tree-title, .layer-tree-title');
             await expect(label).toContainText('Long label');
-            const button = row.locator('.row-actions-trigger');
+            await expect(row.getByRole('combobox')).toHaveText(/^(Enabled|Disabled)$/);
+            const controls = row.locator('.row-controls');
             const idle = (await label.boundingBox())!;
-            const anchor = (await button.boundingBox())!;
-            const selectWidth = row === layer ? (await layer.locator('.row-preset').boundingBox())!.width : 0;
-            expect(anchor.x - idle.x - idle.width - selectWidth).toBeLessThan(72);
+            const anchor = (await controls.boundingBox())!;
+            expect(anchor.x - idle.x - idle.width).toBeLessThan(12);
             await row.hover();
-            expect((await label.boundingBox())!.width).toBeLessThan(idle.width - 45);
-            expect((await button.boundingBox())!.x).toBeCloseTo(anchor.x, 0);
-            await filter.hover();
             expect((await label.boundingBox())!.width).toBeCloseTo(idle.width, 0);
+            expect((await controls.boundingBox())!.x).toBeCloseTo(anchor.x, 0);
         }
         await tree.screenshot({path: testInfo.outputPath('idle-long-labels.png')});
         for (const width of [850, 620, 480, 390, 350]) {

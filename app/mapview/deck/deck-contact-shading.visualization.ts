@@ -82,95 +82,54 @@ float contact_view_depth(float depth) {
   return abs(contactShading.projectionTerms.y / denominator);
 }
 
-float contact_response(
-    float expectedDepth,
-    float sampledDepth,
-    float oppositeDepth,
-    float centerDepth) {
-  float relativeDelta = max(expectedDepth - sampledDepth, 0.0) /
-    max(centerDepth, 0.000001);
-  // Perspective depth is curved across steeply sloped surfaces. Suppress that
-  // predictable residual while retaining the much larger discontinuity where
-  // an actual foreground surface meets the sampled receiver.
-  float relativeSpan = abs(sampledDepth - oppositeDepth) /
-    max(centerDepth, 0.000001);
-  float slopeBias = 0.00015 + 0.08 * relativeSpan;
-  float contact = smoothstep(slopeBias, slopeBias + 0.00235, relativeDelta);
-  float silhouetteRejection = 1.0 - smoothstep(0.08, 0.25, relativeDelta);
-  return contact * silhouetteRejection;
-}
-
-ivec2 contact_sample_coordinate(ivec2 pixel, ivec2 offset, ivec2 textureSize) {
-  return clamp(pixel + offset, ivec2(0), textureSize - ivec2(1));
-}
-
-float contact_pair(
-    ivec2 pixelOffset,
-    ivec2 pixel,
-    ivec2 depthTextureSize,
-    float centerDepth) {
-  float positiveRaw = texelFetch(
-    contactDepthTexture,
-    contact_sample_coordinate(pixel, pixelOffset, depthTextureSize),
-    0).r;
-  float negativeRaw = texelFetch(
-    contactDepthTexture,
-    contact_sample_coordinate(pixel, -pixelOffset, depthTextureSize),
-    0).r;
-  bool positiveValid = positiveRaw < 0.999999;
-  bool negativeValid = negativeRaw < 0.999999;
-  float positiveDepth = positiveValid
-    ? contact_view_depth(positiveRaw)
-    : centerDepth;
-  float negativeDepth = negativeValid
-    ? contact_view_depth(negativeRaw)
-    : centerDepth;
-  float positiveResponse = positiveValid
-    ? contact_response(
-        2.0 * centerDepth - negativeDepth,
-        positiveDepth,
-        negativeDepth,
-        centerDepth)
-    : 0.0;
-  float negativeResponse = negativeValid
-    ? contact_response(
-        2.0 * centerDepth - positiveDepth,
-        negativeDepth,
-        positiveDepth,
-        centerDepth)
-    : 0.0;
-  return max(positiveResponse, negativeResponse);
+float contact_pair(ivec2 offset, ivec2 pixel, ivec2 limit, float centerDepth) {
+  float a = texelFetch(contactDepthTexture, clamp(pixel + offset, ivec2(0), limit), 0).r;
+  float b = texelFetch(contactDepthTexture, clamp(pixel - offset, ivec2(0), limit), 0).r;
+  // A plain map background has no depth. A covered neighbor still casts a
+  // shadow onto it, just as it would onto an opaque map polygon.
+  if (centerDepth == 0.0) {
+    return min(a, b) < 0.999999 ? 1.0 : 0.0;
+  }
+  float depthA = a < 0.999999 ? contact_view_depth(a) : centerDepth;
+  float depthB = b < 0.999999 ? contact_view_depth(b) : centerDepth;
+  // Opposite samples cancel the local slope. Reject steep slopes and distant
+  // silhouettes so slanted surfaces don't shadow themselves.
+  float relativeDelta = ((centerDepth - depthA) + (centerDepth - depthB)) / centerDepth;
+  float slopeBias = 0.00015 + 0.08 * abs(depthA - depthB) / centerDepth;
+  return smoothstep(slopeBias, slopeBias + 0.00235, relativeDelta)
+    * (1.0 - smoothstep(0.08, 0.25, relativeDelta));
 }
 
 void main(void) {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
-  ivec2 depthTextureSize = textureSize(contactDepthTexture, 0);
+  ivec2 limit = textureSize(contactDepthTexture, 0) - 1;
   vec4 sceneColor = texelFetch(contactColorTexture, pixel, 0);
   float centerRaw = texelFetch(contactDepthTexture, pixel, 0).r;
-  if (centerRaw >= 0.999999) {
-    fragColor = sceneColor;
-    return;
-  }
-  float centerDepth = contact_view_depth(centerRaw);
-  float occlusion = 0.0;
-  occlusion += contact_pair(ivec2(2, 0), pixel, depthTextureSize, centerDepth);
-  occlusion += contact_pair(ivec2(0, 2), pixel, depthTextureSize, centerDepth);
-  occlusion += contact_pair(ivec2(1, 1), pixel, depthTextureSize, centerDepth);
-  occlusion += contact_pair(ivec2(1, -1), pixel, depthTextureSize, centerDepth);
-  occlusion += 0.65 * contact_pair(
-    ivec2(5, 0), pixel, depthTextureSize, centerDepth);
-  occlusion += 0.65 * contact_pair(
-    ivec2(0, 5), pixel, depthTextureSize, centerDepth);
-  float shadow = 1.0 - exp(-0.7 * occlusion);
-  float alpha = contactShading.opacity * smoothstep(0.04, 0.7, shadow);
-  fragColor = vec4(sceneColor.rgb * (1.0 - alpha), sceneColor.a);
+  float depth = centerRaw < 0.999999 ? contact_view_depth(centerRaw) : 0.0;
+  // Weight the nearest contacts most strongly. A single kernel covers both
+  // road crossings and outer edges regardless of the authored stroke width.
+  float occlusion = 0.25 * (
+    contact_pair(ivec2(1, 0), pixel, limit, depth) +
+    contact_pair(ivec2(0, 1), pixel, limit, depth));
+  occlusion += 0.175 * (
+    contact_pair(ivec2(1, 1), pixel, limit, depth) +
+    contact_pair(ivec2(1, -1), pixel, limit, depth));
+  occlusion += 0.10 * (
+    contact_pair(ivec2(2, 1), pixel, limit, depth) +
+    contact_pair(ivec2(2, -1), pixel, limit, depth) +
+    contact_pair(ivec2(1, 2), pixel, limit, depth) +
+    contact_pair(ivec2(1, -2), pixel, limit, depth));
+  // Black over premultiplied scene color also shades the CSS background
+  // showing through a transparent canvas.
+  float alpha = contactShading.opacity * min(occlusion, 1.0);
+  fragColor = mix(sceneColor, vec4(0.0, 0.0, 0.0, 1.0), alpha);
 }
 `;
 
 /**
  * Owns an offscreen scene target whose resolved depth drives an inexpensive
  * screen-space contact-shading pass. The sample count matches the canvas;
- * shading darkens resolved color while preserving scene alpha.
+ * shadows also composite onto the background below the transparent canvas.
  * A failed target stays disabled until this compositor is replaced.
  */
 export class DeckContactShading {

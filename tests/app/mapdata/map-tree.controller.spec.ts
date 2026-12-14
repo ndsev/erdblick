@@ -340,7 +340,7 @@ describe("style option groups", () => {
             "customer/roads",
             "customer/signs"
         ]);
-        expect(layerPresetNode(layer!)?.selectOptions).toEqual([{label: "Standard Options", value: ""}]);
+        expect(layerPresetNode(layer!)?.selectOptions).toEqual([{label: "Enabled", value: ""}, {label: "Disabled", value: false}]);
 
         tree.setNodeExpanded(layer!.key, false);
         expect(layer?.expanded).toBe(false);
@@ -491,7 +491,8 @@ describe("layer presets in the map tree", () => {
         ]);
         expect(presetNode.selectOptions.map(option => option.label)).toEqual([
             "Custom options",
-            "Focused view"
+            "Focused view",
+            "Disabled"
         ]);
 
         tree.setLayerPresetSelection(0, "Map", "Example", presetNode.presets[0].ref);
@@ -516,10 +517,10 @@ describe("layer presets in the map tree", () => {
         const names = ["NDS.Classic Roads", "nds.CLASSIC/Roads", "In NDS.Classic", "NDS.Classical", "NDS.Live Streets"];
         const choices = names.map((name, i) => ({...sample, name, key: String(i), styleId: "NDS.Classic/Sheet" + i}));
         const row = new LayerPresetNode("Map", "Example", choices, [], "nds.classic");
-        expect(row.selectOptions.slice(1).map(choice => choice.label)).toEqual([
+        expect(row.selectOptions.slice(1, -1).map(choice => choice.label)).toEqual([
             "Sheet0 — Roads", "Sheet1 — Roads", "In NDS.Classic", "NDS.Classical", "NDS.Live Streets"
         ]);
-        expect(row.selectOptions.slice(1).map(choice => choice.value)).toEqual(["0", "1", "2", "3", "4"]);
+        expect(row.selectOptions.slice(1, -1).map(choice => choice.value)).toEqual(["0", "1", "2", "3", "4"]);
     });
 
     it("keeps identically named presets and their options under the right stylesheet", () => {
@@ -556,10 +557,10 @@ describe("layer presets in the map tree", () => {
         const layer = tree.getFeatureLayer("Map", "Example")!;
         layer.children = [new LayerPresetNode("Map", "Example", [], ["NDS.Live/POIs"])];
         const projected = filterMapTreeNodes(tree.nodes, "", 0)[0].children?.[0];
-        const expected = [{label: "Standard Options", value: ""}];
+        const expected = [{label: "Enabled", value: ""}, {label: "Disabled", value: false}];
         expect(projected?.rowPreset?.selectOptions).toEqual(expected);
         expect(projected?.children).toMatchObject([{
-            styleId: "NDS.Live/POIs", hasOptions: false, showOptions: true, selectOptions: expected
+            styleId: "NDS.Live/POIs", hasOptions: false, showOptions: false, selectOptions: expected
         }]);
     });
 
@@ -694,7 +695,8 @@ describe("map presets in the map tree", () => {
 
         expect(mapNode.mapPresetOptions).toEqual([
             { label: "Custom options", value: "" },
-            { label: "Overview", value: "overview" }
+            { label: "Overview", value: "overview" },
+            { label: "Disabled", value: false }
         ]);
         expect(mapNode.selectedMapPresetIds).toEqual(["overview"]);
         expect(stateService.setLayerPresetSelection).toHaveBeenCalledWith(

@@ -83,8 +83,19 @@ function presetCaption(name: string, format: string): string {
     return caption && caption !== rest ? caption : name;
 }
 
+/** False is a visibility command. It can never collide with an authored preset ID. */
+export interface PresetChoice {
+    label: string;
+    value: string | false;
+    disabled?: boolean;
+}
+
+const disabledChoice: PresetChoice = {label: "Disabled", value: false};
+const visibilityChoices: PresetChoice[] = [{label: "Enabled", value: NO_PRESET_ID}, disabledChoice];
+
+/** Shorten captions while keeping the style qualification for ambiguous names. */
 function layerPresetOptions(presets: ResolvedLayerPreset[], format: string) {
-    if (!presets.length) return [{label: "Standard Options", value: NO_PRESET_ID}];
+    if (!presets.length) return visibilityChoices;
     const names = presets.map(preset => presetCaption(preset.name, format));
     const byName = Map.groupBy(names, name => name);
     return [
@@ -94,7 +105,8 @@ function layerPresetOptions(presets: ResolvedLayerPreset[], format: string) {
             // Only qualify ambiguous captions in the collapsed layer's combined list.
             const label = byName.get(name)!.length > 1 ? `${presetCaption(preset.styleId, format)} — ${name}` : name;
             return {label, value: preset.key};
-        })
+        }),
+        disabledChoice
     ];
 }
 
@@ -106,7 +118,7 @@ export class LayerPresetNode {
     readonly mapId: string;
     readonly layerId: string;
     readonly presets: ResolvedLayerPreset[];
-    readonly selectOptions: Array<{ label: string; value: string }>;
+    readonly selectOptions: PresetChoice[];
     selectedPresetKeys: string[] = [];
     readonly collapsedStyles: Set<string>[] = [];
 
@@ -231,7 +243,7 @@ export class MapTreeNode {
     expanded?: boolean;
     visible: boolean[] = [];  // This is an array, because the values are stored per MapView.
     mapPresets: MapPresetDefinition[] = [];
-    mapPresetOptions: Array<{ label: string; value: string }> = [{ label: "Custom options", value: NO_PRESET_ID }];
+    mapPresetOptions: PresetChoice[] = visibilityChoices;
     selectedMapPresetIds: string[] = [];
 
     /** Materializes layer child nodes once so the tree can be reconfigured without rebuilding metadata. */
@@ -315,7 +327,7 @@ export class StylePresetRow {
     readonly id = "layer-preset";
     readonly type = "Preset";
     readonly key: string;
-    readonly selectOptions: Array<{ label: string; value: string }>;
+    readonly selectOptions: PresetChoice[];
     readonly selected?: ResolvedLayerPreset;
     readonly showOptions: boolean;
 
@@ -330,7 +342,7 @@ export class StylePresetRow {
         this.key = `${layer.key}/${styleId}`;
         this.selectOptions = layerPresetOptions(presets, layer.format);
         this.selected = presets.find(preset => preset.key === layer.selectedPresetKeys[viewIndex]);
-        this.showOptions = revealMatch || !layer.collapsedStyles[viewIndex]?.has(styleId);
+        this.showOptions = hasOptions && (revealMatch || !layer.collapsedStyles[viewIndex]?.has(styleId));
     }
 }
 
@@ -705,10 +717,11 @@ export class MapLayerTree {
                 resolvedSignatures.add(signature);
                 return true;
             });
-            map.mapPresetOptions = [
+            map.mapPresetOptions = map.mapPresets.length ? [
                 { label: "Custom options", value: NO_PRESET_ID },
-                ...map.mapPresets.map(preset => ({ label: presetCaption(preset.name, format), value: preset.id }))
-            ];
+                ...map.mapPresets.map(preset => ({ label: presetCaption(preset.name, format), value: preset.id })),
+                disabledChoice
+            ] : visibilityChoices;
         }
     }
 

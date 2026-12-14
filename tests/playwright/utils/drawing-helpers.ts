@@ -53,20 +53,20 @@ export async function chooseDrawingMapAction(page: Page, name: string, action: '
 /** Open the raw editor through the workspace action. */
 export async function openDrawingEditor(page:Page):Promise<void>{
     await page.getByTestId('drawing-options-toggle').click();
-    await page.getByRole('menuitem',{name:'Open in Editor',exact:true}).click();
+    await page.getByRole('menuitem',{name:'Edit GeoJson',exact:true}).click();
     await expect(page.locator('editor-surface[data-editor-kind="drawing"] .cm-content')).toBeVisible();
 }
 
 /** Reveal a restored file through its public map-tree menu. */
-export async function localMapAction(page: Page, name: string, action: 'Open in Editor' | 'Remove local map'): Promise<void> {
+export async function localMapAction(page: Page, name: string, action: 'Edit GeoJson' | 'Remove local map'): Promise<void> {
     if (!(await page.getByTestId('map-tree-0').isVisible())) await page.getByTestId('maps-toggle').click();
-    await chooseDrawingMapAction(page, name, action === 'Open in Editor' ? 'Edit drawing' : 'Remove local map');
+    await chooseDrawingMapAction(page, name, action === 'Edit GeoJson' ? 'Edit drawing' : 'Remove local map');
     if (action === 'Remove local map') {
         await page.getByRole('dialog', {name: 'Delete local document?'})
             .getByRole('button', {name: 'Delete document', exact: true}).click();
     }
     if (await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
-    if (action === 'Open in Editor') {
+    if (action === 'Edit GeoJson') {
         await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
         await openDrawingEditor(page);
     }

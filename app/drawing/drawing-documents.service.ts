@@ -864,27 +864,47 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         }
     }
 
-    /** Center the focused view without retaining a document-to-canvas binding. */
+    /** A newly created empty document has no position to focus yet. */
+    hasBounds(mapId: string): boolean {
+        return !!this.sources.sources.get(mapId)?.summary.bounds;
+    }
+
+    /** Fit the latest native document bounds in the view that owns the Maps row. */
+    focusMap(mapId: string, targetView: number): void {
+        const rectangle = this.visibleBounds(mapId);
+        if (!rectangle) return;
+        this.viewState.focusedView = targetView;
+        this.views.moveToRectangleTopic.next({targetView, rectangle});
+    }
+
+    /** Center the focused view without changing its zoom or binding the document to a canvas. */
     center(doc: DrawingDocument): void {
-        const targetView = this.viewState.focusedView;
-        const bounds = this.sources.sources.get(doc.mapId)?.summary.bounds;
-        const south = Math.max(-85.0511287798066, bounds?.[1] ?? 0),
-            north = Math.min(85.0511287798066, bounds?.[3] ?? 0);
-        const position =
-            bounds && south <= north ? [(bounds[0] + bounds[2]) / 2, (south + north) / 2] : undefined;
-        if (bounds && south > north)
-            this.notify(
-                doc.mapId + ':projection',
-                'This document lies beyond the Web Mercator viewing limit. Its source coordinates and measurements are preserved.', 'warning'
-            );
-        if (!position) return;
-        if (this.sources.sources.get(doc.mapId)?.summary.projectionLimited) {
-            this.notify(
-                doc.mapId + ':projection',
-                'Centering the visible portion. Coordinates beyond the Web Mercator latitude limit and their measurements are preserved.', 'warning'
-            );
+        const bounds = this.visibleBounds(doc.mapId);
+        if (!bounds) return;
+        this.views.moveToWgs84PositionTopic.next({
+            targetView: this.viewState.focusedView,
+            x: (bounds.west + bounds.east) / 2,
+            y: (bounds.south + bounds.north) / 2
+        });
+    }
+
+    /** Clip the presentation only. The document may include valid polar coordinates. */
+    private visibleBounds(mapId: string) {
+        const summary = this.sources.sources.get(mapId)?.summary;
+        if (!summary?.bounds) return;
+        const [west, rawSouth, east, rawNorth] = summary.bounds;
+        const south = Math.max(-85.0511287798066, rawSouth);
+        const north = Math.min(85.0511287798066, rawNorth);
+        if (south > north) {
+            this.notify(mapId + ':projection',
+                'This document lies beyond the Web Mercator viewing limit. Its source coordinates and measurements are preserved.', 'warning');
+            return;
         }
-        this.views.moveToWgs84PositionTopic.next({targetView, x: position[0], y: position[1]});
+        if (summary.projectionLimited) {
+            this.notify(mapId + ':projection',
+                'Showing the visible portion. Coordinates beyond the Web Mercator latitude limit and their measurements are preserved.', 'warning');
+        }
+        return {west, south, east, north};
     }
 
     /** Save commits the current valid GeoJSON to browser storage, like an imported style. */

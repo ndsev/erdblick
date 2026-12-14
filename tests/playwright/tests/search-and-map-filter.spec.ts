@@ -10,7 +10,12 @@ async function expectFilterAtBottom(panel: Locator, filter: Locator) {
     const panelBounds = (await panel.boundingBox())!;
     const filterBounds = (await filter.boundingBox())!;
     expect(filterBounds.y).toBeGreaterThan(panelBounds.y + panelBounds.height / 2);
-    expect(Math.abs(panelBounds.y + panelBounds.height - filterBounds.y - filterBounds.height)).toBeLessThan(12);
+    expect(Math.abs(panelBounds.y + panelBounds.height - filterBounds.y - filterBounds.height)).toBeLessThan(2);
+    expect(filterBounds.x).toBeCloseTo(panelBounds.x, 0);
+    const addView = filter.getByRole('button', {name: 'Add View'});
+    const right = (await addView.boundingBox())!;
+    expect(right.height).toBeCloseTo(filterBounds.height, 0);
+    expect(right.x + right.width).toBeCloseTo(filterBounds.x + filterBounds.width, 0);
     expect(filterBounds.x).toBeGreaterThanOrEqual(panelBounds.x);
     expect(filterBounds.x + filterBounds.width).toBeLessThanOrEqual(panelBounds.x + panelBounds.width);
     const input = filter.getByRole('textbox');

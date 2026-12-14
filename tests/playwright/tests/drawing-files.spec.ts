@@ -231,14 +231,14 @@ test('restores GeoJSON and invalid drafts after reload, then persistently remove
     await expect(editor).toHaveCount(0);
     await expect(page.getByTestId('drawing-objects-tray')).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(1);
-    await localMapAction(page, 'persistent.geojson', 'Open in Editor');
+    await localMapAction(page, 'persistent.geojson', 'Edit GeoJson');
     editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.locator('.cm-content')).toHaveText('unfinished coordinate draft');
 
     await expect(editor.getByRole('alert')).toContainText('last valid revision');
     await editor.getByTestId('surface-close-button').click();
     await expect(editor).toHaveCount(0); // No edits since opening: Close preserves even an invalid recovery draft.
-    await localMapAction(page, 'persistent.geojson', 'Open in Editor');
+    await localMapAction(page, 'persistent.geojson', 'Edit GeoJson');
     await expect(editor.locator('.cm-content')).toHaveText('unfinished coordinate draft');
     await editor.locator('.cm-content').fill(accepted);
     await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeEnabled();
@@ -295,7 +295,7 @@ test('reports unavailable browser storage and restores a drawing after a success
     await expect(status).toBeHidden();
     await expect(editor.getByTestId('drawing-persistence')).toContainText('Draft kept in this browser');
     await page.reload(); await waitForAppReady(page);
-    await localMapAction(page, 'retry.geojson', 'Open in Editor');
+    await localMapAction(page, 'retry.geojson', 'Edit GeoJson');
     await expect(editor.locator('.cm-content')).toContainText('Recoverable');
 });
 
@@ -370,9 +370,21 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await resizeMapsPanel(page, 400);
     await page.getByTestId('map-filter-input').hover();
     const row = drawingMapRow(page, 'Measurement.geojson');
-    await expect(row.getByRole('button', {name: 'Open in Editor'})).toBeVisible();
+    const trigger = row.getByRole('button', {name: /^Map actions for /});
+    await trigger.click();
+    const actions = page.locator('.map-row-menu:visible');
+    await expect(actions.getByRole('menuitem', {name: 'Edit drawing'})).toBeVisible();
+    await expect(actions.getByRole('menuitem', {name: 'Edit GeoJson'})).toBeVisible();
+    await expect(actions.getByText(/coverage|service metadata/i)).toHaveCount(0);
+    const before = await page.evaluate(() => window.ebDebug!.getCamera(0));
+    await actions.getByRole('menuitem', {name: 'Focus on map'}).click();
+    await expect.poll(() => page.evaluate(() => window.ebDebug!.getCamera(0))).not.toBe(before);
+    await resizeMapsPanel(page, 720);
+    await expect(trigger).toBeHidden();
+    await expect(row.getByRole('button', {name: /^Focus on /})).toBeEnabled();
+    await expect(row.getByRole('button', {name: 'Edit GeoJson'})).toBeVisible();
     await expect(row.locator('.coverage-flags, [aria-label^="Service metadata"]')).toHaveCount(0);
-    for (const control of await row.locator('.row-controls button').all()) {
+    for (const control of await row.locator('.row-controls button:visible').all()) {
         const box = (await control.boundingBox())!;
         expect(box.width).toBeCloseTo(box.height, 0);
         const icon = control.locator('.pi');
@@ -382,11 +394,6 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
         }
     }
     await tree.screenshot({path: testInfo.outputPath('drawing-controls.png')});
-    await row.getByRole('button', {name: /^Map actions for /}).click();
-    const actions = page.locator('.map-row-menu:visible');
-    await expect(actions.getByRole('menuitem', {name: 'Edit drawing'})).toBeVisible();
-    await expect(actions.getByText(/coverage|service metadata/i)).toHaveCount(0);
-    await page.keyboard.press('Escape');
     await page.screenshot({path: testInfo.outputPath('local-datasources.png')});
     await tree.getByTestId('origin:local').getByRole('checkbox').uncheck();
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBe(0);

@@ -58,6 +58,20 @@ describe("spatial extent ownership and native boundary", () => {
         registry.ngOnDestroy();
     });
 
+    it("shortens metadata menu names while preserving labels and exact request IDs", () => {
+        const registry = testPersistence(), owners = new StateOwners(registry);
+        const layers = {
+            "Metadata-Road-Details": {layerId: "Metadata-Road-Details", type: "SourceData"},
+            "Metadata-Registry": {layerId: "Metadata-Registry", type: "SourceData", layerLabel: "Catalog"}
+        };
+        owners.data.maps.maps.set("Supplier", new MapTreeNode({mapId: "Supplier", layers} as never));
+        expect(owners.data.findLayersForMapId("Supplier", true)).toEqual([
+            {id: "Metadata-Registry", name: "Catalog"},
+            {id: "Metadata-Road-Details", name: "Road-Details"}
+        ]);
+        registry.ngOnDestroy();
+    });
+
     it("opens service metadata at zero and keeps spatial SourceData on its reported levels", () => {
         const registry = testPersistence(), owners = new StateOwners(registry);
         const layers = {

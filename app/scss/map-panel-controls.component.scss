@@ -13,6 +13,7 @@
 
 .map-layer-dialog {
   --maps-panel-top: 2.55rem;
+  --maps-toolbar-background: color-mix(in srgb, var(--p-primary-color) 8%, var(--p-content-background));
   .close-maps-button {
     display: none;
     margin: 0 0 0 auto;
@@ -29,6 +30,7 @@
     max-width: calc(100vw - 0.3em);
     min-width: 25em;
     margin: 0 !important;
+    border: 0;
     position: absolute;
     // A previous resize can restore fixed pixel coordinates after the viewport shrinks.
     top: var(--maps-panel-top) !important;
@@ -42,10 +44,10 @@
   .p-dialog-content {
     box-sizing: border-box;
     overflow-x: hidden;
-    padding: 0.25em;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.25em;
+    p-accordion { padding: 0; }
 
     .omnibar-wrapper {
       position: relative;
@@ -94,16 +96,18 @@
     display: flex;
     flex: 0 0 auto;
     margin-top: auto;
-    padding: 0.5em 0.25em;
-    background: color-mix(in srgb, var(--p-primary-color) 8%, var(--p-content-background));
-    border-top: 2px solid var(--p-primary-color);
+    background: var(--maps-toolbar-background);
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+    overflow: hidden;
 
     .input-container {
       display: flex;
       align-items: center;
       gap: 4px;
       min-width: 0;
-      width: 100%;
+      flex: 1;
+      padding: 0.5em;
 
       .filter-input {
         min-width: 0;
@@ -117,6 +121,16 @@
       .clear-icon {
         cursor: pointer;
       }
+    }
+
+    .add-view-button {
+      flex: 0 0 40%;
+      border: 0;
+      border-radius: 0;
+      white-space: nowrap;
+      padding: 0.25em;
+      gap: 0.4em;
+      .material-symbols-outlined { font-size: 1.15em; }
     }
   }
 
@@ -165,15 +179,6 @@
 
     .p-tree-node-leaf {
       padding-left: 0.33em;
-    }
-  }
-
-  .add-view-button {
-    margin: 0 auto;
-
-    button {
-      padding: 0.25em;
-      font-size: 0.9em;
     }
   }
 }

@@ -1406,12 +1406,12 @@ export class MapDataService implements AppActionContributor {
 
     /** Returns a human-readable layer name for a layer id. */
     layerNameForSourceDataLayerId(layerId: string, isMetadata: boolean = false) {
-        const match = isMetadata ?
-            layerId.match(/^Metadata-(.+)-(.+)/) : layerId.match(/^SourceData-(.+-[^-]+)/);
+        if (isMetadata) return layerId.replace(/^Metadata-/, '');
+        const match = layerId.match(/^SourceData-(.+-[^-]+)/);
         if (!match) {
             return layerId;
         }
-        return isMetadata ? match[2] : `${match[1]}`.replace('-', '.');
+        return match[1].replace('-', '.');
     }
 
     /** Registers semantic operations and their live omnibar candidates. */

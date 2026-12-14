@@ -132,27 +132,33 @@ Search by caption or by ID. Hover or focus the information icon to see the
 canonical ID used in shared links, inspection and requests. A caption on a map
 inside a group replaces the leaf name. Its group path stays visible.
 
-Layers start collapsed. The preset list combines choices from all stylesheets
-for the layer. **Standard Options** means the layer has no named presets.
-Map and layer preset labels omit a leading map format such as NDS.Live when
-it matches the source. Enable the map or layer to change its preset.
+Layers start collapsed. The list on the right combines presets from all
+stylesheets for a layer. Map and layer preset names omit a leading format
+such as NDS.Live when it matches the source. Pick a preset to enable the
+layer or the layers in that map preset. **Disabled** turns the row off and
+remembers its settings. Check the box to restore them. A row without named
+presets offers **Enabled** and **Disabled**.
 
-Expand a layer to see all its stylesheets open. Sheets with presets come
+The level control stays beside the layer preset. **A** turns automatic
+level selection on or off. Widen the panel for separate minus and plus
+buttons and the full **AUTO** label. As space opens up, actions appear
+beside the preset. The three-dot menu on their left disappears when all
+the actions fit.
+
+Expand a layer to see its stylesheets. Sheets with presets come
 first, followed by those with other controls and then those with no options.
-Use the button beside a title to fold that sheet or the brush to open it in
-the editor. Even sheets without options have an editor.
+Options start expanded. Use the button beside a title to fold them.
+For a sheet with no options, this button is disabled. The brush still
+opens the sheet in the editor.
 Switching a map off preserves the branches you opened.
 
 The dots beside a checkbox open bulk visibility and scoped search actions.
-The dots at the far right of a map or layer open its actions at any panel width.
-Remote maps offer two independent checkboxes, **Limit data to coverage** and
-**Show coverage**, and a searchable **Service metadata** submenu. A local
-drawing offers document actions. Its shortcuts stay visible whenever they fit.
+Hover a row to highlight its tools. Green indicates an active setting.
 
-Hover a layer or tab into its controls to reveal the level stepper and **AUTO**
-switch in the row. Both are also in the layer menu. A wide panel adds map
-shortcuts on hover. The level appears next to the preset on a collapsed layer
-and next to the menu on an expanded one.
+Remote maps offer **Limit data to coverage**, **Show coverage**, and a
+searchable **Service metadata** menu. This list omits the `Metadata-` prefix
+from layer IDs. Local drawings offer document actions instead. Their shortcuts
+stay visible whenever they fit.
 
 **Auto** follows camera height and chooses from the levels the source advertises.
 Switch Auto off to keep the current level. The plus and minus controls step between
@@ -171,14 +177,14 @@ the grid. The background colour beside imagery opacity also applies when imagery
 is off. Imagery credits appear on the map. **More settings** opens General
 Preferences.
 
-On desktop, the panel grows to accommodate wider control rows and can also be resized. Its width is capped by the viewport; horizontal scrolling is retained only as the narrow-screen or exceptionally-wide-content fallback.
+On desktop, drag the panel's right edge to make more room for map and layer names.
 
 !!! note "Map grouping is controlled by map IDs"
     Slash-separated `mapId` values create group nodes in the layer tree. For example, `NDS.Live/Europe` places `Europe` under the parent group `NDS.Live`.
 
-The **Filter maps, layers, and options** field stays at the bottom of the panel
-while the map tree scrolls. Filtering for a style or layer keeps its owning
-ancestors visible, so the result still has enough context to operate safely:
+The **Filter…** field stays at the bottom of the panel as you scroll. Filtering
+for a style or layer keeps its parent rows visible. Choose **Add View** beside
+the field to [compare two views](erdblick-split.md).
 
 ![Maps and Layers filtered to the Grid traffic layer](screenshots/02-maps-filter-traffic.png)
 

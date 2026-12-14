@@ -18,7 +18,7 @@ hint: "Read app.views through viewer_get_controls to discover logical view IDs. 
 You can enter split view in three equivalent ways:
 
 1. Choose **View -> Split View** from the main bar.
-2. Open **Maps & Layers** (`M`) and click **Add View** at the bottom.
+2. Open **Maps & Layers** (`M`) and click **Add View** beside the search field at the bottom.
 3. Right-click inside the map and choose **Split View** from the context menu.
 
 Once split view is open:

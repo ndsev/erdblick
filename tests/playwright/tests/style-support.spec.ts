@@ -137,6 +137,13 @@ test('Quick edits nested native fields, options and effects without losing sourc
     const caption = layers.getByTestId(/style-option-0-.*Style-Support-caption/).first();
     // Existing runtime values survive changing the definition's default.
     await expect(tint).toHaveValue('blue');
+    const padding = await tint.evaluate(input => {
+        const style = getComputedStyle(input);
+        return [style.paddingBlockStart, style.paddingInlineStart].map(value =>
+            parseFloat(value) / parseFloat(style.fontSize));
+    });
+    expect(padding[0]).toBeCloseTo(0.15);
+    expect(padding[1]).toBeCloseTo(0.5);
     const runtimePicker = layers.locator('.map-option-row').filter({has: page.getByTestId(/style-option-0-.*Style-Support-tint/)}).first()
         .getByRole('textbox', {name: 'Color picker for Tint', exact: true});
     await expect(runtimePicker).toHaveCSS('background-color', 'rgb(0, 0, 255)');
