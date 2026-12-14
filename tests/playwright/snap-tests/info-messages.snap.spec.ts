@@ -27,7 +27,7 @@ test('notification occurrences and dismissal controls', async ({page}) => {
     await expect(page).toHaveScreenshot('info-messages.png', {fullPage: true, maxDiffPixelRatio: 0.01});
     await captureDocsScreenshotWithLabels(page, 'docs/screenshots/info-messages.png', [
         {locator: notice, label: 'One notification for repeated messages', placement: 'left'},
-        {locator: notice.getByTestId('info-message-count'), label: 'Occurrence count', placement: 'right', at: [1030, 12]},
+        {locator: notice.getByTestId('info-message-count'), label: 'Occurrence count', placement: 'right', at: [1030, 48]},
         {locator: notice.getByTestId('info-message-close'), label: 'Dismiss this notification', placement: 'right', at: [1030, 90]}
     ], {strict: true});
 });
