@@ -1,3 +1,12 @@
+export const UNTITLED_DRAWING = 'Untitled';
+
+export const DRAWING_UNITS = {
+    meters: {label: 'Meters', symbol: 'm', meters: 1},
+    kilometers: {label: 'Kilometers', symbol: 'km', meters: 1000},
+    miles: {label: 'Miles', symbol: 'mi', meters: 1609.344}
+} as const;
+export type DrawingUnit = keyof typeof DRAWING_UNITS;
+
 /** Creation and edit modes shared by the toolbar and pending-input history. */
 export type DrawingTool =
     | 'select'
@@ -83,6 +92,7 @@ export type DrawingOperation =
               editing?: boolean;
               controls?: boolean;
               measurements?: boolean;
+              measurementSettings?: DrawingMeasurementSettings;
               targetPath?: string;
               measurementBasis?: DrawingMeasurementBasis | 'both';
           };
@@ -197,9 +207,13 @@ export interface DrawingMeasurements {
     heightDelta?: boolean;
     total?: boolean;
     ticks?: boolean;
+    showSurfaceTriangles?: boolean;
     intervalMeters?: number;
     marker?: 'point' | 'tick';
 }
+export type DrawingMeasurementSettings = Omit<Required<DrawingMeasurements>, 'enabled'> & {
+    unit: DrawingUnit;
+};
 export interface DrawingAuthoring {
     version: 2;
     kind: 'point' | 'polyline' | 'polygon' | 'ellipse' | 'annotation' | 'ordinary';
@@ -207,10 +221,8 @@ export interface DrawingAuthoring {
     curves?: Record<string, [DrawingPosition, DrawingPosition]>;
     text?: string;
     fontSize?: number;
-    unit?: 'meters' | 'miles';
-    measurements?: DrawingMeasurements;
+    measurements?: {enabled: boolean};
     surfaceModel?: 'triangulated';
-    showSurfaceTriangles?: boolean;
 }
 
 /**
@@ -218,6 +230,7 @@ export interface DrawingAuthoring {
  * produced.
  */
 export interface DrawingPreviewRequest {
+    measurementSettings?: DrawingMeasurementSettings;
     authoring: DrawingAuthoring;
     measurementBasis: DrawingMeasurementBasis;
     cursor?: DrawingPosition;

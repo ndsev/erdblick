@@ -1,6 +1,12 @@
-import {createDeckMapViewport,DECK_MAP_FOV_DEGREES} from '../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter';
+import {createDeckMapViewport,altitudeToZoom} from '../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter';
 import {expect,type Page} from '@playwright/test';
 import {openLocationPreferences,openMainMenu} from './ui-helpers';
+
+export function expectDrawingPoints(page: Page, count: number) {
+    return expect(page.getByRole('toolbar', {name: 'Drawing tools'})).toHaveAccessibleDescription(
+        new RegExp(`\\b${count} positions?\\b`)
+    );
+}
 
 /** Create an independent document through File, then optionally enable its measurement defaults. */
 export async function startDrawing(page:Page,measurements=false):Promise<void>{
@@ -70,11 +76,65 @@ export async function setMapScalePreference(page:Page,viewIndex:number,enabled:b
 }
 
 /** Project a known source control using the same camera conversion as the Deck view. */
-export async function drawingScreenPosition(page:Page,position:number[]):Promise<{x:number;y:number}>{
-    const bounds=(await page.locator('canvas').first().boundingBox())!;
-    const state=await page.evaluate(()=>({camera:JSON.parse(window.ebDebug!.getCamera(0)!),flat:window.ebDebug!.viewSettings.mode2dState.getValue(0)}));
-    const [lon,lat,alt]=state.camera.position,rad=180/Math.PI;
-    const zoom=Math.log2(Math.cos(lat)*2*Math.PI*6378137/(512*(2*alt*Math.tan(DECK_MAP_FOV_DEGREES*Math.PI/360)/bounds.height)));
-    const view=createDeckMapViewport({longitude:lon*rad,latitude:lat*rad,zoom,pitch:state.flat?0:state.camera.orientation.pitch*rad+90,bearing:state.flat?0:state.camera.orientation.heading*rad},bounds.width,bounds.height,state.flat);
-    const pixel=view.project(state.flat?[position[0],position[1],0]:position);return {x:bounds.x+pixel[0],y:bounds.y+pixel[1]};
+export async function drawingScreenPosition(page: Page, position: number[]): Promise<{x: number; y: number}> {
+    const bounds = (await page.locator('canvas').first().boundingBox())!;
+    const state = await page.evaluate(() => ({
+        camera: JSON.parse(window.ebDebug!.getCamera(0)!),
+        position: window.ebDebug!.viewSettings.cameraViewDataState.getValue(0).position,
+        flat: window.ebDebug!.viewSettings.mode2dState.getValue(0)
+    }));
+    const [lon, lat, alt] = state.camera.position,
+        rad = 180 / Math.PI;
+    const zoom = altitudeToZoom(alt, lat * rad, bounds.height);
+    const view = createDeckMapViewport(
+        {
+            longitude: lon * rad,
+            latitude: lat * rad,
+            position: state.position,
+            zoom,
+            pitch: state.flat ? 0 : state.camera.orientation.pitch * rad + 90,
+            bearing: state.flat ? 0 : state.camera.orientation.heading * rad
+        },
+        bounds.width,
+        bounds.height,
+        state.flat
+    );
+    const pixel = view.project(state.flat ? [position[0], position[1], 0] : position);
+    return {x: bounds.x + pixel[0], y: bounds.y + pixel[1]};
+}
+
+/** Check the red stroke itself against the projection used by the control handles. */
+export async function expectDrawingStroke(page: Page, points: number[][], path: string): Promise<void> {
+    const canvas = page.locator('canvas').first();
+    const bounds = (await canvas.boundingBox())!;
+    const projected = await Promise.all(points.map(point => drawingScreenPosition(page, point)));
+    const pixels = projected.map(p => [Math.round(p.x - bounds.x), Math.round(p.y - bounds.y)]);
+    await expect
+        .poll(
+            async () => {
+                const screenshot = await canvas.screenshot({path, scale: 'css'});
+                return page.evaluate(
+                    async ({base64, pixels}) => {
+                        const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+                        const bitmap = await createImageBitmap(new Blob([bytes], {type: 'image/png'}));
+                        const canvas = document.createElement('canvas');
+                        canvas.width = bitmap.width;
+                        canvas.height = bitmap.height;
+                        const context = canvas.getContext('2d')!;
+                        context.drawImage(bitmap, 0, 0);
+                        bitmap.close();
+                        return pixels.map(([x, y]) => {
+                            const data = context.getImageData(x - 5, y - 5, 11, 11).data;
+                            for (let i = 0; i < data.length; i += 4) {
+                                if (data[i] > 200 && data[i + 1] < 90 && data[i + 2] < 60) return true;
+                            }
+                            return false;
+                        });
+                    },
+                    {base64: screenshot.toString('base64'), pixels}
+                );
+            },
+            {timeout: 15000}
+        )
+        .toEqual(points.map(() => true));
 }

@@ -11,7 +11,7 @@ import {FeatureWrapper, InspectionFeatureTile} from "../mapdata/feature-inspecti
 import {parseMapPartitionKey, parsePartition, partitionKey} from "../mapdata/partition.model";
 import type {TileFeatureId} from "../inspection/inspection.model";
 import {stripFeatureInspectionTarget} from "../inspection/feature-identity.model";
-import type {DrawingOperation, DrawingMutation, DrawingReply, DrawingRow, DrawingSummary} from "./drawing.model";
+import type {DrawingMeasurementSettings, DrawingOperation, DrawingMutation, DrawingReply, DrawingRow, DrawingSummary} from "./drawing.model";
 import {DrawingWorkerClient, DrawingWorkerStoppedError} from "./drawing-worker.client";
 
 /** Accepted native source incarnation, distinct from an Editor's possibly invalid draft. */
@@ -53,6 +53,25 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
 
     /** Keep catalog and local acquisition ownership separate from the remote transport. */
     constructor(private readonly maps: MapDataService) {}
+
+    measurementSettings?: DrawingMeasurementSettings;
+
+    /** Refresh existing local filter generations without editing documents or publishing history. */
+    setMeasurementSettings(settings: DrawingMeasurementSettings): boolean {
+        if (JSON.stringify(this.measurementSettings) === JSON.stringify(settings)) return false;
+        this.measurementSettings = settings;
+        for (const [ref, state] of this.refs) {
+            if (!ref.released && !this.sources.get(state.mapId)?.preview) ref.refresh();
+        }
+        return true;
+    }
+
+    private filterRequest(ref: FilterSubscriptionRef, full = false) {
+        const request = full ? ref.fullCoverageRequestJson() : ref.requestJson();
+        return {...request, drawingViewport: {
+            ...(request['drawingViewport'] as object), measurementSettings: this.measurementSettings
+        }};
+    }
 
     /** Tombstones prevent late references to removed documents from reaching a server. */
     owns(mapId: string): boolean { return this.ownedIds.has(mapId); }
@@ -172,7 +191,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     /** Snapshot complete demand without invalidating the currently displayed revision. */
     private captureFilters(mapId: string): LocalFilterSnapshot[] {
         return [...this.refs].filter(([ref, state]) => state.mapId === mapId && !ref.released && !ref.suspended)
-            .map(([ref, state]) => ({ref, state, token: state.token, generation: ref.generation, request: ref.fullCoverageRequestJson()}));
+            .map(([ref, state]) => ({ref, state, token: state.token, generation: ref.generation, request: this.filterRequest(ref, true)}));
     }
 
     /** Install batched output before refresh's microtask can request it again. Changed/new
@@ -207,7 +226,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
     async controls(mapId: string, request: Extract<DrawingOperation, {type:'branch'}>['request']) {
         const source=this.sources.get(mapId);
         if(!source)throw new Error('Drawing no longer exists.');
-        return (await this.execute({type:'branch',mapId,request:{...request,controls:true}},source.preview)).controls!;
+        return (await this.execute({type:'branch',mapId,request:{...request,controls:true,measurementSettings:this.measurementSettings}},source.preview)).controls!;
     }
     /** Convert a raw edited draft in native code, preserving exact foreign property values. */
     async toOrdinary(text: string): Promise<string> {
@@ -283,7 +302,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
             if (state.running) { state.queued = true; return; }
             state.running = true;
             const revision = source.summary.revision, generation = ref.generation;
-            void this.execute({type: "filter", mapId: state.mapId, request: ref.requestJson()}, source.preview).then(reply => {
+            void this.execute({type: "filter", mapId: state.mapId, request: this.filterRequest(ref)}, source.preview).then(reply => {
                 if (this.sources.get(state.mapId) !== source || state.token !== token || ref.released ||
                     ref.suspended || ref.generation !== generation || source.summary.revision !== revision ||
                     reply.revision !== revision) return;

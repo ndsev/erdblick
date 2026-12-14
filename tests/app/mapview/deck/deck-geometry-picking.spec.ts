@@ -456,8 +456,21 @@ describe('Shared physical geometry acquisition', () => {
         h.deck.pickMultipleObjects.mockReturnValue([hit]);
         h.deck.pickObject.mockReturnValue(hit);
         expect((await h.picker.pickGeometry([500, 350], h.options)).candidate?.key).toBe('mesh:99:surface');
+        expect(h.deck.pickMultipleObjects).not.toHaveBeenCalled();
+        expect(h.deck.pickObject).toHaveBeenCalledOnce();
+        expect(h.deck.pickObject).toHaveBeenCalledWith(
+            expect.objectContaining({layerIds: ['mesh'], unproject3D: true})
+        );
         expect(h.scene.snapGeometry).not.toHaveBeenCalled();
         expect(h.scene.resolvePick).not.toHaveBeenCalled();
+
+        h.deck.props.layers = [layer, h.layer];
+        h.deck.pickMultipleObjects.mockReturnValue([]);
+        const rejected = await h.picker.pickGeometry([500, 350], {...h.options, accept: () => false});
+        expect(h.deck.pickMultipleObjects).toHaveBeenCalledWith(
+            expect.objectContaining({layerIds: ['geometry']})
+        );
+        expect(rejected.candidate).toBeUndefined();
     });
 
     it.each(['source', 'camera', 'origin', 'caller', 'view'])(

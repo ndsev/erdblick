@@ -133,6 +133,7 @@ export class ViewLayerController {
             () => {
                 const state = viewState.viewStateFor(this.viewIndex), view = state?.viewport;
                 return view ? {west: view.west, south: view.south, width: view.width, height: view.height,
+                    camPosLon: view.camPosLon, camPosLat: view.camPosLat,
                     metersPerPixel: state?.metersPerPixel ?? 1,
                     measurementBasis: viewState.state.mode2dState.getValue(this.viewIndex) ? 'ground' : 'physical'} : undefined;
             }

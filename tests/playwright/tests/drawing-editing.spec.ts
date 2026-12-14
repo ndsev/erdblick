@@ -1,4 +1,4 @@
-import {openDrawingEditor,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,openDrawingEditor,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -33,7 +33,7 @@ test('edits curves, saves the existing document and exits editing without a seco
     const toolbar=page.getByTestId('drawing-toolbar'),tray=page.getByTestId('drawing-objects-tray');
     const canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.6},b={x:a.x+180,y:a.y},c={x:b.x,y:b.y-160};
-    for(const [i,p] of [a,b,c].entries()){await page.mouse.click(p.x,p.y);await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${i+1} positions`);}
+    for(const [i,p] of [a,b,c].entries()){await page.mouse.click(p.x,p.y);await expectDrawingPoints(page, i+1);}
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
     await toolbar.getByTestId('drawing-measurements-settings').click();
     await page.getByRole('checkbox',{name:'Angles',exact:true}).check();await page.keyboard.press('Escape');
@@ -49,7 +49,7 @@ test('edits curves, saves the existing document and exits editing without a seco
     const id=(await action(page,'objects',{mapId})).rows[0].id;
     const feature=()=>action(page,'feature',{mapId,objectId:id});
     await tray.getByRole('button',{name:'Edit object in map',exact:true}).click();
-    await expect(toolbar.getByTestId('drawing-curve-controls')).toContainText('Click a segment diamond');
+    await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(/Editing/);
     await canvas.focus();await page.keyboard.press('Escape'); // Dismiss the aggregate helper before picking beneath it.
     await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
     await page.mouse.click(a.x+35,a.y); // A line pick keeps the explicit toolbar action available.
@@ -61,7 +61,7 @@ test('edits curves, saves the existing document and exits editing without a seco
         await page.mouse.click(a.x+90,a.y);
         await expect.poll(async()=>Object.keys((await feature())['erdblick:drawing'].curves??{}).length,{timeout:1000}).toBe(1);
     }).toPass({timeout:15000});
-    await expect(toolbar).toContainText('Drag either curve handle');
+    await expect(toolbar.getByRole('button', {name:'Straighten segment', exact:true})).toBeVisible();
     const edgeHelper=page.getByTestId('drawing-helper');await expect(edgeHelper).toHaveCount(1);
     const helperElement=await edgeHelper.elementHandle();
     const before=(await feature())['erdblick:drawing'].curves['0'];
@@ -133,7 +133,7 @@ test('edits a segment diamond while placing and continues the same measured line
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.2,y:bounds.y+bounds.height*.65},b={x:a.x+180,y:a.y};
     await page.mouse.click(a.x,a.y);await page.mouse.click(b.x,b.y);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('segment-diamond.png')});
     await page.mouse.click(a.x+90,a.y);
     await expect(toolbar.getByRole('button',{name:'Straighten segment',exact:true})).toBeVisible();
@@ -146,11 +146,11 @@ test('edits a segment diamond while placing and continues the same measured line
     await expect.poll(async()=>(await feature())['erdblick:drawing'].curves['0']).not.toEqual(before);
     const controls=(await feature())['erdblick:drawing'].curves['0'];
     await toolbar.getByRole('button',{name:'Continue line',exact:true}).click();
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     await expect(toolbar.getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();
     await page.mouse.click(b.x+120,b.y-80);
     await expect.poll(async()=>(await feature())['erdblick:drawing'].points.length).toBe(3);
-    const author=(await feature())['erdblick:drawing'];expect(author.curves['0']).toEqual(controls);expect(author.measurements.distances).toBe(true);
+    const author=(await feature())['erdblick:drawing'];expect(author.curves['0']).toEqual(controls);expect(author.measurements).toEqual({enabled:true});
     expect((await action(page,'objects',{mapId})).rows.map((row:any)=>row.id)).toEqual([id]);
     await page.keyboard.press('Escape');
 });

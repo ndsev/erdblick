@@ -1,4 +1,4 @@
-import {drawingAction,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,drawingAction,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -42,9 +42,9 @@ async function drawLine(page: Page): Promise<{x: number; y: number}> {
     const bounds = (await page.locator('canvas').first().boundingBox())!;
     const start = {x: bounds.x + bounds.width * .2, y: bounds.y + bounds.height * .4};
     await page.mouse.click(start.x, start.y);
-    await expect(page.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     await page.mouse.click(start.x + 100, start.y + 40);
-    await expect(page.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     return start;
 }
 
@@ -83,13 +83,13 @@ test('hands inspection back on pause and applies tool cursors without the 3D nav
     await expect(canvas).toHaveCSS('cursor', 'pointer');
     await page.mouse.click(center.x, center.y);
     await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
-    await expect(page.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
 
     await page.evaluate(()=>window.ebDebug!.executeAction('viewer_drawing_tool',{action:'start'}));
     await expect(canvas).toHaveCSS('cursor', 'crosshair');
     await expect(target).toBeHidden();
     await page.mouse.click(start.x - 60, start.y + 100);
-    await expect(page.getByTestId('measurement-points')).toHaveText('3 positions');
+    await expectDrawingPoints(page, 3);
     await toolbar.getByTestId('drawing-tool-annotation').click();
     await expect(canvas).toHaveCSS('cursor', 'text');
     await page.mouse.move(center.x, center.y);
@@ -103,7 +103,7 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     const bounds = (await page.locator('canvas').first().boundingBox())!;
     const start = {x: bounds.x + bounds.width * .2, y: bounds.y + bounds.height * .4};
     await page.mouse.click(start.x, start.y);
-    await expect(page.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     await page.getByRole('button', {name: 'Finish drawing', exact: true}).click();
     await expect.poll(async () => (await drawingState(page)).documents.length).toBe(1);
     const draft = (await drawingState(page)).documents[0];
@@ -120,9 +120,9 @@ test('keeps an implicit draft out of Maps through recovery and promotes it only 
     await page.getByTestId('maps-toggle').click();
     await drawingAction(page,'tool',{action:'configure',mode:'select'});
     await page.getByTestId('drawing-tool-polyline').click(); // Resume the recovered draft; File > New is independent.
-    await expect(page.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     await page.mouse.click(start.x + 100, start.y + 40);
-    await expect(page.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     await expect.poll(async () => (await drawingState(page, draft.mapId)).total).toBe(1);
     await page.getByRole('button', {name: 'Save document', exact: true}).click();
     const dialog = page.getByRole('dialog', {name: 'Save document', exact: true});

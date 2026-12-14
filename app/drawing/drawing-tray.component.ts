@@ -4,7 +4,7 @@ import {ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, ViewChild} f
 import {Subscription} from 'rxjs';
 import {DrawingDocumentsService} from './drawing-documents.service';
 import {DrawingToolsService} from './drawing-tools.service';
-import {DrawingRow} from './drawing.model';
+import {DrawingRow, UNTITLED_DRAWING} from './drawing.model';
 import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-measurements.util';
 
 /** One windowed list contains the active document; the GeoJSON Editor owns full source editing. */
@@ -32,8 +32,33 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                 >
                     <i [class]="collapsed ? 'pi pi-chevron-right' : 'pi pi-chevron-down'"></i>
                 </button>
-                <strong>Objects <small>{{objectCount}}</small>
-                </strong>
+                <div class="tray-title">
+                    @if (titleDraft; as draft) {
+                        <input
+                            #titleInput
+                            pInputText
+                            aria-label="Document name"
+                            maxlength="256"
+                            [(ngModel)]="draft.value"
+                            (keydown)="titleKey($event)"
+                            (blur)="finishTitle()"
+                        />
+                    } @else {
+                        <strong data-testid="drawing-document-title" [title]="documentName">{{documentName}}</strong>
+                        <button
+                            #renameButton
+                            pButton
+                            type="button"
+                            [text]="true"
+                            icon="pi pi-pencil"
+                            aria-label="Rename document"
+                            pTooltip="Rename document"
+                            [disabled]="!documents.activeDocument || !!documents.workspaceBusy"
+                            (click)="renameDocument()"
+                        ></button>
+                        <small [attr.aria-label]="objectCount + ' objects'">{{objectCount}}</small>
+                    }
+                </div>
                 <button
                     pButton
                     type="button"
@@ -245,6 +270,46 @@ export class DrawingTrayComponent implements OnDestroy {
             Math.max(this.minimumWidth, this.tools.state.traySize.value.width)
         );
     }
+    @ViewChild('titleInput') private titleInput?: ElementRef<HTMLInputElement>;
+    @ViewChild('renameButton') private renameButton?: ElementRef<HTMLButtonElement>;
+    titleDraft?: {mapId: string; value: string};
+
+    get documentName(): string {
+        return this.documents.activeDocument?.name ?? UNTITLED_DRAWING;
+    }
+
+    renameDocument(): void {
+        const doc = this.documents.activeDocument;
+        if (!doc) return;
+        this.titleDraft = {mapId: doc.mapId, value: doc.name};
+        this.cdr.detectChanges();
+        this.titleInput?.nativeElement.focus();
+        this.titleInput?.nativeElement.select();
+    }
+
+    titleKey(event: KeyboardEvent): void {
+        if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+        event.stopPropagation();
+        event.preventDefault();
+        this.finishTitle(event.key === 'Escape');
+        this.cdr.detectChanges();
+        this.renameButton?.nativeElement.focus();
+    }
+
+    finishTitle(cancel = false): void {
+        const draft = this.titleDraft;
+        this.titleDraft = undefined;
+        const doc = this.documents.activeDocument;
+        if (cancel || !doc || draft?.mapId !== doc.mapId) return;
+        const name = draft.value.trim();
+        if (!name || name === doc.name) return;
+        try {
+            this.documents.rename(doc, name);
+        } catch (error) {
+            this.documents.notify('rename', String(error));
+        }
+    }
+
     viewport?: ElementRef<HTMLElement>;
     /** A collapsed or previously hidden tray may attach after the map selection event. */
     @ViewChild('viewport') set viewportElement(value: ElementRef<HTMLElement> | undefined) {
@@ -288,6 +353,7 @@ export class DrawingTrayComponent implements OnDestroy {
         private readonly cdr: ChangeDetectorRef
     ) {
         this.subscription = documents.changed.subscribe(() => {
+            if (this.titleDraft && this.titleDraft.mapId !== documents.activeId) this.titleDraft = undefined;
             if (this.renaming && this.renaming.mapId !== documents.activeId) this.renaming = undefined;
             const key =
                 documents.activeId +
@@ -551,10 +617,7 @@ export class DrawingTrayComponent implements OnDestroy {
                 item.mapId,
                 item.row.id,
                 {enabled: !this.measurementsShown(item.row)},
-                revision,
-                undefined,
-                false,
-                this.tools.state.measurementPreferences.value
+                revision
             );
         } catch (error) {
             this.documents.notify('measurements', String(error));

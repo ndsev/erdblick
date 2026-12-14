@@ -1916,7 +1916,7 @@ export abstract class DeckMapView implements IRenderView {
         const hint=(message:string)=>this.mapViewState.drawingInput?.placementHint?.(message);
         if(config.heightDrag&&this.drawingHeightStart){
             const result=drawingHeightPosition(viewport,[x,y],this.drawingHeightStart,config.heightDrag);
-            hint(result?'Adjusting vertex height':'Height axis unavailable — use the numeric height editor');return result;
+            hint(result?'Adjusting vertex height':'Height axis unavailable — edit altitude in the vertex popover');return result;
         }
         const eligibleHandle=handle?!['curve','segment','height'].includes(handle.kind??'vertex'):config.snapEligible;
         let best:GeometrySnapCandidate|undefined;

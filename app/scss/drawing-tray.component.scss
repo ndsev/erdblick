@@ -39,11 +39,26 @@ drawing-tray {
     gap: 0.25rem;
     padding: 0.2rem;
   }
-  header strong {
+  .tray-title {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
     flex: 1;
-  }
-  header .save-options {
-    width: 24px;
+    min-width: 0;
+    strong {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    input {
+      width: 100%;
+      height: 32px;
+      min-width: 0;
+    }
+    button {
+      flex-shrink: 0;
+      width: 26px;
+    }
   }
   small {
     color: var(--p-text-muted-color);

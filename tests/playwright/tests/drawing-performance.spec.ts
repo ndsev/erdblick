@@ -1,4 +1,4 @@
-import {drawingLabelCount,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,drawingLabelCount,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot} from '../utils/ui-helpers';
 import {writeFile} from 'node:fs/promises';
@@ -64,7 +64,7 @@ for (const space of ['2D', '3D']) {
         const y = bounds.y + bounds.height * .42;
         await page.mouse.click(bounds.x + bounds.width * .15, y);
         await page.mouse.click(bounds.x + bounds.width * .25, y);
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
+        await expectDrawingPoints(page, 2);
         await expect.poll(() => page.evaluate(() => (window as any).drawingPerformance.pending)).toBe(0);
         // Establish visible cursor demand and warm the two source catalogs before measuring reuse.
         await page.mouse.move(bounds.x + bounds.width * .3, y);
@@ -107,7 +107,7 @@ for (const space of ['2D', '3D']) {
 
         // Another placed segment must reuse the committed datasource's installed schema too.
         await page.mouse.click(bounds.x + bounds.width * .55, y);
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText('3 positions');
+        await expectDrawingPoints(page, 3);
         await expect.poll(() => page.evaluate(() => {
             const scene = window.ebDebug!.subsetRenderPresentation();
             return {labels:scene.labels, contributions:scene.activeContributions};
@@ -117,7 +117,7 @@ for (const space of ['2D', '3D']) {
         // Escape may race a queued worker response. It must retain only committed positions.
         await page.mouse.move(bounds.x + bounds.width * .6, y);
         await page.keyboard.press('Escape');
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText('3 positions');
+        await expectDrawingPoints(page, 3);
         await expect.poll(() => page.evaluate(() => (window as any).drawingPerformance.pending)).toBe(0);
         expect(errors).toEqual([]);
     });

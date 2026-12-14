@@ -117,7 +117,11 @@ export class ErdblickViewUIComponent implements AfterViewInit, OnDestroy {
     get scale() {
         const bar = this.views.mapScales.get(this.viewSettings.viewIdAt(this.mapView()?.viewIndex ?? 0));
         if (!bar) return undefined;
-        if (this.drawingState.unit.value === 'meters') return {...bar,label:bar.meters >= 1000 ? bar.meters/1000+' km' : bar.meters+' m'};
+        const unit = this.drawingState.unit.value;
+        if (unit !== 'miles') {
+            const km = unit === 'kilometers' || bar.meters >= 1000;
+            return {...bar, label: km ? bar.meters / 1000 + ' km' : bar.meters + ' m'};
+        }
         const miles = bar.meters/1609.344, power = 10**Math.floor(Math.log10(miles)), ratio = miles/power;
         const rounded = (ratio>=5?5:ratio>=2?2:1)*power;
         return {width:bar.width*rounded/miles,label:Number(rounded.toPrecision(5))+' mi'};

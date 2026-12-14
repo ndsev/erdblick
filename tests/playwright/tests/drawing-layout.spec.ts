@@ -13,12 +13,16 @@ for(const darkMode of ['off','on'] as const){
             const toolbar=page.getByTestId('drawing-toolbar');
             const select=toolbar.getByRole('button',{name:'Select / inspect',exact:true});
             await expect(select).toBeEnabled();
-            const toolStatus=await toolbar.getByTestId('drawing-status').innerText();
+            const toolStatus=await toolbar.getByRole('toolbar').getAttribute('aria-description');
             await select.focus();await select.press('ArrowRight');
             await expect(toolbar.getByRole('button',{name:'Polyline',exact:true})).toBeFocused();
             expect(await toolbar.locator('.tool-strip button,.tool-strip input').evaluateAll(elements=>elements.filter(element=>(element as HTMLElement).tabIndex===0).length)).toBe(1);
             await page.keyboard.press('End');await expect(toolbar.getByRole('button',{name:'Close drawing toolbar'})).toBeFocused();
-            await page.keyboard.press('ArrowLeft');await page.keyboard.press('Enter');
+            await page.keyboard.press('ArrowLeft');
+            await expect(toolbar.getByRole('button',{name:'Finish drawing'})).toBeFocused();
+            await page.keyboard.press('ArrowLeft');
+            await expect(toolbar.getByRole('button',{name:'Drawing options'})).toBeFocused();
+            await page.keyboard.press('Enter');
             const options=page.getByTestId('drawing-options');await expect(options).toBeInViewport({ratio:1});
             await expect(options.getByRole('menuitem')).toHaveCount(5);
             await expect(options.getByRole('menu')).toBeFocused();
@@ -28,18 +32,26 @@ for(const darkMode of ['off','on'] as const){
             const snap=toolbar.getByRole('button',{name:'Snap to geometry',exact:true});
             await snap.focus();await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','true');
             await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','false');
-            await expect(toolbar.getByTestId('drawing-status')).toHaveText(toolStatus);
+            await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(toolStatus!);
             await addComparisonView(page);await closeLayerDialog(page);
             await toolbar.getByRole('button',{name:'Drawing options'}).click();await page.getByRole('menuitem',{name:'Dock at top-right',exact:true}).click();
-            const owner=page.locator('.viewer-layout');
-            await expect.poll(async()=>{const view=(await owner.boundingBox())!,bar=(await toolbar.boundingBox())!;return bar.x>=view.x&&bar.x+bar.width<=view.x+view.width-3*parseFloat(await toolbar.evaluate(el=>getComputedStyle(el).fontSize))+1&&bar.y>=view.y&&bar.y+bar.height<=view.y+view.height;}).toBe(true);
-            const tray=page.getByTestId('drawing-objects-tray');
-            await expect.poll(async()=>{const t=(await tray.boundingBox())!,b=(await toolbar.boundingBox())!;return t.width>=b.width-1;}).toBe(true);
+            const owner = page.locator('.viewer-layout');
+            const tray = page.getByTestId('drawing-objects-tray');
+            const expectDocked = () => expect.poll(async () => {
+                const view = (await owner.boundingBox())!, bar = (await toolbar.boundingBox())!;
+                const panel = (await tray.boundingBox())!;
+                const em = await toolbar.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+                const right = view.x + view.width - 1.5 * em;
+                return Math.abs(bar.x + bar.width - right) <= 1 && Math.abs(panel.x + panel.width - right) <= 1 &&
+                    bar.x >= view.x && bar.y >= view.y && bar.y + bar.height <= view.y + view.height &&
+                    panel.width >= bar.width - 1;
+            }).toBe(true);
+            await expectDocked();
             for(const corner of ['sw','se']){
                 const handle=tray.locator(`[data-resize-corner="${corner}"]`),bounds=(await handle.boundingBox())!;
                 await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await page.mouse.down();
                 await page.mouse.move(bounds.x+(corner==='sw'?80:-80),bounds.y-40,{steps:4});await page.mouse.up();
-                await expect.poll(async()=>{const t=(await tray.boundingBox())!,b=(await toolbar.boundingBox())!;return t.width>=b.width-1;}).toBe(true);
+                await expectDocked();
             }
 
             await expect(tray.getByRole('button',{name:'Save document',exact:true})).toBeInViewport({ratio:1});

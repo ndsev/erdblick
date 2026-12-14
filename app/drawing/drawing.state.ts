@@ -2,7 +2,8 @@ import {Injectable} from '@angular/core';
 import {z} from 'zod';
 import {Boolish} from '../appstate/appstate.model';
 import {AppStateService} from '../appstate/appstate.service';
-import {DEFAULT_DRAWING_MEASUREMENTS, drawingMeasurementPreferencesSchema} from './drawing-measurements.util';
+import type {DrawingUnit} from './drawing.model';
+import {DEFAULT_DRAWING_MEASUREMENTS, drawingMeasurementPreferencesSchema, drawingUnitSchema} from './drawing-measurements.util';
 
 /** Display units and browser-local placement of the drawing toolbar. */
 @Injectable({providedIn: 'root'})
@@ -22,8 +23,8 @@ export class DrawingState {
             defaultValue:structuredClone(DEFAULT_DRAWING_MEASUREMENTS),schema:drawingMeasurementPreferencesSchema,
             // The shared API schema validates JSON booleans, so retain them in this local record.
             toStorage:value=>value,snapshotPersist:false,configDefault:false});
-        this.unit = state.registerState<'meters' | 'miles'>({name: 'measurementUnit', defaultValue: 'meters',
-            schema: z.enum(['meters', 'miles']), configDefault: true, snapshotPersist: true});
+        this.unit = state.registerState<DrawingUnit>({name: 'measurementUnit', defaultValue: 'meters',
+            schema: drawingUnitSchema, configDefault: true, snapshotPersist: true});
         this.trayCollapsed = state.registerState<boolean>({name:'drawingTrayCollapsed',defaultValue:false,schema:Boolish,snapshotPersist:false,configDefault:false});
         this.traySize = state.registerState<{width:number;height:number}>({name:'drawingTraySize',defaultValue:{width:420,height:320},schema:z.object({width:z.number().min(280).max(1600),height:z.number().min(160).max(1200)}),snapshotPersist:false,configDefault:false});
         this.toolbarPosition = state.registerState<{left: number; top: number} | null>({

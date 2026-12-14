@@ -1,5 +1,7 @@
 import {z} from 'zod';
-import {DrawingAuthoring, DrawingMeasurements} from './drawing.model';
+import {DRAWING_UNITS, DrawingAuthoring, DrawingMeasurements, DrawingUnit} from './drawing.model';
+
+export const drawingUnitSchema = z.enum(Object.keys(DRAWING_UNITS) as DrawingUnit[]);
 
 /** Geometry applicability is internal; the menu and remembered preferences never change shape. */
 export type DrawingMeasurementFamily = 'line' | 'area';
@@ -14,10 +16,13 @@ export const drawingMeasurementSchema = z.strictObject({
     heightDelta: z.boolean().optional(),
     total: z.boolean().optional(),
     ticks: z.boolean().optional(),
+    showSurfaceTriangles: z.boolean().optional(),
     intervalMeters: z.number().finite().positive().optional(),
     marker: z.enum(['point', 'tick']).optional()
 });
-export const drawingMeasurementPreferencesSchema = drawingMeasurementSchema.required();
+export const drawingMeasurementPreferencesSchema = drawingMeasurementSchema.required().extend({
+    showSurfaceTriangles: z.boolean().default(false)
+});
 export type DrawingMeasurementPreferences = z.infer<typeof drawingMeasurementPreferencesSchema>;
 export const DEFAULT_DRAWING_MEASUREMENTS: DrawingMeasurementPreferences = {
     enabled: true,
@@ -30,19 +35,25 @@ export const DEFAULT_DRAWING_MEASUREMENTS: DrawingMeasurementPreferences = {
     heightDelta: true,
     total: true,
     ticks: false,
+    showSurfaceTriangles: false,
     intervalMeters: 100,
     marker: 'point'
 };
-export const DRAWING_MEASUREMENT_OPTIONS = [
-    {key: 'distances', label: 'Distances'},
-    {key: 'angles', label: 'Angles'},
-    {key: 'area', label: 'Area'},
-    {key: 'perimeter', label: 'Perimeter'},
-    {key: 'ground', label: '2D'},
-    {key: 'physical', label: '3D'},
-    {key: 'heightDelta', label: 'Height delta'},
-    {key: 'total', label: 'Add total'},
-    {key: 'ticks', label: 'Interval markers'}
+export const DRAWING_MEASUREMENT_GROUPS = [
+    {label: 'Projection', options: [
+        {key: 'ground', label: '2D'},
+        {key: 'physical', label: '3D'}
+    ]},
+    {label: 'Measurements', options: [
+        {key: 'distances', label: 'Distances'},
+        {key: 'angles', label: 'Angles'},
+        {key: 'area', label: 'Area'},
+        {key: 'perimeter', label: 'Perimeter'},
+        {key: 'heightDelta', label: 'Height delta'},
+        {key: 'total', label: 'Add total'},
+        {key: 'ticks', label: 'Interval markers'},
+        {key: 'showSurfaceTriangles', label: 'Show surface triangles'}
+    ]}
 ] as const;
 
 /** Ordinary geometry keeps its path semantics; classification only determines applicable values. */
@@ -69,19 +80,10 @@ export function effectiveDrawingMeasurements(
         area: enabled && family === 'area' && !!value.area,
         perimeter: enabled && family === 'area' && !!value.perimeter,
         ticks: enabled && !!value.ticks,
+        showSurfaceTriangles: enabled && family === 'area' && !!value.showSurfaceTriangles,
         heightDelta: enabled && value.heightDelta !== false,
         ground: enabled && value.ground !== false,
         physical: enabled && value.physical !== false,
         total: enabled && value.total !== false
     };
-}
-
-/** Explicit patches preserve off choices; the shared defaults initialize previously unconfigured objects. */
-export function configureDrawingMeasurements(
-    current: DrawingMeasurements,
-    patch: DrawingMeasurements,
-    fallback: DrawingMeasurements = DEFAULT_DRAWING_MEASUREMENTS
-): DrawingMeasurements {
-    drawingMeasurementSchema.parse(patch);
-    return {...DEFAULT_DRAWING_MEASUREMENTS, ...fallback, ...current, ...patch};
 }

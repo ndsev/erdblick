@@ -60,7 +60,7 @@ interface FieldDraft {
 export class DrawingHelpersController {
     readonly changed = new Subject<void>();
     readonly highlightChanged = new Subject<void>();
-    readonly focusRequested = new Subject<{key: string; field?: string}>();
+    readonly focusRequested = new Subject<string>();
     helper?: DrawingHelper;
     highlight?: DrawingTarget;
     provisional?: {mapId: string; objectId: string; path: string; position: DrawingPosition};
@@ -112,6 +112,15 @@ export class DrawingHelpersController {
         return this.draft?.mapId === mapId;
     }
 
+    /** Refresh totals without closing the helper or replacing its draft. */
+    refreshMeasurements(): void {
+        this.cache.clear();
+        if (this.helper) {
+            this.helper.signature = '';
+            void this.load(this.helper);
+        }
+    }
+
     /** Same object/revision pages are shared by aggregate and child controls. */
     page(
         mapId: string,
@@ -141,12 +150,12 @@ export class DrawingHelpersController {
     }
 
     /** Enter and first selection open the same single anchored helper. */
-    openSelection(focus = true, field?: string): void {
+    openSelection(focus = true): void {
         this.synchronize();
         const target = this.documents.selection.primary;
         if (!target) return;
         this.open(target);
-        if (focus && this.isOpen(target)) this.focusRequested.next({key: helperKey(target), field});
+        if (focus && this.isOpen(target)) this.focusRequested.next(helperKey(target));
     }
 
     /** Opening is a bounded read; a new target retires the previous helper. */

@@ -18,14 +18,13 @@ import {VirtualSourceService} from './virtual-source.service';
 import {DrawingStorageService, StoredDrawingDocument} from './drawing-storage.service';
 import {
     EMPTY_DRAWING,
-    recognizedDrawingAuthoring,
-    type DrawingMeasurements,
+    UNTITLED_DRAWING,
     type DrawingObjectEdit,
     type DrawingFileKind,
     type DrawingOperation,
     type DrawingDocumentTarget
 } from './drawing.model';
-import {configureDrawingMeasurements, drawingMeasurementFamily} from './drawing-measurements.util';
+import {drawingMeasurementFamily} from './drawing-measurements.util';
 import {DrawingSelection, drawingEditChangesAddresses} from './drawing-selection.model';
 import type {DrawingTarget} from './drawing.model';
 
@@ -261,7 +260,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     /** New and automation share save-before-switch, hidden recovery and failed-candidate cleanup. */
-    async newDocument(name = 'Untitled drawing', signal?: AbortSignal): Promise<DrawingDocument> {
+    async newDocument(name: string = UNTITLED_DRAWING, signal?: AbortSignal): Promise<DrawingDocument> {
         const next = await this.create('geojson', name, EMPTY_DRAWING, false, {
             openEditor: false,
             signal,
@@ -1219,7 +1218,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
                         else {
                             if (this.dirty(previous)) {
                                 const previousName = previous.name;
-                                if (!previous.saved && /^Untitled/i.test(previous.name)) {
+                                if (!previous.saved && previous.name === UNTITLED_DRAWING) {
                                     let serial = 1;
                                     while (
                                         [...this.documents.values()].some(
@@ -1321,27 +1320,17 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         this.changed.next();
     }
 
-    /** One revision-checked display edit shared by helpers, toolbar and action adapters. */
+    /** A tray or toolbar toggle changes only the object's measurement visibility. */
     async measurementEdit(
         mapId: string,
         id: string,
-        value: DrawingMeasurements,
+        measurements: {enabled: boolean},
         revision: number,
-        unit?: 'meters' | 'miles',
-        producer = false,
-        fallback?: DrawingMeasurements
+        producer = false
     ): Promise<void> {
         const doc = this.documents.get(mapId);
         if (!doc) throw new Error('Drawing document no longer exists.');
-        const branch = await this.sources.branch(mapId, {id, revision, count: 1});
-        const author = recognizedDrawingAuthoring(branch.object?.feature['erdblick:drawing']);
-        const measurements = configureDrawingMeasurements(author?.measurements ?? {}, value, fallback);
-        await this.objectEdit(
-            doc,
-            [{type: 'author', id, value: {measurements, ...(unit ? {unit} : {})}}],
-            revision,
-            producer
-        );
+        await this.objectEdit(doc, [{type: 'author', id, value: {measurements}}], revision, producer);
     }
     async objectEdit(
         doc: DrawingDocument,
@@ -1486,7 +1475,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         resume?.();
         this.saveDocumentId = doc.mapId;
         this.saveTarget = this.captureTarget(doc.mapId);
-        this.saveName = doc.name.startsWith('Untitled') ? '' : doc.name;
+        this.saveName = doc.name === UNTITLED_DRAWING ? '' : doc.name;
         this.dialog = 'save';
         this.changed.next();
     }

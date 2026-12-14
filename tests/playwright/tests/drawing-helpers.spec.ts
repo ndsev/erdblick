@@ -1,6 +1,6 @@
 import {expect,test} from '../fixtures/test';
 import {captureDocsScreenshotWithLabels,navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
-import {drawingAction as action,readDrawingFeature as feature,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,drawingAction as action,readDrawingFeature as feature,startDrawing} from '../utils/drawing-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
@@ -12,7 +12,7 @@ async function line(page:Page,space='2D'){
     await startDrawing(page,true);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     const a={x:bounds.x+bounds.width*.18,y:bounds.y+bounds.height*.62},b={x:a.x+220,y:a.y},c={x:b.x+70,y:b.y-150};
-    for(const [i,p] of [a,b,c].entries()){await page.mouse.click(p.x,p.y);await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${i+1} positions`);}
+    for(const [i,p] of [a,b,c].entries()){await page.mouse.click(p.x,p.y);await expectDrawingPoints(page, i+1);}
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
     await expect.poll(async()=>(await action(page,'list')).activeId).not.toBe('');
     const mapId=(await action(page,'list')).activeId;await expect.poll(async()=>{try{return (await action(page,'objects',{mapId})).rows.length;}catch{return 0;}}).toBe(1);

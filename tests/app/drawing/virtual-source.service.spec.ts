@@ -773,7 +773,7 @@ describe('Drawing input ownership and implicit sources', () => {
         await f.docs.history('redo');
         expect((await f.service.rows(doc.mapId, 0, 10))[0].description).toBe('Über <b>plain text</b>');
     });
-    it('toggles only the current object, retains its choices and remembers defaults for new shapes', async () => {
+    it('keeps object visibility separate from shared preferences for every shape', async () => {
         const f = toolFixture();
         f.tools.start();
         await vi.waitFor(() => expect(f.tools.preparing).toBe(false));
@@ -789,12 +789,8 @@ describe('Drawing input ownership and implicit sources', () => {
         const off = JSON.parse(f.service.sources.get(mapId)!.text).features[0];
         expect(off.geometry).toEqual(before.geometry);
         expect(off['erdblick:object']).toBe(before['erdblick:object']);
-        expect(off['erdblick:drawing'].measurements).toMatchObject({
-            enabled: false,
-            angles: true,
-            ticks: true,
-            intervalMeters: 125
-        });
+        expect(off['erdblick:drawing'].measurements).toEqual({enabled: false});
+        expect(f.tools.configuredMeasurements).toMatchObject({angles: true, ticks: true, intervalMeters: 125});
         expect(f.tools.measurements).toMatchObject({enabled: false, angles: false, ticks: false});
         expect(f.tools.active).toBe(false);
         expect(doc.implicit).toBe(true);
@@ -804,7 +800,38 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(f.tools.measurements).toMatchObject({enabled: true, area: true, perimeter: true});
         expect(f.service.sources.get(mapId)!.summary.rowCount).toBe(1);
     });
-    it('does not apply changed defaults to an existing placement or read preferences from selected documents', async () => {
+    it('updates both objects and all helper targets without changing saved XYZ, history or revisions', async () => {
+        const f = toolFixture();
+        await f.tools.select('polyline');
+        f.input.click(f.view, [0, 0]);
+        f.input.click(f.view, [0.001, 0]);
+        await f.tools.pause();
+        const mapId = f.docs.activeId;
+        await f.tools.newDrawing('polyline');
+        f.input.click(f.view, [1, 0]);
+        f.input.click(f.view, [1.001, 0]);
+        await f.tools.pause();
+        const source = f.service.sources.get(mapId)!;
+        const {revision} = source.summary;
+        const text = source.text;
+        const rows = await f.service.rows(mapId, 0, 10);
+        expect(rows).toHaveLength(2);
+        const totals = async (targetPath: string) => Promise.all(rows.map(async ({id}) =>
+            (await f.tools.helpers.page(mapId, id, revision, 0, targetPath)).measurementTags));
+        await f.tools.configureMeasurements({ground: false}, 'miles');
+        for (const path of ['', '/erdblick:drawing/points/0', 'segment/0']) {
+            for (const tags of await totals(path)) expect(tags).toEqual([expect.stringMatching(/^3D total .* mi$/)]);
+        }
+        await f.tools.configureMeasurements({physical: false, ground: true}, 'kilometers');
+        for (const tags of await totals('')) expect(tags).toEqual(['2D total 0.1113 km']);
+        await f.tools.configureMeasurements({}, 'meters');
+        for (const tags of await totals('')) expect(tags).toEqual(['2D total 111.32 m']);
+        expect(source.summary.revision).toBe(revision);
+        expect(source.text).toBe(text);
+        await f.docs.history('undo');
+        expect(await f.service.rows(mapId, 0, 10)).toHaveLength(1);
+    });
+    it('applies units globally while keeping an existing placement’s visibility', async () => {
         const f = toolFixture();
         await f.tools.select('distance');
         f.input.click(f.view, [0, 0]);
@@ -818,7 +845,8 @@ describe('Drawing input ownership and implicit sources', () => {
         await f.tools.pause();
         let author = (await f.service.branch(mapId, {id, count: 1})).object!.feature['erdblick:drawing']!;
         expect(author.measurements?.enabled).toBe(true);
-        expect(author.unit).toBe('meters');
+        expect(author).not.toHaveProperty('unit');
+        expect(f.tools.measurementUnit).toBe('miles');
         await f.tools.editTarget(mapId, id);
         expect(f.tools.measurementEnabled).toBe(true);
         expect(f.owners.drawing.measurementPreferences.value.enabled).toBe(false);
@@ -899,7 +927,7 @@ describe('Drawing input ownership and implicit sources', () => {
             author = object.feature['erdblick:drawing']!;
         expect(author.points).toHaveLength(3);
         expect(author.curves!['0'][0]).toEqual([0.0003, 0.0002, 0]);
-        expect(author.measurements!.distances).toBe(true);
+        expect(author.measurements).toEqual({enabled: true});
         f.tools.start();
         f.tools.backspace();
         f.tools.backspace();
@@ -1576,13 +1604,13 @@ describe('Measurement GeoJSON documents', () => {
         await tools.close(); // Includes the latest queued click before detaching the producer.
         expect(first.docs.documents.size).toBe(1);
         const doc = [...first.docs.documents.values()][0];
-        expect(doc.name).toBe('Untitled drawing');
+        expect(doc.name).toBe('Untitled');
         expect(first.docs.closeDialog).toBe(false);
         expect(tools.visible).toBe(false);
         const geojson = JSON.parse(doc.draft);
         expect(geojson.type).toBe('FeatureCollection');
         expect(geojson.features).toHaveLength(1);
-        expect(geojson.features[0]['erdblick:drawing'].measurements.distances).toBe(true);
+        expect(geojson.features[0]['erdblick:drawing'].measurements).toEqual({enabled: true});
         expect(geojson.features[0].geometry).toBeNull();
         expect((await first.service.rows(doc.mapId, 0, 1))[0].geometryType).toBe('MultiLineString');
         expect(first.service.sources.has(doc.mapId)).toBe(true);
@@ -1781,7 +1809,7 @@ describe('Drawing tool geometry', () => {
             true
         );
         expect(features).toHaveLength(1);
-        expect(features[0]['erdblick:drawing'].measurements.distances).toBe(true);
+        expect(features[0]['erdblick:drawing'].measurements).toEqual({enabled: true});
         const evaluated = JSON.parse(
             coreLib.drawingEvaluate(JSON.stringify({authoring: features[0]['erdblick:drawing']}))
         );

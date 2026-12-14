@@ -1,5 +1,5 @@
 import type {Locator} from '@playwright/test';
-import {drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,drawingAction,openDrawingEditor,drawingLabelCount,currentDrawingMetrics,startDrawing} from '../utils/drawing-helpers';
 import {expect, test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot, openMainMenu, openLocationPreferences, waitForAppReady} from '../utils/ui-helpers';
 import type {Page} from '@playwright/test';
@@ -131,7 +131,7 @@ test('imports GeoJSON with inert foreign members and keeps only the active drawi
     await expect(first.locator('.cm-content')).toContainText('9007199254740993');
     await expect(first.getByRole('table')).toHaveCount(0);
     await startDrawing(page);
-    await page.getByTestId('drawing-status-document').click();
+    await openDrawingEditor(page);
     await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(1);
     expect(requests).toEqual([]);
 });
@@ -144,14 +144,14 @@ test('measures a live tail, undoes to empty, and finishes without committing the
     const canvas = page.locator('canvas').first();
     const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.35);
-    await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.35);
     await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.35);
-    await expect(widget.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.35);
     await page.keyboard.press('Escape');
-    await expect(widget.getByTestId('drawing-status')).toContainText('Select / inspect');
+    await expect(widget.getByTestId('drawing-tool-select')).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await page.evaluate(()=>window.ebDebug!.executeAction('viewer_drawing_tool',{action:'start'}));
     await canvas.focus();
@@ -321,7 +321,7 @@ test('keeps a live measurement responsive during a 100,000-row native import', a
     const widget = page.getByTestId('drawing-toolbar');
     const box = (await page.locator('canvas').first().boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.1, box.y + box.height * 0.7);
-    await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.7);
     await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.7);
     await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
@@ -366,13 +366,13 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     const widget = page.getByTestId('drawing-toolbar'), canvas = page.locator('canvas').first();
     const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + box.width * 0.15, box.y + box.height * 0.35);
-    await expect(widget.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     // Wait for the live tail before the next click, including first-use shader setup in WebKit.
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.35);
     await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThanOrEqual(1);
     await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.35);
-    await expect(widget.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     await saveAndCloseToolbar(page, 'Measurement.geojson');
     await expect(widget).toBeHidden();
     await page.getByTestId('maps-toggle').click();
@@ -466,17 +466,17 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     const click = async (point: {x: number; y: number}, count: number) => {
         await page.mouse.move(point.x, point.y);
         await page.mouse.click(point.x, point.y);
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${count} positions`);
+        await expectDrawingPoints(page, count);
         await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().activeContributions)).toBeGreaterThan(0);
     };
     await click(a, 1);
     await page.mouse.move(b.x, b.y - 25);
     await expect.poll(()=>drawingLabelCount(page)).toBeGreaterThan(0);
     await page.keyboard.down('Shift');
-    await expect(toolbar.locator('.snap-indicator')).toContainText('45°');
+    await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(/45°/);
     await click({x: b.x, y: b.y - 25}, 2);
     await page.keyboard.up('Shift');
-    await expect(toolbar.locator('.snap-indicator')).toHaveCount(0);
+    await expect(toolbar.getByRole('toolbar')).not.toHaveAccessibleDescription(/45°/);
     await toolbar.getByRole('button', {name: 'Finish drawing', exact: true}).click();
     // A single segment carries its distance. A path total appears after a second segment.
     await expect.poll(() => page.evaluate(() => window.ebDebug!.subsetRenderPresentation().labels)).toBe(1);
@@ -499,7 +499,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     for (const mode of ['polygon', 'ellipse', 'point']) {
         await toolbar.getByTestId('drawing-tool-' + mode).click();
         await expect(toolbar.getByTestId('drawing-tool-' + mode)).toHaveAttribute('aria-pressed','true');
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText('0 positions');
+        await expectDrawingPoints(page, 0);
         await click(a, 1);
         if (mode !== 'point') await click(c, 2);
         if (mode === 'polygon') await click(b, 3);
@@ -509,7 +509,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     const cameraBeforePen = await page.evaluate(() => window.ebDebug!.getCamera(0));
     await page.mouse.move(a.x, a.y); await page.mouse.down();
     await page.mouse.move(b.x, b.y, {steps: 20}); await page.mouse.move(c.x, c.y, {steps: 20}); await page.mouse.up();
-    await expect(toolbar.getByTestId('drawing-status')).toContainText('Select / inspect');
+    await expect(toolbar.getByTestId('drawing-tool-select')).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => window.ebDebug!.getCamera(0))).toBe(cameraBeforePen);
     await saveAndCloseToolbar(page, 'All tools.geojson');
     await expect(toolbar).toBeHidden();
@@ -550,7 +550,7 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     const moved = (await toolbar.boundingBox())!;
     expect(moved.x).toBeLessThan(before.x - 100);
     expect(moved.x + moved.width).toBeLessThanOrEqual(1592);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('0 positions');
+    await expectDrawingPoints(page, 0);
     expect(await page.evaluate(() => window.ebDebug!.getCamera(0))).toBe(camera);
     await expect.poll(() => page.evaluate(() => localStorage.getItem('drawingToolbarPosition'))).not.toBeNull();
     expect(JSON.stringify(await page.evaluate(() => window.ebDebug!.stateService.exportSnapshot()))).not.toContain('drawingToolbarPosition');
@@ -570,7 +570,7 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     const narrowGrip = (await grip.boundingBox())!;
     await page.mouse.move(narrowGrip.x + narrowGrip.width / 2, narrowGrip.y + narrowGrip.height / 2);
     await page.mouse.down(); await page.mouse.move(355, 635, {steps: 8}); await page.mouse.up();
-    const controls = toolbar.locator('button, input, [data-testid="measurement-widget"]');
+    const controls = toolbar.locator('button, input');
     expect(await controls.evaluateAll(elements => elements.every(element => {
         const rect = element.getBoundingClientRect();
         return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));

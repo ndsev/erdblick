@@ -588,6 +588,19 @@ TEST_CASE(
             CHECK(std::abs(p[0].get<double>()) < .0015);
             CHECK(std::abs(p[1].get<double>()) < .0015);
         }
+    auto flat = authored("polyline", {{0, .001, 0}, {0, 0, 0}, {.001, 0, 0}});
+    flat["measurements"] = {{"angles", true}, {"heightDelta", false}};
+    auto angleLabel = [&]()
+    {
+        auto result = drawingShapeDisplay(
+            evaluateDrawingShape(flat), flat, nullptr, evaluateDrawingShape(flat, nullptr, "ground"));
+        return result["decorations"].at(0);
+    };
+    CHECK(angleLabel()["text"] == "90.00°");
+    flat["points"][1][2] = 100;
+    CHECK(angleLabel()["text"].get<std::string>().starts_with("3D "));
+    CHECK(angleLabel()["text"].get<std::string>().ends_with("2D 90.00°"));
+
     auto curve = authored("polyline", {{-.01, 0}, {0, 0}, {.01, 0}});
     curve["measurements"] = {{"angles", true}, {"heightDelta", false}};
     curve["curves"] = {{"0", {{-.008, 0}, {0, .005}}}};
@@ -626,8 +639,8 @@ TEST_CASE(
     auto spatial = authored("polyline", {global(0, 100), global(0, 0), global(100, 0)});
     spatial["measurements"] = {{"angles", true}, {"heightDelta", false}};
     auto local = frame.local(anchor(evaluateDrawingShape(spatial)));
-    CHECK(local[0] == Catch::Approx(8 / std::sqrt(2)).margin(.001));
-    CHECK(local[1] == Catch::Approx(8 / std::sqrt(2)).margin(.001));
+    CHECK(local[0] == Catch::Approx(15 / std::sqrt(2)).margin(.001));
+    CHECK(local[1] == Catch::Approx(15 / std::sqrt(2)).margin(.001));
     CHECK(local[2] == Catch::Approx(0).margin(.001));
 }
 
@@ -949,6 +962,7 @@ TEST_CASE(
     source.filter(
         Json{
             {"filterId", "angle"},
+            {"drawingViewport", {{"measurementSettings", author["measurements"]}}},
             {"generation", 1},
             {"channels", plan.toJsValue()["channels"]},
             {"bindings", {{"drawingColor", "#20a6d2"}}}}
@@ -963,6 +977,7 @@ TEST_CASE(
     packet = GpuRenderPacketCodec::validate(bytes);
     REQUIRE(packet.labelCount == 1);
     labelOffset = read.template operator()<uint32_t>(112);
+    CHECK(read.template operator()<float>(labelOffset + 48) == 11);
     CHECK(read.template operator()<float>(labelOffset + 52) == 0);
     CHECK(read.template operator()<float>(labelOffset + 56) == 0);
 }
@@ -1537,6 +1552,7 @@ TEST_CASE(
         source.preview(Json{
             {"authoring", author},
             {"cursor", {11, 48, 200}},
+            {"measurementSettings", author["measurements"]},
             {"visible", true},
             {"color", "#20a6d2"},
             {"measurementBasis",
@@ -1557,7 +1573,7 @@ TEST_CASE(
                 {"filterId", "basis"},
                 {"generation", 1},
                 {"channels", plan.toJsValue()["channels"]},
-                {"drawingViewport", {{"measurementBasis", basis}}},
+                {"drawingViewport", {{"measurementBasis", basis}, {"measurementSettings", author["measurements"]}}},
                 {"bindings", {{"drawingColor", "#20a6d2"}}}}
                 .dump(),
             subset);
@@ -1797,12 +1813,10 @@ TEST_CASE(
     CHECK(stats["evaluatedSegments"] == 0);
     CHECK(Json::parse(source.object(id, "ground"))["metrics"] == ground);
     edits = {
-        {{"type", "set"}, {"id", id}, {"path", "/erdblick:drawing/unit"}, {"value", "miles"}},
         {{"type", "set"},
          {"id", id},
          {"path", "/erdblick:drawing/measurements"},
-         {"value",
-          {{"distances", true}, {"angles", true}, {"ticks", true}, {"intervalMeters", 25}}}}};
+         {"value", {{"enabled", true}}}}};
     source.editObjects(change(edits));
     stats = Json::parse(source.describe())["evaluationStats"];
     CHECK(stats["evaluatedObjects"] == 0);
@@ -1918,40 +1932,101 @@ TEST_CASE(
     CHECK(read["metrics"].is_null());
     CHECK(read["metricsByBasis"]["ground"]["lengthMeters"] == 0);
     CHECK(read["metricsByBasis"]["physical"]["lengthMeters"].get<double>() == Catch::Approx(100));
-    auto page = Json::parse(source.branch(Json{
-        {"id", id},
-        {"controls", true},
-        {"measurements", true},
-        {"targetPath", "segment/0"}}.dump()));
-    CHECK(page["measurementTags"] == Json::array({"3D 100.00 m", "2D 0.00 m", "Δh +100.00 m"}));
-    auto objectPage = Json::parse(
-        source.branch(Json{{"id", id}, {"controls", true}, {"measurements", true}}.dump()));
-    for (auto const& tag : objectPage["measurementTags"])
-        CHECK(tag.get<std::string>().find("total") == std::string::npos);
-    auto update = [&](Json value)
+    auto policy = author.at("measurements");
+    auto tags = [&](std::string const& target = "")
     {
-        source.editObjects(Json{
-            {"revision", Json::parse(source.describe())["revision"]},
-            {"operations", Json::array({{{"type", "author"}, {"id", id}, {"value", value}}})}}
-                               .dump());
+        auto page = Json::parse(source.branch(Json{
+            {"id", id}, {"controls", true}, {"measurements", true},
+            {"measurementSettings", policy}, {"targetPath", target}}.dump()));
+        return page.at("measurementTags");
     };
+    CHECK(tags() == Json::array({"3D total 100.00 m", "2D total 0.00 m"}));
+    CHECK(tags("segment/0") == tags());
+    CHECK(tags("/erdblick:drawing/points/0") == tags());
+    CHECK(read["feature"]["erdblick:drawing"]["measurements"] == Json{{"enabled", true}});
+    auto original = source.source();
+    policy["physical"] = false;
+    CHECK(tags() == Json::array({"2D total 0.00 m"}));
+    policy["total"] = false;
+    CHECK(tags().empty());
+    policy["total"] = true;
+    policy["distances"] = false;
+    CHECK(tags().empty());
+    CHECK(source.source() == original);
+
     author["points"].push_back({11.001, 48, 150});
-    update({{"points", author["points"]}});
-    objectPage = Json::parse(
-        source.branch(Json{{"id", id}, {"controls", true}, {"measurements", true}}.dump()));
-    CHECK(objectPage.dump().find("3D total") != std::string::npos);
-    CHECK(objectPage.dump().find("Δh -50.00 m") != std::string::npos);
-    author["measurements"]["physical"] = false;
-    author["measurements"]["total"] = false;
-    update({{"measurements", author["measurements"]}});
-    CHECK(Json::parse(source.describe())["evaluationStats"]["evaluatedObjects"] == 0);
-    objectPage = Json::parse(
-        source.branch(Json{{"id", id}, {"controls", true}, {"measurements", true}}.dump()));
-    CHECK(objectPage.dump().find("3D ") == std::string::npos);
-    CHECK(objectPage.dump().find("total") == std::string::npos);
-    CHECK(objectPage.dump().find("Δh -50.00 m") != std::string::npos);
-    CHECK(Json::parse(source.object(id, "both"))["metricsByBasis"]["physical"]["lengthMeters"]
-              .is_number());
+    auto shape = evaluateDrawingShape(author);
+    CHECK(shape["labelValues"][1]["heightDelta"] == 50);
+    CHECK(shape["decorations"].dump().find("Δh +50.00 m") != std::string::npos);
+    author["points"].push_back({11.002, 48, 80});
+    CHECK(evaluateDrawingShape(author)["labelValues"][2]["heightDelta"] == -20);
+    author["kind"] = "polygon";
+    author["points"][1] = {11, 48.001, 200};
+    CHECK(evaluateDrawingShape(author)["labelValues"][3]["heightDelta"] == 0);
+}
+
+TEST_CASE("Kilometer labels convert display quantities without rescaling geometry", "[drawing]")
+{
+    CHECK(drawingMeasurementLabel(1000, "kilometers") == "1.0000 km");
+    CHECK(drawingMeasurementLabel(250000, "kilometers", true) == "0.2500 km²");
+    auto line = authored("polyline", {{11, 48, 100}, {11, 48, 1100}});
+    line["measurements"] = {{"enabled", true}, {"distances", true}, {"ticks", true},
+                            {"intervalMeters", 100}};
+    auto meters = evaluateDrawingShape(line);
+    line["unit"] = "kilometers";
+    auto kilometers = evaluateDrawingShape(line);
+    CHECK(meters["geometry"] == kilometers["geometry"]);
+    CHECK(meters["metrics"] == kilometers["metrics"]);
+    const auto text = kilometers["decorations"].dump();
+    CHECK(text.find("3D 1.0000 km") != std::string::npos);
+    CHECK(text.find("Δh +1.0000 km") != std::string::npos);
+    CHECK(text.find("0.5000 km") != std::string::npos);
+}
+
+TEST_CASE("Live preview uses the shared interval settings in both projections", "[drawing]")
+{
+    DrawingSource source("live-markers");
+    auto line = authored("polyline", {{11, 48, 0}});
+    line["measurements"] = {{"enabled", true}};
+    Json request = {
+        {"authoring", line}, {"cursor", {11.001, 48, 10}},
+        {"visible", true}, {"color", "#ff0000"},
+        {"measurementSettings", {{"heightDelta", false}, {"intervalMeters", 10}}}};
+    for (auto basis : {"ground", "physical"}) {
+        request["measurementBasis"] = basis;
+        for (bool ticks : {false, true, false}) {
+            request["measurementSettings"]["ticks"] = ticks;
+            source.preview(request.dump());
+            REQUIRE(source.model()->size() == 1);
+            CHECK((source.model()->at(0)->attributeLayers()->size() > 0) == ticks);
+        }
+    }
+}
+
+TEST_CASE("Polygon helpers obey shared perimeter, area and basis switches", "[drawing][drawing-final]")
+{
+    DrawingSource source("polygon-totals");
+    auto polygon = authored(
+        "polygon", {{11, 48, 0}, {11.001, 48.001, 5}, {11, 48.001, 8}, {11.001, 48, 3}});
+    polygon["measurements"] = {{"enabled", true}};
+    auto id = insertObject(source, polygon);
+    Json policy = {{"ground", true}, {"physical", false}, {"area", true}, {"perimeter", true}};
+    auto helper = [&]
+    {
+        return Json::parse(source.branch(Json{
+            {"id", id}, {"controls", true}, {"measurements", true},
+            {"measurementSettings", policy}, {"targetPath", "segment/0"}}.dump()));
+    };
+    auto initial = helper();
+    REQUIRE(initial["measurementTags"].size() == 1);
+    CHECK(initial["measurementTags"][0].get<std::string>().starts_with("2D perimeter "));
+    CHECK(initial["measurementWarnings"].size() == 1);
+    policy["area"] = false;
+    auto perimeterOnly = helper();
+    CHECK(perimeterOnly["measurementTags"] == initial["measurementTags"]);
+    CHECK(perimeterOnly["measurementWarnings"].empty());
+    policy["perimeter"] = false;
+    CHECK(helper()["measurementTags"].empty());
 }
 
 TEST_CASE(

@@ -1,6 +1,6 @@
 import {expect,test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
-import {drawingAction as action,openDrawingEditor,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,drawingAction as action,openDrawingEditor,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
 
@@ -10,8 +10,8 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     await toolbar.getByTestId('drawing-tool-polygon').click();
     const snap=toolbar.getByRole('button',{name:'Snap to geometry',exact:true});await snap.click();await expect(snap).toHaveAttribute('aria-pressed','true');
     await page.mouse.click(bounds.x+200,bounds.y+bounds.height*.6);
-    await toolbar.getByTestId('drawing-tool-select').click();await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
-    await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
+    await toolbar.getByTestId('drawing-tool-select').click();await expectDrawingPoints(page, 1);
+    await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);await expectDrawingPoints(page, 1);
     await toolbar.getByTestId('drawing-tool-polygon').click();
     await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);await page.mouse.click(bounds.x+250,bounds.y+bounds.height*.5);
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();

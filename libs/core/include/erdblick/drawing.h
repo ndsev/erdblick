@@ -107,15 +107,14 @@ private:
         bool generatedJoin = false;
         bool recognized = false;
         std::shared_ptr<Derived> derived;
-        nlohmann::json value, feature, properties, decorations, metrics;
-        mutable nlohmann::json ground;
+        nlohmann::json value, feature, properties, metrics;
+        mutable nlohmann::json decorations, decorationSettings;
         std::string identity;
         nlohmann::json const& geometry() const { return derived->shape->at(derived->authored ? "geometry" : "presentationGeometry"); }
         nlohmann::json const& surface() const { static nlohmann::json const empty; return recognized ? derived->shape->at("surface") : empty; }
         nlohmann::json const& markerPaths() const { return derived->session ? derived->session->markerPaths() : derived->shape->at("markerPaths"); }
     };
     /** Cache only alternate metric presentation, once per accepted object revision. */
-    nlohmann::json const& groundPresentation(Row const& row) const;
     nlohmann::json const& groundShape(Row const& row) const;
     /** Unpublished native transaction; accepted filters/reads keep using the previous model. */
     struct Prepared {
@@ -159,6 +158,10 @@ nlohmann::json drawingPolygonGeometry(nlohmann::json ring);
 nlohmann::json drawingMarkerDecorations(nlohmann::json const& paths, nlohmann::json const& author, nlohmann::json const& viewport = nullptr);
 /** Numeric dependency key, independent of display units, labels and creation placement. */
 nlohmann::json drawingShapeKey(nlohmann::json author, nlohmann::json const& ordinary, std::string const& basis = "physical");
+/** Append the enabled aggregate measurements for one numeric basis. */
+void appendDrawingTotals(nlohmann::json& tags, nlohmann::json const& metrics,
+                         nlohmann::json const& display, std::string const& unit,
+                         std::string const& prefix, bool helper);
 /** Derive display values from an immutable numeric result. */
 nlohmann::json drawingShapeDisplay(nlohmann::json const& value, nlohmann::json const& author, nlohmann::json const& paths = nullptr, nlohmann::json const& alternate = nullptr);
 nlohmann::json evaluateDrawingShape(nlohmann::json author, nlohmann::json const& ordinary = nullptr, std::string const& measurementBasis = "physical");
@@ -194,6 +197,9 @@ std::string drawingCoordinatesToGeoJson(std::string const& text);
 std::string drawingToolGeoJson(std::string const& text, bool preview);
 /** Ellipsoidal polygon area (square meters), perimeter, and three-point interior angle. */
 std::string drawingMetrics(std::string const& points);
+/** Common formatter for lengths and areas. Source coordinates and metrics stay in SI units. */
+std::string drawingMeasurementLabel(double value, std::string const& unit, bool area = false);
+
 /** Snap the endpoint to the nearest 45-degree geodesic bearing while retaining distance. */
 std::string drawingSnap(double lon1, double lat1, double lon2, double lat2);
 

@@ -382,7 +382,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
                 );
             let saved: boolean | undefined;
             if (input.action === 'new') {
-                await owner.newDocument(input.name?.trim() || 'Untitled drawing', signal);
+                await owner.newDocument(input.name?.trim() || undefined, signal);
             } else if (input.action === 'open' || input.action === 'select') {
                 if (!input.mapId)
                     rejectAction(

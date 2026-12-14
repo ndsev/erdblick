@@ -25,7 +25,6 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     maxHeight=420;
     private frame?:number;
     private focusPending='';
-    private focusField?:string;
     private observer?:ResizeObserver;
     private mainbar?:HTMLElement;
     private footer?:HTMLElement;
@@ -41,7 +40,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
     constructor(public readonly tools:DrawingToolsService,public readonly documents:DrawingDocumentsService,private readonly cdr:ChangeDetectorRef) {
         this.subscriptions.add(tools.helpers.changed.subscribe(()=>this.update()));
         this.subscriptions.add(tools.changed.subscribe(()=>this.update()));
-        this.subscriptions.add(tools.helpers.focusRequested.subscribe(({key,field})=>{this.focusPending=key;this.focusField=field;this.schedule();}));
+        this.subscriptions.add(tools.helpers.focusRequested.subscribe(key=>{this.focusPending=key;this.schedule();}));
         this.update();
     }
 
@@ -152,10 +151,10 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
             const surface=this.surfaces?.find(ref=>ref.nativeElement.dataset['helperKey']===this.focusPending)?.nativeElement;
             if(surface&&!this.cards.find(card=>card.key===this.focusPending)?.helper?.loading) {
                 this.focusPending='';
-                const field=(this.focusField?surface.querySelector<HTMLElement>('input[aria-label="'+this.focusField+'"]'):undefined)??surface.querySelector<HTMLElement>('input:not(:disabled)')??surface;
+                const field=surface.querySelector<HTMLElement>('input:not(:disabled)')??surface;
                 field.focus({preventScroll:true});
                 if(field!==surface)field.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
-                this.focusField=undefined;this.cdr.markForCheck();
+                this.cdr.markForCheck();
             }
         }
     }

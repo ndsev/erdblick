@@ -1035,7 +1035,8 @@ describe("ViewLayerController", () => {
         const discover = vi.fn(), visibleTiles = vi.fn();
         let basis: 'ground' | 'physical' = 'ground';
         const coverage = new ViewLayerCoverage(visibleTiles, discover, vi.fn(), () => ({
-            west: 10, south: 48, width: 1, height: 1, metersPerPixel: 2, measurementBasis: basis
+            west: 10, south: 48, width: 1, height: 1, camPosLon: 10.5, camPosLat: 48.5,
+            metersPerPixel: 2, measurementBasis: basis
         }));
         const layer = {mapgetLayer: {origin: 'virtual'}, setPartitionCoverage: vi.fn()};
         const partitions = coverage.objectPartitionsForViewport(layer.mapgetLayer as never, spatialPolicyHarness().spatialRequestContext());

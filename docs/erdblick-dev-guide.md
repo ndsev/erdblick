@@ -1643,7 +1643,13 @@ Native source acceptance normalizes geographic positions to XYZ, using zero for 
 
 Accepted authored features store `geometry: null` and existing `erdblick:drawing` controls. `DrawingSource::source()` and `Row.feature` expose that compact representation; `Row::geometry()`, metrics and surfaces remain derived native state. Ordinary imports retain their source geometry. Supplied complete geometry is validated against supported controls before compaction. Recovery normalizes valid source, draft and saved baseline before attaching CodeMirror history, preserving invalid raw drafts. `exportGeoJson(true)` materializes standard geometry from accepted rows; the default UI export and `viewer_drawing_read` remain compact. Automation opts in with `completeGeometry`, using one revision-keyed temporary export across chunks. The export checkbox is dialog-local and resets on opening. Neither export choice updates the save baseline. Conversion to ordinary geometry materializes missing boundaries before removing controls.
 
-`drawingViewport.measurementBasis` selects ground or physical measurements per view/filter subscription, independent of source identity and camera pitch. Native rows cache ground metrics/decorations separately from accepted physical samples; camera movement does not reparse or resample source. Object/branch APIs accept a stable view or explicit basis and return it, defaulting to physical without context. Native preview sessions evaluate only the owning view's basis.
+`drawingViewport.measurementBasis` selects the interval chainage basis for each
+view. The global 2D and 3D options determine which labels to show in either
+projection. Native rows reuse the accepted physical samples, lazily cache the
+ground evaluation and share formatted labels across views. Preview sessions
+evaluate the requested bases and format their labels together. Object and
+branch reads accept a stable view or explicit basis and default to physical
+without context.
 
 `drawing-surface.cpp` owns deterministic Newell/Earcut topology and ECEF area.
 Ordered physical samples and connectivity remain in derived native state before
@@ -1660,25 +1666,25 @@ Keep the packaged, example and product Drawing styles accepting `mesh`.
 The surface algorithm, bounds and interoperability limits are documented in the
 [drawing guide](erdblick-drawing.md#implementation-and-limits).
 
-`DrawingState.measurementPreferences` stores browser-local creation defaults using
-validated JSON booleans, excluded from snapshots, URLs and config defaults.
-`drawing-measurements.util.ts` shares display eligibility and normalization.
-Objects keep their own `erdblick:drawing.measurements`: optional `enabled: false`
-suppresses derived measurement labels and marker materialization without erasing
-configured flags, coordinates, annotations or physical metrics. Absent `enabled`
-uses the individual flags. The toolbar updates its captured current object and
-future defaults; Helper/source/history edit only the object. Placement captures its
-settings instead of continually reading mutable defaults. Recovery/continuation
-restore the object's own settings. The status-line document name uses the shared
-active identity and replaces the tray's separate editing strip.
+`DrawingState.measurementPreferences` holds browser-local display options and
+initial visibility. The unit comes from `DrawingState.unit`. Only
+`erdblick:drawing.measurements.enabled` belongs to the object. The tray edits
+that bit independently of visibility. Global changes refresh local filters,
+preview and helper totals without editing source or allocating history.
+`appendDrawingTotals` formats the same aggregates for every helper and the map.
+Each path's first vertex defines the horizontal reference for all its Δh labels.
 
-`viewer_drawing_tool` accepts `measurements`, `measurementScope` (`defaults` or
-`current`), optional default `measurementFamily` (`line` or `area`), and a required
-`measurementTarget: {mapId, objectId, revision}` for current-object configuration.
-Omitted scope configures defaults only. Readback includes effective `measurements`
-and `measurementDefaults`; merely reading/configuring preferences never activates
-input. `viewer_drawing_edit` remains object-only. Native display tests, actual-WASM
-lifecycle tests, and `drawing-measurements.spec.ts` qualify these boundaries.
+`viewer_drawing_tool` applies measurement options and units globally. The
+`measurements.enabled` flag controls initial measurement visibility for new objects.
+With `measurementScope: "current"`, also pass a `measurementTarget` containing
+`mapId`, `objectId` and `revision` to update that object's measurement visibility.
+Omitting the scope or choosing `"defaults"` preserves existing measurement visibility.
+Readback includes effective `measurements` and remembered `measurementDefaults`.
+
+Local filter coverage carries the camera longitude and latitude. The rendered
+mapget subset uses this origin for float offsets and the GPU's meter scale.
+This keeps a distant first feature from displacing elevated strokes in another
+region. Each view retains its own origin and the source retains its exact XYZ.
 
 One logical object remains one native feature; labels/ticks are derived attributes
 with their parent identity. `DrawingDocumentsService` owns source revisions,
@@ -1769,7 +1775,7 @@ The GeoJSON Editor has one CodeMirror source view. Native `drawingFormatJson` ru
 
 `DrawingSource::Row::Derived` owns immutable accepted numeric results, segment samples and lazy alternate-basis results. Staging shares unchanged results and copies only the current segment slots for changed objects. `drawingShapeDisplay` derives labels/units from numeric anchors without re-evaluating geometry. Tick chainages are materialized lazily from those same samples. `evaluationStats` in native source descriptions records evaluated/reused objects, segments and surfaces for structural regression checks.
 
-Drawing and 3D navigation share per-view `DeckPicking` geometry acquisition and `deck-geometry.util.ts` physical-depth decoding. Explicit `geometryPickEligible` capabilities include vector/drawing geometry, semantic picks and actual GLTF surfaces, excluding labels, bounds proxies and interaction overlays; navigation eligibility remains independent. Drawing collects at most 32 identities without depth, refines original source points/lines, and requests one physical surface depth only if needed. Source projection and depth decoding use Deck’s active viewport, including first-person mode. The depth query uses surface-only passes and checks the admitted identities, so a wide ribbon cannot hide or stand in for its own feature’s face. The decoder corrects the winning device pixel, effective rendering ratio and viewport origin. Source refinement reads immutable installed subsets, including attribute `hostValues` height provenance; its 32-entry cache survives unrelated preview publications. Native `snapGeometry` exports bounded points/lines and surface availability, never mesh triangles. Cloud ordinals resolve exact samples on the existing affinity worker, reusing one material-store lookup per candidate and retaining no temporary GPU state across an await. Scene/source/camera/input changes reject stale results; unrelated contributions do not invalidate a live target.
+Drawing and 3D navigation share per-view `DeckPicking` geometry acquisition and `deck-geometry.util.ts` physical-depth decoding. Explicit `geometryPickEligible` capabilities include vector/drawing geometry, semantic picks and actual GLTF surfaces, excluding labels, bounds proxies and interaction overlays; navigation eligibility remains independent. Drawing collects at most 32 source identities without depth and refines original points and lines. GLTF nodes participate only in the single physical surface pick when needed. The picker validates the returned mesh identity against the drawing exclusions. Source projection and depth decoding use Deck’s active viewport, including first-person mode. The depth query uses surface-only passes and checks the admitted identities, so a wide ribbon cannot hide or stand in for its own feature’s face. The decoder corrects the winning device pixel, effective rendering ratio and viewport origin. Source refinement reads immutable installed subsets, including attribute `hostValues` height provenance; its 32-entry cache survives unrelated preview publications. Native `snapGeometry` exports bounded points/lines and surface availability, never mesh triangles. Cloud ordinals resolve exact samples on the existing affinity worker, reusing one material-store lookup per candidate and retaining no temporary GPU state across an await. Scene/source/camera/input changes reject stale results; unrelated contributions do not invalidate a live target.
 
 Explicit navigation targets and controller gestures use the same single physical-depth query. Persistent marker placement retains its own feature-matching policy and shares the decoder. There is no separate navigation centerline/point buffer or surface-normal enrichment pass; the indicator stays a fixed-size screen circle. Native drawing evaluation has no working-plane API; meter-exact fixture frames live only in `tests/core/drawing-fixtures.h`, while physical polygon evaluation remains in `drawing-surface.cpp`.
 

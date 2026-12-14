@@ -64,6 +64,8 @@ rules:
         label-collision-priority: 200
       - attribute-filter: "role == 'angle-label'"
         label-pixel-offset: [0, 0]
+        label-font-weight: 400
+        label-background-padding: [2, 1]
       - {}
     label-background: true
     label-background-color: '#17212e'

@@ -3,9 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
-#include <iomanip>
 #include <numbers>
-#include <sstream>
 #include <stdexcept>
 #include "drawing.h"
 #include "drawing-surface.h"
@@ -81,17 +79,6 @@ Vec interpolate(Vec a, Vec b, double t)
     geod_direct(&earth(), a.y, a.x, azimuth, length * t, &result.y, &result.x, nullptr);
     result.z = a.z + (b.z - a.z) * t;
     return result;
-}
-/** Format physical values using the document display units. */
-std::string label(double n, std::string const& unit, bool area = false)
-{
-    bool miles = unit == "miles";
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << std::fixed << std::setprecision(miles ? 4 : 2)
-        << n / (miles ? (area ? 1609.344 * 1609.344 : 1609.344) : 1)
-        << (miles ? (area ? " mi²" : " mi") : (area ? " m²" : " m"));
-    return out.str();
 }
 /** Sample position and cumulative physical chainage. */
 struct Sample
@@ -435,8 +422,7 @@ static nlohmann::json evaluateShape(
         "Unknown measurement basis.");
     bool spatial = measurementBasis == "physical";
     normalizeDrawingControls(author);
-    auto kind = author.value("kind", "polyline"), unit = author.value("unit", "meters");
-    require(unit == "meters" || unit == "miles", "Unknown drawing units.");
+    auto kind = author.value("kind", "polyline");
     require(
         kind == "polyline" || kind == "polygon" || kind == "ellipse" || kind == "point" ||
             kind == "annotation" || kind == "ordinary",
@@ -708,8 +694,9 @@ static nlohmann::json evaluateShape(
                      {"kind", "distance"},
                      {"value", length},
                      {"heightDelta",
-                      points[i - 1].size() > 2 && points[i].size() > 2 ?
-                          Json(b.z - a.z) :
+                      // Every endpoint uses the same horizontal datum, including a preview tail.
+                      points.front().size() > 2 && points[i].size() > 2 ?
+                          Json(b.z - outline.front().z) :
                           Json(nullptr)}});
         }
         if (cache)
@@ -797,8 +784,7 @@ static nlohmann::json evaluateShape(
                 bisector = glm::normalize(bisector);
                 // Use complete arm lengths so the label remains near the vertex as Bezier handles
                 // move. Preserve the measured tangent wedge.
-                const auto distance =
-                    std::min(20.0, .08 * std::min(path.segments[previous], path.segments[i]));
+                const auto distance = .15 * std::min(path.segments[previous], path.segments[i]);
                 auto anchor = b;
                 if (spatial)
                     anchor = wgs(cart(b) + bisector * distance);
@@ -1088,6 +1074,24 @@ nlohmann::json const& DrawingShapeSession::markerPaths() const
     return *cache_->markers;
 }
 
+/** Map and helper totals share quantity, basis and unit semantics. A single
+ * segment already has a length label on the map, but no other length in a helper. */
+void appendDrawingTotals(
+    Json& tags, Json const& metrics, Json const& display, std::string const& unit,
+    std::string const& prefix, bool helper)
+{
+    const auto polygon = metrics["availability"]["area"]["reason"] != "not_polygon";
+    if (!polygon && metrics.value("segmentCount", 0) > (helper ? 0 : 1) && display.value("distances", false) &&
+        display.value("total", true) && metrics["lengthMeters"].is_number())
+        tags.push_back(prefix + " total " + drawingMeasurementLabel(metrics["lengthMeters"], unit));
+    if (display.value("area", false) && metrics["areaSquareMeters"].is_number())
+        tags.push_back(
+            prefix + (prefix == "3D" ? " surface area " : " area ") +
+            drawingMeasurementLabel(metrics["areaSquareMeters"], unit, true));
+    if (polygon && display.value("perimeter", false) && metrics["perimeterMeters"].is_number())
+        tags.push_back(prefix + " perimeter " + drawingMeasurementLabel(metrics["perimeterMeters"], unit));
+}
+
 /** Rebuild labels and marker visibility without resampling or retriangulating geometry. */
 nlohmann::json
 drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Json const& alternate)
@@ -1108,7 +1112,7 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
         if (display.contains(key))
             require(display[key].is_boolean(), "Measurement toggles must be boolean.");
     auto unit = author.value("unit", "meters");
-    require(unit == "meters" || unit == "miles", "Unknown drawing units.");
+    require(unit == "meters" || unit == "kilometers" || unit == "miles", "Unknown drawing units.");
     const auto font = author.value("fontSize", 13.0),
                interval = display.value("intervalMeters", 100.0);
     require(std::isfinite(font) && font >= 8 && font <= 48, "Annotation size must be 8–48 pixels.");
@@ -1120,17 +1124,15 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
         [&](Json const& position,
             std::string const& text,
             std::string const& role,
-            std::string const& id,
-            Json tags = Json::array())
+            std::string const& id)
     {
         if (std::abs(position[1].get<double>()) <= MercatorLimit)
             result["decorations"].push_back(
                 {{"position", position},
                  {"text", text},
                  {"role", role},
-                 {"fontSize", font},
-                 {"id", id},
-                 {"tags", std::move(tags)}});
+                 {"fontSize", role == "angle-label" ? 11.0 : font},
+                 {"id", id}});
     };
     const auto kind = author.value("kind", "");
     if (kind == "annotation") {
@@ -1176,12 +1178,21 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
                 (type == "angle" || metrics["lengthMeters"].is_number()) &&
                 display.value(type == "distance" ? "distances" : "angles", false))
             {
-                auto text = label(item["value"], type == "angle" ? "meters" : unit);
+                auto text = drawingMeasurementLabel(item["value"], type == "angle" ? "meters" : unit);
                 if (type == "angle") {
                     text.resize(text.size() - 2);
                     text += "°";
+                    // Physical is consumed first. Only distinguish the bases
+                    // when both are visible and their rounded values differ.
+                    if (block.tags.empty())
+                        block.tags.push_back(text);
+                    else if (block.tags.front() != text) {
+                        block.tags.front() = "3D " + block.tags.front().get<std::string>();
+                        block.tags.push_back("2D " + text);
+                    }
                 }
-                block.tags.push_back(prefix + " " + text);
+                else
+                    block.tags.push_back(prefix + " " + text);
             }
         }
         if (!shown || basis->at("summaryPosition").is_null())
@@ -1190,17 +1201,7 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
         summary.role = "summary-label";
         if (summary.position.is_null())
             summary.position = basis->at("summaryPosition");
-        const auto polygon = metrics["availability"]["area"]["reason"] != "not_polygon";
-        if (!polygon && metrics.value("segmentCount", 0) > 1 && display.value("distances", false) &&
-            display.value("total", true) && metrics["lengthMeters"].is_number())
-            summary.tags.push_back(prefix + " total " + label(metrics["lengthMeters"], unit));
-        if (display.value("area", false) && metrics["areaSquareMeters"].is_number())
-            summary.tags.push_back(
-                prefix + (prefix == "3D" ? " surface area " : " area ") +
-                label(metrics["areaSquareMeters"], unit, true));
-        if (polygon && display.value("perimeter", false) && metrics["perimeterMeters"].is_number())
-            summary.tags
-                .push_back(prefix + " perimeter " + label(metrics["perimeterMeters"], unit));
+        appendDrawingTotals(summary.tags, metrics, display, unit, prefix, false);
     };
     // Both numeric bases share one anchor/text block; physical anchors keep elevated geometry
     // attached.
@@ -1214,7 +1215,7 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
             block.position = item["position"];
             block.role = "segment-label";
             const auto delta = item["heightDelta"].get<double>();
-            block.tags.push_back(std::string("Δh ") + (delta >= 0 ? "+" : "") + label(delta, unit));
+            block.tags.push_back(std::string("Δh ") + (delta >= 0 ? "+" : "") + drawingMeasurementLabel(delta, unit));
         }
     for (auto const& [id, block] : blocks) {
         std::string text;
@@ -1224,7 +1225,7 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
             text += tag.get<std::string>();
         }
         if (!text.empty())
-            add(block.position, text, block.role, id, block.tags);
+            add(block.position, text, block.role, id);
     }
     if (display.value("ticks", false)) {
         auto markers =
@@ -1275,7 +1276,8 @@ nlohmann::json drawingMarkerDecorations(Json const& paths, Json const& author, J
         return Json{{"decorations", decorations}, {"limited", false}};
     size_t remaining = 1000;
     bool limited = false;
-    bool visible = viewport.is_object();
+    const bool visible = viewport.contains("west") && viewport.contains("south") &&
+        viewport.contains("width") && viewport.contains("height");
     double mpp = visible ?
         viewport.value("metersPerPixel", 1.0) :
         std::clamp(interval * .015, .2, 100.0);
@@ -1353,7 +1355,7 @@ nlohmann::json drawingMarkerDecorations(Json const& paths, Json const& author, J
                     {"fontSize", author.value("fontSize", 13.0)},
                     {"text",
                      std::fmod(index, 5.0) == 0 ?
-                         label(chainage, author.value("unit", "meters")) :
+                         drawingMeasurementLabel(chainage, display.value("unit", author.value("unit", "meters"))) :
                          ""}};
                 if (display.value("marker", "point") == "tick") {
                     auto before = atChainage(path, std::max(0.0, chainage - .1), ordinary);

@@ -9,7 +9,8 @@
   }
   .drawing-toolbar {
     margin-left: auto;
-    width: 490px;
+    width: max-content;
+    min-width: min(490px, 100%);
     max-width: 100%;
     border: 1px solid var(--p-content-border-color);
     border-radius: 7px;
@@ -21,6 +22,7 @@
   }
   .tool-strip {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     padding: 4px;
     gap: 2px;
@@ -31,9 +33,7 @@
   .compact .separator {
     display: none;
   }
-  .tool-strip button,
-  .color-control,
-  .measure-readout button {
+  .tool-strip button {
     display: grid;
     place-items: center;
     flex: none;
@@ -79,51 +79,7 @@
     border-left: 1px solid var(--p-content-border-color);
     margin: 0 2px;
   }
-  .measure-readout {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-    padding: 3px 8px;
-    border-top: 1px solid var(--p-content-border-color);
-    color: var(--p-text-muted-color);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    line-height: 16px;
-  }
-  .measure-readout strong {
-    color: var(--p-text-color);
-    font-weight: 600;
-  }
-  .measure-readout button {
-    width: 28px;
-    height: 28px;
-  }
-  .measure-readout .document-name {
-    display: block;
-    min-width: 0;
-    max-width: 140px;
-    width: auto;
-    flex: 0 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: left;
-    font-size: 12px;
-    color: var(--p-text-color);
-  }
-  .measure-readout .surface-button {
-    display: flex;
-    gap: 3px;
-    width: auto;
-    font-size: 11px;
-  }
-  .status-readout {
-    gap: 4px;
-  }
-  .measure-readout .status-actions {
-    display: flex;
-    gap: 2px;
+  .tool-strip [data-focus="options"] {
     margin-left: auto;
   }
   .tool-strip .settings-arrow {
@@ -144,24 +100,16 @@
     display: block;
     margin-top: 0.5rem;
   }
-  .curve-controls button {
-    width: auto;
-    height: auto;
-    min-height: 28px;
-    max-width: 100%;
-    padding: 3px 8px;
-    font-size: 12px;
-    white-space: normal;
-  }
-  .spacer {
-    flex: 1;
-  }
-  .snap-indicator {
-    color: var(--p-primary-color);
-  }
-  .context-notice {
-    padding: 0.4rem;
-    font-size: 0.8rem;
+  .measurement-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem 0.4rem;
+    label {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      cursor: pointer;
+    }
   }
   .tool-options {
     width: min(320px, calc(100vw - 48px));
@@ -174,8 +122,7 @@
     line-height: 1.5;
     margin: 0.5rem 0;
   }
-  .tool-options > label,
-  .tool-options .height-editor > label {
+  .tool-options > label {
     display: flex;
     align-items: center;
     gap: 0.4rem;
@@ -195,19 +142,5 @@
     outline: 2px dashed var(--p-primary-color);
     outline-offset: 4px;
     border-radius: 7px;
-  }
-  .placement-choices {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem;
-  }
-  .height-editor {
-    display: grid;
-    gap: 0.6rem;
-    max-width: 20rem;
-  }
-  .placement-choices [aria-pressed="true"] {
-    background: var(--p-highlight-background);
-    color: var(--p-highlight-color);
   }
 }

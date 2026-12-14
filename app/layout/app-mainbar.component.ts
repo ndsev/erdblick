@@ -534,12 +534,12 @@ export class MainBarComponent implements AfterViewInit, OnDestroy {
             {
                 name: 'File',
                 icon: 'folder_open',
-                items: [
-                    {
-                        name: 'Import GeoJSON / coordinates file', icon: 'upload_file', command: () => this.drawingDocuments.beginImport()
-                    },
+            items: [
                     {
                         name: 'New drawing / measurement', icon: 'draw', command: () => this.drawingTools.newDocument()
+                    },
+                    {
+                        name: 'Import GeoJSON / coordinates file', icon: 'upload_file', command: () => this.drawingDocuments.beginImport()
                     },
                     {
                         name: 'Import Search',

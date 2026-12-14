@@ -1,6 +1,6 @@
 import {expect,test} from '../fixtures/test';
 import {navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
-import {drawingAction as action,drawingLabelCount,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
+import {expectDrawingPoints,drawingAction as action,drawingLabelCount,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
 import type {Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
@@ -13,7 +13,7 @@ async function line(page:Page,space='2D'){
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     for(const [index,[x,y]] of [[.23,.57],[.36,.57],[.36,.72]].entries()){
         await page.mouse.click(bounds.x+bounds.width*x,bounds.y+bounds.height*y);
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${index+1} positions`);
+        await expectDrawingPoints(page, index+1);
     }
     await toolbar.getByRole('button',{name:'Finish drawing',exact:true}).click();
     const mapId=(await action(page,'list')).activeId;
@@ -32,13 +32,13 @@ test('undoes and redoes a finished drawing from its canvas',async({page})=>{
     await canvas.evaluate(element=>(element as HTMLElement).blur());
     await page.keyboard.press('Control+y');await expect.poll(points).toBe(3);
     await canvas.focus();await page.keyboard.press('Control+z');await expect.poll(points).toBe(2);
-    await page.keyboard.press('Control+z');await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
-    await page.keyboard.press('Control+z');await expect(toolbar.getByTestId('measurement-points')).toHaveCount(0);
+    await page.keyboard.press('Control+z');await expectDrawingPoints(page, 1);
+    await page.keyboard.press('Control+z');await expect(toolbar.getByRole('button',{name:'Discard current object'})).toHaveCount(0);
     await expect.poll(async()=>(await action(page,'objects',{mapId})).rows.length).toBe(0);
     await expect(page.getByText('Error: Object: record no longer exists',{exact:true})).toHaveCount(0);
     for(let i=1;i<=3;i++){
         await page.keyboard.press(i===1?'Control+Shift+z':'Control+y');
-        await expect(toolbar.getByTestId('measurement-points')).toHaveText(`${i} positions`);
+        await expectDrawingPoints(page, i);
     }
     await expect.poll(points).toBe(3);
 });

@@ -12,8 +12,8 @@ import {Popover} from 'primeng/popover';
 import {ColorPickerChangeEvent} from 'primeng/colorpicker';
 import {Subscription} from 'rxjs';
 import {MenuItem} from 'primeng/api';
-import {DrawingMeasurements} from './drawing.model';
-import {DRAWING_MEASUREMENT_OPTIONS} from './drawing-measurements.util';
+import {DRAWING_UNITS, DrawingMeasurements, DrawingUnit} from './drawing.model';
+import {DRAWING_MEASUREMENT_GROUPS} from './drawing-measurements.util';
 import {DrawingToolsService} from './drawing-tools.service';
 import type {DrawingTool} from './drawing.model';
 import {AppDragController} from '../layout/app-drag.controller';
@@ -36,13 +36,9 @@ export class DrawingToolbarComponent implements OnDestroy {
         {id: 'ellipse', label: 'Ellipse', icon: 'circle'},
         {id: 'annotation', label: 'Text annotation', icon: 'title'}
     ];
-    readonly units = [
-        {label: 'Meters', value: 'meters'},
-        {label: 'Miles', value: 'miles'}
-    ];
+    readonly units = Object.entries(DRAWING_UNITS).map(([value, {label}]) => ({label, value}));
     focusKey = 'polyline';
-    panel: 'menu' | 'measurements' | 'height' | 'color' | 'tools' = 'menu';
-    heightDelta = 0;
+    panel: 'menu' | 'measurements' | 'color' | 'tools' = 'menu';
     menuItems: MenuItem[] = [];
     private popupTrigger?: HTMLElement;
     docking = false;
@@ -111,7 +107,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         return this.modes.find(item => item.id === this.selectedMode)?.label.toLowerCase() ?? '';
     }
     get compact(): boolean {
-        return this.availableWidth < 500;
+        return this.availableWidth < 635;
     }
     get visibleModes() {
         return this.compact
@@ -122,29 +118,29 @@ export class DrawingToolbarComponent implements OnDestroy {
               )
             : this.modes;
     }
-    readonly measurementOptions = DRAWING_MEASUREMENT_OPTIONS;
+    readonly measurementGroups = DRAWING_MEASUREMENT_GROUPS;
+    get unit() {
+        return DRAWING_UNITS[this.tools.measurementUnit];
+    }
     get measurementInterval(): number {
-        return (
-            (this.tools.configuredMeasurements.intervalMeters ?? 100) /
-            (this.tools.measurementUnit === 'miles' ? 1609.344 : 1)
-        );
+        return (this.tools.configuredMeasurements.intervalMeters ?? 100) / this.unit.meters;
     }
-    get documentStatus(): string {
-        const doc = this.documents.activeDocument;
-        return doc?.saving ? 'Saving…' : doc && this.documents.dirty(doc) ? 'Unsaved' : 'Saved';
+    get curveAction(): string {
+        return this.tools.selectedSegmentCurved ? 'Straighten segment' : 'Add curve handles';
     }
-    get documentStatusHint(): string {
-        const doc = this.documents.activeDocument;
-        return (
-            this.documentName +
-            (doc && this.documents.dirty(doc)
-                ? ' · Draft kept in this browser; Save keeps this document.'
-                : ' · Saved in this browser')
-        );
-    }
-    get documentName(): string {
-        const name = this.documents.documents.get(this.documents.activeId)?.name;
-        return name === 'Untitled drawing' ? 'Unnamed drawing' : name || 'No active document';
+    /** Keep context available to assistive technology and on the active tool's tooltip. */
+    get toolDescription(): string {
+        const t = this.tools;
+        const details = [t.statusLabel];
+        if (t.mode !== 'select' && (t.active || t.points.length))
+            details.push(t.points.length + (t.points.length === 1 ? ' position' : ' positions'));
+        if (t.shift) details.push('45° constraint');
+        if (t.snapTarget) details.push(t.snapTarget);
+        if (t.placingVertex) details.push('Click the vertex destination · Escape cancels');
+        if (t.active && t.space === '3d' && (t.metricsHint || t.placementHint))
+            details.push(t.metricsHint || t.placementHint);
+        if (!t.compatibleView) details.push('Drawing view unavailable');
+        return details.join(' · ');
     }
     get busy(): boolean {
         return (
@@ -219,7 +215,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         }
     }
     /** Report domain failures while preserving the current object and input owner. */
-    async measurement(value: DrawingMeasurements, unit?: 'meters' | 'miles'): Promise<void> {
+    async measurement(value: DrawingMeasurements, unit?: DrawingUnit): Promise<void> {
         try {
             if (!(await this.documents.leaveEditor(true))) return;
             await this.tools.configureMeasurements(value, unit);
@@ -234,17 +230,14 @@ export class DrawingToolbarComponent implements OnDestroy {
     /** Store physical marker distance; changing units only changes its displayed number. */
     interval(event: Event): void {
         void this.measurement({
-            intervalMeters:
-                +(event.target as HTMLInputElement).value *
-                (this.tools.measurementUnit === 'miles' ? 1609.344 : 1)
+            intervalMeters: +(event.target as HTMLInputElement).value * this.unit.meters
         });
     }
     /** Context actions keep errors in the same notification owner as object edits. */
-    async context(action: 'new' | 'clear' | 'undo'): Promise<void> {
+    async context(action: 'new' | 'clear'): Promise<void> {
         try {
             if (action === 'new') await this.tools.newDrawing();
-            else if (action === 'clear') await this.tools.clear();
-            else this.tools.backspace();
+            else await this.tools.clear();
         } catch (error) {
             this.documents.notify('tool', String(error));
         }
@@ -288,50 +281,10 @@ export class DrawingToolbarComponent implements OnDestroy {
             this.documents.notify('tool', String(error));
         }
     }
-    async editHeight(event: Event): Promise<void> {
-        try {
-            if (this.tools.editing) {
-                await this.tools.openSelectedHelpers(true);
-                return;
-            }
-            this.tools.beginHeightEdit();
-            this.heightDelta = 0;
-            this.openPanel('height', event);
-        } catch (error) {
-            this.documents.notify('height', String(error));
-        }
-    }
-    height(value: number, delta = false): void {
-        if (!Number.isFinite(value)) return;
-        this.tools.previewHeight(delta ? (this.tools.heightEdit?.original[2] ?? 0) + value : value);
-    }
-    async applyHeight(): Promise<void> {
-        try {
-            await this.tools.applyHeightEdit();
-            this.options?.hide();
-        } catch (error) {
-            this.documents.notify('height', String(error));
-        }
-    }
-    moveHeightVertex(): void {
-        this.tools.cancelHeightEdit();
-        this.tools.placeSelectedVertex();
-        this.panel = 'menu';
-        this.options?.hide();
-    }
-    async surfaceTriangles(): Promise<void> {
-        try {
-            if (!(await this.documents.leaveEditor(true))) return;
-            await this.tools.toggleSurfaceTriangles();
-        } catch (error) {
-            this.documents.notify('surface', String(error));
-        }
-    }
     /** Return focus from the options popover to its invoking control. */
     focusOptions(): void {
         if (this.observedOptions) this.observer?.unobserve(this.observedOptions);
         this.observedOptions = undefined;
-        if (this.panel === 'height') this.tools.cancelHeightEdit();
         if (this.popupTrigger?.isConnected) this.popupTrigger.focus();
     }
     /** Move keyboard focus into the requested settings without leaving it on a removed menu item. */
@@ -340,7 +293,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         if (this.observedOptions) this.observer?.observe(this.observedOptions);
         this.fitOptions();
         this.options?.container
-            ?.querySelector<HTMLElement>('[role="menu"],button:not([disabled]),input:not([disabled])')
+            ?.querySelector<HTMLElement>('[role="menu"],[role="combobox"]:not([aria-disabled="true"]),button:not([disabled]),input:not([disabled])')
             ?.focus();
     }
     /** Keep the flipped PrimeNG popover inside the usable viewport, including its padding. */
@@ -480,10 +433,10 @@ export class DrawingToolbarComponent implements OnDestroy {
     get dockWidth(): number {
         return this.element?.parentElement?.offsetWidth ?? this.element?.offsetWidth ?? 0;
     }
-    /** Dock three toolbar em from the rightmost map edge, independently of map focus. */
+    /** Dock 1.5em from the rightmost map edge, independently of map focus. */
     private bounds(): {left: number; top: number; right: number; bottom: number} {
         const view = this.layout.mapAreaBounds?.();
-        const inset = 3 * parseFloat(getComputedStyle(this.element ?? document.documentElement).fontSize);
+        const inset = 1.5 * parseFloat(getComputedStyle(this.element ?? document.documentElement).fontSize);
         const left = Math.max(0, view?.left ?? 0),
             edge = Math.min(window.innerWidth, view?.right ?? window.innerWidth);
         const right =
@@ -507,11 +460,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         if (!this.element) return;
         const bounds = this.bounds();
         this.availableWidth = Math.max(160, bounds.right - bounds.left - 16);
-        if (
-            this.compact &&
-            !this.visibleModes.some(item => item.id === this.focusKey) &&
-            this.modes.some(item => item.id === this.focusKey)
-        )
+        if (!this.element.querySelector(`[data-focus="${this.focusKey}"]:not(:disabled)`))
             this.focusKey = 'select';
         this.position = {
             left: Math.max(bounds.left + 8, Math.min(left, bounds.right - this.dockWidth - 8)),

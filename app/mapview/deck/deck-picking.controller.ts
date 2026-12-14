@@ -390,22 +390,25 @@ export class DeckPicking {
      * Caller policy decides which identities/controls qualify; no drawing or inspection state lives here. */
     async pickGeometry(screen: [number, number], options: GeometryPickOptions): Promise<GeometryPickResult> {
         const deck = this.deck, scene = this.gpuScene, viewport = deck?.getViewports()[0];
-        const layerIds = this.eligiblePickLayerIds("geometryPickEligible");
-        if (!deck || !scene || !viewport || !layerIds.length) return {};
+        // GLTF nodes expose only a physical surface. Drilling their local indices
+        // can redraw the entire model at every depth without finding any vertices.
+        const meshIds: string[] = [];
+        const layerIds = this.eligiblePickLayerIds("geometryPickEligible", undefined, meshIds);
+        if (!deck || !scene || !viewport || !(layerIds.length || meshIds.length)) return {};
         // Use the rendered camera; pixel projection and origin also detect resize and offset
         // changes during lookup.
         const viewportKey = (view?: Viewport) => view && `${view.x},${view.y}:${view.pixelProjectionMatrix.join(',')}`;
         const matrix = viewportKey(viewport);
         const owners = new Map<number, object>();
-        const meshes = new Map<DeckGltfNodeLayer, {layer: unknown; state: unknown}>();
         const current = () => deck === this.deck && scene === this.gpuScene && options.current() &&
             matrix === viewportKey(deck.getViewports()[0]) &&
-            [...owners].every(([index, owner]) => scene.snapGeometryOwner(index) === owner) &&
-            [...meshes].every(([mesh, owner]) => mesh.getCurrentLayer() === owner.layer && mesh.state === owner.state);
+            [...owners].every(([index, owner]) => scene.snapGeometryOwner(index) === owner);
         const display = (p: GeometryPosition): GeometryPosition => options.flattenZ ? [p[0], p[1], 0] : p;
         const local: [number, number] = [screen[0] - viewport.x, screen[1] - viewport.y];
         const radius = Math.max(2, Math.min(30, options.radius));
-        const hits = deck.pickMultipleObjects({x: screen[0], y: screen[1], radius, depth: 32, layerIds, unproject3D: false});
+        const hits = layerIds.length ? deck.pickMultipleObjects({
+            x: screen[0], y: screen[1], radius, depth: 32, layerIds, unproject3D: false
+        }) : [];
         const seen = new Set<string>();
         const surfaces = new Set<string>();
         let best: GeometrySnapCandidate | undefined, pointCount = 0, limited = false;
@@ -415,14 +418,7 @@ export class DeckPicking {
             seen.add(key);
             const targets = this.featureIdsFromPickingInfo(hit);
             if (!targets.length || !options.accept(targets)) continue;
-            if (index === undefined) {
-                // GLTF identities are local to the rendered mesh; no native vector subset exists.
-                if (hit.layer instanceof DeckGltfNodeLayer) {
-                    surfaces.add(key);
-                    meshes.set(hit.layer, {layer: hit.layer.getCurrentLayer(), state: hit.layer.state});
-                }
-                continue;
-            }
+            if (index === undefined) continue;
             const owner = scene.snapGeometryOwner(index);
             if (!owner) continue;
             owners.set(index, owner);
@@ -448,8 +444,10 @@ export class DeckPicking {
             if (candidate && (!best || candidate.score < best.score)) best = candidate;
         }
         if (!current()) return {cancelled: true};
-        const surfaceLayerIds = !best && surfaces.size ? this.eligiblePickLayerIds("geometryPickEligible", "surface") : [];
-        if (surfaceLayerIds.length) {
+        if (!best && (surfaces.size || meshIds.length)) {
+            const surfaceLayerIds = surfaces.size
+                ? this.eligiblePickLayerIds("geometryPickEligible", "surface") : meshIds;
+            if (!surfaceLayerIds.length) return {limited};
             // A ribbon can mask a face with the same identity in the broad pick:
             // all vector passes share suppression. Query actual surface passes,
             // retaining every admitted identity and suppressing rejected ones.
@@ -463,9 +461,16 @@ export class DeckPicking {
                     }
                 }
                 const picked = this.pickPhysicalSurface(deck, screen, radius, surfaceLayerIds);
-                const key = picked && this.geometryPickKey(picked);
-                const position = key && surfaces.has(key) && pickedSurfacePosition(picked!);
-                if (position) best = {position: display(position), key: `${key}:surface`, score: 0};
+                if (picked) {
+                    const key = this.geometryPickKey(picked);
+                    // Resolve the mesh identity synchronously from the same depth
+                    // read as navigation. Never carry a mesh across an async lookup.
+                    const targets = picked.layer instanceof DeckGltfNodeLayer
+                        ? this.featureIdsFromPickingInfo(picked) : [];
+                    const admitted = targets.length ? options.accept(targets) : surfaces.has(key);
+                    const position = admitted && pickedSurfacePosition(picked);
+                    if (position) best = {position: display(position), key: `${key}:surface`, score: 0};
+                }
             } finally { for (const layer of suppressed) layer.restorePickingColors(); }
         }
         return current() ? {candidate: best, limited} : {cancelled: true};
@@ -542,7 +547,8 @@ export class DeckPicking {
     /** Collects capability-bearing layers, descending composites for a surface-only query. */
     private eligiblePickLayerIds(
         capability: "drillPickEligible" | "navigationAnchorEligible" | "markerAnchorEligible" | "hoverIdentityEligible" | "geometryPickEligible",
-        requiredValue?: "surface"
+        requiredValue?: "surface",
+        separateMeshes?: string[]
     ): string[] {
         if (!this.deck) {
             return [];
@@ -570,7 +576,8 @@ export class DeckPicking {
                 return;
             }
             seen.add(layer.id);
-            result.push(layer.id);
+            if (separateMeshes && entry instanceof DeckGltfNodeLayer) separateMeshes.push(layer.id);
+            else result.push(layer.id);
         };
         visit(this.deck.props?.layers);
         return result;

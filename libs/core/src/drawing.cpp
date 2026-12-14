@@ -512,6 +512,19 @@ bool recognizedAuthoring(Json const& feature)
     return false;
 }
 
+/** Only visibility belongs to a feature. The view supplies every formatting option. */
+static Json measurementPolicy(Json const& author, Json const& request)
+{
+    auto const local = author.find("measurements");
+    if (local == author.end() || local->empty() || !local->value("enabled", true))
+        return {{"enabled", false}};
+    auto policy = request.is_object() ?
+        request.value("measurementSettings", Json::object()) :
+        Json::object();
+    policy["enabled"] = true;
+    return policy;
+}
+
 /** Drop only validated, generated drawing data; ordinary and foreign geometry stay authoritative.
  */
 bool compactDrawingFeature(Json& feature)
@@ -520,6 +533,13 @@ bool compactDrawingFeature(Json& feature)
         return false;
     auto& author = feature["erdblick:drawing"];
     bool changed = author.erase("surface") != 0;
+    changed = author.erase("unit") != 0 || changed;
+    changed = author.erase("showSurfaceTriangles") != 0 || changed;
+    if (author.contains("measurements")) {
+        const auto visibility = measurementPolicy(author, Json::object());
+        changed = author["measurements"] != visibility || changed;
+        author["measurements"] = visibility;
+    }
     if (author.value("kind", "") != "ordinary") {
         changed = !feature["geometry"].is_null() || changed;
         feature["geometry"] = nullptr;
@@ -1056,23 +1076,7 @@ std::vector<DrawingSource::Row> DrawingSource::parseGeoJson(
                     path,
                     "Sampled geometry differs from its drawing controls. Update the controls, or "
                     "convert to ordinary geometry before editing coordinates.");
-            auto const markers = author.value("measurements", Json::object());
-            Json const noMarkers = nullptr;
-            auto display = drawingShapeDisplay(
-                *row.derived->shape,
-                author,
-                markers.value("enabled", true) && markers.value("ticks", false) ?
-                    row.markerPaths() :
-                    noMarkers,
-                markers.value("enabled", true) && markers.value("ground", true) &&
-                        !markers.empty() ?
-                    groundShape(row) :
-                    noMarkers);
-            row.decorations = std::move(display["decorations"]);
-            row.metrics = std::move(display["metrics"]);
-            if (author.value("showSurfaceTriangles", false) && !row.derived->mesh.empty() &&
-                row.derived->edges.empty())
-                row.derived->edges = drawingSurfaceEdges(row.surface());
+            row.metrics = row.derived->shape->at("metrics");
             if (row.surface().is_object() && row.surface().value("reason", "") == "" &&
                 row.derived->mesh.empty())
                 row.metrics["warning"] =
@@ -1176,27 +1180,6 @@ nlohmann::json const& DrawingSource::groundShape(Row const& row) const
     return *row.derived->ground;
 }
 
-nlohmann::json const& DrawingSource::groundPresentation(Row const& row) const
-{
-    if (row.ground.is_null()) {
-        auto const& shape = groundShape(row);
-        if (recognizedAuthoring(row.feature)) {
-            auto const& author = row.feature["erdblick:drawing"];
-            auto markers = author.value("measurements", Json::object());
-            row.ground = drawingShapeDisplay(
-                shape,
-                author,
-                markers.value("enabled", true) && markers.value("ticks", false) ?
-                    row.derived->groundSession->markerPaths() :
-                    Json(nullptr),
-                *row.derived->shape);
-        }
-        else
-            row.ground = {{"metrics", shape["metrics"]}, {"decorations", Json::array()}};
-    }
-    return row.ground;
-}
-
 mapget::PartitionFeatureLayer::Ptr
 DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) const
 {
@@ -1206,8 +1189,13 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
         metadata_.mapId_,
         metadata_.layers_.at("Drawing"),
         strings_);
+    // mapget stores float offsets and the GPU scales meter offsets at the anchor
+    // latitude. A document can span continents. Keep the rendered subset local to
+    // this camera so elevated strokes, WGS84 labels and edit handles agree.
     mapget::Point anchor{0, 0, 0};
-    bool anchored = false;
+    bool anchored = viewport.contains("camPosLon") && viewport.contains("camPosLat");
+    if (anchored)
+        anchor = {viewport.at("camPosLon"), viewport.at("camPosLat"), 0};
     Json features = Json::array();
     for (auto const& row : rows) {
         if (!anchored)
@@ -1262,8 +1250,12 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
     layer->fromJson(
         {{"type", "FeatureCollection"}, {"features", std::move(features)}},
         mapget::GeoJsonImportOptions{false, std::string(FeatureType), false});
+    const Json emptyAuthor = Json::object();
     for (size_t i = 0; i < rows.size(); ++i) {
         auto const& row = rows[i];
+        auto const& author = row.recognized && row.feature.contains("erdblick:drawing") ?
+            row.feature.at("erdblick:drawing") : emptyAuthor;
+        auto policy = author.empty() ? row.decorationSettings : measurementPolicy(author, viewport);
         if (row.value.value("visible", true) && !row.surface().is_null()) {
             auto const& points = row.derived->mesh;
             if (!points.empty()) {
@@ -1272,8 +1264,10 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
                 for (auto const& point : points)
                     geometry->append(point);
             }
-            if (row.feature.value("erdblick:drawing", Json::object())
-                    .value("showSurfaceTriangles", false))
+            if (!points.empty() && policy.is_object() && policy.value("enabled", false) &&
+                policy.value("showSurfaceTriangles", false)) {
+                if (row.derived->edges.empty())
+                    row.derived->edges = drawingSurfaceEdges(row.surface());
                 for (auto const& edge : row.derived->edges) {
                     auto line =
                         layer->at(i)->geom()->newGeometry(mapget::GeomType::Line, edge.size());
@@ -1281,6 +1275,7 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
                     for (auto const& p : edge)
                         line->append(p);
                 }
+            }
         }
         auto drawing = row.value;
         if (row.derived->authored && row.feature.contains("erdblick:drawing"))
@@ -1298,35 +1293,38 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
         }
         bool ground = viewport.is_object() &&
             viewport.value("measurementBasis", "physical") == "ground";
-        auto const& basisDecorations = ground ?
-            groundPresentation(row)["decorations"] :
-            row.decorations;
-        if (row.value.value("visible", true) && !basisDecorations.empty()) {
+        if (!row.value.value("visible", true))
+            continue;
+        // Preview rows already carry their evaluated labels. Accepted rows reuse
+        // both numeric bases across cameras and refresh only the formatted labels.
+        Json markers;
+        if (!author.empty()) {
+            const bool enabled = policy["enabled"];
+            if (enabled && policy.value("ticks", false)) {
+                if (ground)
+                    groundShape(row);
+                auto const& paths = ground ? row.derived->groundSession->markerPaths() : row.markerPaths();
+                markers = drawingMarkerDecorations(paths, {{"measurements", policy}}, viewport);
+            }
+            policy["ticks"] = false;
+            if (row.decorationSettings != policy) {
+                Json display = {{"kind", author.at("kind")}, {"measurements", policy},
+                                {"unit", policy.value("unit", "meters")}};
+                if (author.at("kind") == "annotation")
+                    display = author;
+                const Json absent;
+                row.decorations = drawingShapeDisplay(
+                    *row.derived->shape, display, nullptr,
+                    enabled && policy.value("ground", true) ? groundShape(row) : absent)["decorations"];
+                row.decorationSettings = std::move(policy);
+            }
+        }
+        if (!row.decorations.empty() || !markers.is_null()) {
             auto attributes = layer->at(i)->attributeLayers()->newLayer("DrawingDecorations");
-            Json decorations = basisDecorations;
-            const auto markerSettings =
-                row.feature.value("erdblick:drawing", Json::object())
-                    .value("measurements", Json::object());
-            if (viewport.is_object() && markerSettings.value("ticks", false) &&
-                markerSettings.value("enabled", true))
-            {
-                auto const& paths = ground && row.derived->groundSession ?
-                    row.derived->groundSession->markerPaths() :
-                    row.markerPaths();
-                decorations.erase(
-                    std::remove_if(
-                        decorations.begin(),
-                        decorations.end(),
-                        [](Json const& item) {
-                            return item.value("role", "") == "point" ||
-                                item.value("role", "") == "tick";
-                        }),
-                    decorations.end());
-                auto markers =
-                    drawingMarkerDecorations(paths, row.feature["erdblick:drawing"], viewport);
+            Json decorations = row.decorations;
+            if (!markers.is_null())
                 for (auto& marker : markers["decorations"])
                     decorations.push_back(std::move(marker));
-            }
             for (auto const& decoration : decorations) {
                 auto attr = attributes->newAttribute("Decoration");
                 for (auto key : {"text", "role", "fontSize"}) {
@@ -1537,24 +1535,26 @@ std::string DrawingSource::preview(std::string const& text)
           {"anglesDegrees", Json::array()}}},
         {"stats",
          {{"evaluatedSegments", 0}, {"reusedSegments", 0}, {"presentationLimited", false}}}};
+    auto policy = measurementPolicy(author, request);
     if (kind == "ordinary" || points.size() >= minimum) {
         const auto tolerance = request.value("toleranceMeters", 0.02);
         const bool tailOnly = tail && author["kind"] == "polyline";
+        const bool groundTicks = request.value("measurementBasis", "physical") == "ground";
+        // Evaluate each basis without formatting it separately. The shared display
+        // pass uses the active session's cached path for intervals, just like saved rows.
+        author.erase("measurements");
         evaluated =
             previewSession_.evaluate(author, ordinary, tolerance, tailOnly, visible, "physical");
-        auto policy = author.value("measurements", Json::object());
-        const bool needGround = request.value("measurementBasis", "physical") == "ground" ||
-            (!policy.empty() && policy.value("enabled", true) && policy.value("ground", true));
         Json ground = nullptr;
-        if (needGround)
+        if (groundTicks || (policy.value("enabled", false) && policy.value("ground", true)))
             ground = previewGroundSession_
                          .evaluate(author, ordinary, tolerance, tailOnly, visible, "ground");
-        const bool groundTicks = request.value("measurementBasis", "physical") == "ground";
+        author["measurements"] = policy;
+        author["unit"] = policy.value("unit", "meters");
+        auto const& session = groundTicks ? previewGroundSession_ : previewSession_;
         auto display = drawingShapeDisplay(
-            evaluated,
-            author,
-            groundTicks && !ground.is_null() ? ground["markerPaths"] : evaluated["markerPaths"],
-            ground);
+            evaluated, author,
+            policy.value("ticks", false) ? session.markerPaths() : evaluated["markerPaths"], ground);
         evaluated["decorations"] = std::move(display["decorations"]);
         if (groundTicks)
             evaluated["metrics"] = ground["metrics"];
@@ -1612,10 +1612,9 @@ std::string DrawingSource::preview(std::string const& text)
         row.properties["preview"] = true;
         row.properties["role"] = "cursor-segment";
         row.decorations = std::move(evaluated["decorations"]);
+        row.decorationSettings = std::move(policy);
         row.metrics = metrics;
-        // Preview labels already contain both bases. Viewport filtering must not
-        // reinterpret the transient row as an ordinary feature without measurements.
-        row.ground = {{"metrics", metrics}, {"decorations", row.decorations}};
+        row.derived->ground = std::make_shared<Json const>(Json{{"metrics", metrics}});
         row.feature =
             {{"type", "Feature"}, {"geometry", row.geometry()}, {"properties", row.properties}};
         row.value = {
@@ -1828,12 +1827,12 @@ std::string DrawingSource::object(std::string const& id, std::string const& meas
          measurementBasis == "both" ?
              Json(nullptr) :
              measurementBasis == "ground" ?
-             groundPresentation(*found)["metrics"] :
+             groundShape(*found)["metrics"] :
              found->metrics},
         {"presentation", found->derived->presentation}};
     if (measurementBasis == "both")
         result["metricsByBasis"] = {
-            {"ground", groundPresentation(*found)["metrics"]},
+            {"ground", groundShape(*found)["metrics"]},
             {"physical", found->metrics}};
     return result.dump();
 }
@@ -1861,37 +1860,23 @@ std::string DrawingSource::branch(std::string const& text) const
         page["id"] = id;
         page["revision"] = revision_;
         if (request.value("measurements", false)) {
-            // Reuse the map formatter, restricted to controls on this bounded helper page.
-            std::set<std::string> keys;
-            if (request.value("targetPath", "").empty())
-                keys.insert("summary");
-            for (auto const& row : page["entries"])
-                for (auto const& key : row.value("measurementIds", Json::array()))
-                    keys.insert(key.get<std::string>());
-            page["measurementTags"] = Json::array();
-            page["measurementWarnings"] = Json::array();
-            auto const& decorations = found->decorations;
-            size_t bytes = page.dump().size();
-            for (auto const& item : decorations)
-                if (keys.contains(item.value("id", "")))
-                    for (auto const& tag : item.value("tags", Json::array())) {
-                        if (bytes + tag.dump().size() + 1 > 63000)
-                            break;
-                        bytes += tag.dump().size() + 1;
-                        page["measurementTags"].push_back(tag);
-                    }
-            const auto policy = found->feature.value("erdblick:drawing", Json::object())
-                                    .value("measurements", Json::object());
-            if (!policy.empty() && policy.value("enabled", true))
+            auto& tags = page["measurementTags"] = Json::array();
+            auto& warnings = page["measurementWarnings"] = Json::array();
+            if (found->recognized) {
+                auto policy = measurementPolicy(found->feature.at("erdblick:drawing"), request);
                 for (auto basis : {"physical", "ground"}) {
-                    if (!policy.value(basis, true))
+                    if (!policy.value("enabled", false) || !policy.value(basis, true))
                         continue;
-                    auto const& metrics = std::string(basis) == "ground" ?
-                        groundPresentation(*found)["metrics"] :
-                        found->metrics;
-                    if (metrics.is_object() && metrics.contains("warning"))
-                        page["measurementWarnings"].push_back(metrics["warning"]);
+                    bool ground = std::string_view(basis) == "ground";
+                    auto const& metrics = ground ? groundShape(*found)["metrics"] : found->metrics;
+                    appendDrawingTotals(tags, metrics, policy, policy.value("unit", "meters"),
+                                        ground ? "2D" : "3D", true);
+                    if (policy.value("area", false) && metrics.contains("warning") &&
+                        metrics["availability"]["area"]["reason"] != "not_polygon" &&
+                        std::ranges::find(warnings, metrics["warning"]) == warnings.end())
+                        warnings.push_back(metrics["warning"]);
                 }
+            }
         }
         return page.dump();
     }
@@ -1947,7 +1932,7 @@ std::string DrawingSource::branch(std::string const& text) const
         if (basis != "ground" && basis != "physical" && basis != "both")
             invalid("Read", "Unknown measurement basis");
         auto const& basisMetrics = basis == "ground" ?
-            groundPresentation(*found)["metrics"] :
+            groundShape(*found)["metrics"] :
             found->metrics;
         auto feature = Json{
             {"type", "Feature"},
@@ -1968,10 +1953,8 @@ std::string DrawingSource::branch(std::string const& text) const
                  {"version",
                   "kind",
                   "surfaceModel",
-                  "showSurfaceTriangles",
                   "text",
                   "fontSize",
-                  "unit",
                   "measurements"})
                 if (author.contains(key) && author[key].dump().size() <= 8192)
                     controls[key] = author[key];
@@ -2033,7 +2016,7 @@ std::string DrawingSource::branch(std::string const& text) const
             {"presentation", found->derived->presentation}};
         if (basis == "both")
             result["object"]["metricsByBasis"] = {
-                {"ground", boundedMetrics(groundPresentation(*found)["metrics"])},
+                {"ground", boundedMetrics(groundShape(*found)["metrics"])},
                 {"physical", boundedMetrics(found->metrics)}};
         if (request.value("editing", false)) {
             result["object"]["handles"] = drawingControlHandles(found->feature);

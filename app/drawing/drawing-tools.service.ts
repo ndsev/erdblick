@@ -23,7 +23,10 @@ import {VirtualSourceService} from './virtual-source.service';
 import {DrawingState} from './drawing.state';
 import type {DrawingInputHistory} from './drawing-history.model';
 import {
+    DRAWING_UNITS,
+    DrawingUnit,
     EMPTY_DRAWING,
+    UNTITLED_DRAWING,
     DrawingTool,
     DrawingPosition,
     DrawingHandle,
@@ -36,7 +39,7 @@ import {
     recognizedDrawingAuthoring
 } from './drawing.model';
 import {
-    configureDrawingMeasurements,
+    drawingUnitSchema,
     drawingMeasurementFamily,
     drawingMeasurementSchema,
     drawingMeasurementPreferencesSchema,
@@ -66,7 +69,7 @@ const drawingToolStatusSchema = z.object({
     visible: z.boolean(),
     editingPopovers: z.boolean(),
     color: z.string(),
-    unit: z.enum(['meters', 'miles']),
+    unit: drawingUnitSchema,
     placementHint: z.string(),
     measurements: drawingMeasurementSchema,
     measurementDefaults: drawingMeasurementPreferencesSchema,
@@ -126,7 +129,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     placementHint = '';
     metricsHint = '';
     heightEdit?: {
-        mode: 'numeric' | 'drag' | 'horizontal';
         path: string;
         original: DrawingPosition;
         position: DrawingPosition;
@@ -171,7 +173,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     private curveTransition?: Promise<void>;
     private continuation?: {mode: DrawingTool; mapId: string; id: string};
     private continuedAuthor?: DrawingAuthoring;
-    private placementSettings?: {measurements: DrawingMeasurements; unit: 'meters' | 'miles'};
+    private placementMeasurementsEnabled?: boolean;
     private measurementSelection?: {mapId: string; object: DrawingObject; geometryType: string};
     private measurementSelectionKey = '';
     measurementBusy = false;
@@ -268,7 +270,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                               !!this.handlePress || !!this.editGesture || !!this.heightEdit || this.dragging,
                           placing: this.active && (this.mode !== 'select' || this.placingVertex),
                           cursor:
-                              this.heightEdit?.mode === 'drag'
+                              this.heightEdit
                                   ? 'ns-resize'
                                   : this.placingVertex
                                     ? 'crosshair'
@@ -288,7 +290,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                           excludeMapId: this.editing?.mapId,
                           previewMapId: this.previewId,
                           snapEligible: this.canSnapPosition,
-                          heightDrag: this.heightEdit?.mode === 'drag' ? this.heightEdit.original : undefined,
+                          heightDrag: this.heightEdit?.original,
                           heightHandle: this.active ? this.heightTarget : undefined,
                           fallbackHeight:
                               (this.heightEdit?.original ??
@@ -370,7 +372,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     this.curves = {};
                     this.continuedAuthor = undefined;
                     this.continuation = undefined;
-                    this.placementSettings = undefined;
+                    this.placementMeasurementsEnabled = undefined;
                     this.handles = [];
                     this.committedText = '';
                 }
@@ -393,8 +395,16 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 void this.refreshMeasurementSelection();
             })
         );
-        this.subscriptions.add(state.unit.subscribe(() => this.changed.next()));
-        this.subscriptions.add(state.measurementPreferences.subscribe(() => this.changed.next()));
+        const refreshMeasurements = () => {
+            const {enabled, ...options} = state.measurementPreferences.value;
+            if (this.sources.setMeasurementSettings({...options, unit: state.unit.value})) {
+                this.helpers.refreshMeasurements();
+                this.publishPreview();
+            }
+            this.changed.next();
+        };
+        this.subscriptions.add(state.unit.subscribe(refreshMeasurements));
+        this.subscriptions.add(state.measurementPreferences.subscribe(refreshMeasurements));
         this.subscriptions.add(
             state.editingPopovers.subscribe(enabled => {
                 if (!enabled) this.helpers.dismiss();
@@ -663,7 +673,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.editGesture?.target?.kind ??
             this.handlePress?.handle.kind ??
             (this.mode === 'select' ? this.docs.selection.primary?.kind : undefined);
-        return kind !== 'curve' && kind !== 'segment' && this.heightEdit?.mode !== 'horizontal';
+        return kind !== 'curve' && kind !== 'segment';
     }
     /** Native handle descriptors carry identity separately from coordinate mutation paths. */
     private handleTarget(handle: DrawingHandle): DrawingTarget | undefined {
@@ -687,7 +697,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.state.editingPopovers.next(enabled);
     }
     /** Enter activates the selected target without rewriting its source or losing its semantic address. */
-    async openSelectedHelpers(altitude = false): Promise<void> {
+    async openSelectedHelpers(): Promise<void> {
         const target = this.docs.selection.primary;
         if (!target) return;
         if (
@@ -703,7 +713,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.visible = true;
         }
         if (this.active) {
-            this.helpers.openSelection(true, altitude ? 'Altitude (m)' : undefined);
+            this.helpers.openSelection();
             this.changed.next();
         }
     }
@@ -1018,7 +1028,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             {
                 name: 'viewer_drawing_tool',
                 description:
-                    'Configure/start the focused-view drawing tool, geometry snapping and measurement defaults. Measurement changes default to future objects; current scope requires an explicit document/object/revision target and also updates defaults. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. New starts another object in the same document. Resolve projects position into the focused view and returns resolvedPosition through the live snapping/placement path (null on a miss). Pass that position to point or viewer_drawing_edit to accept it. Point places one explicit lon/lat[/height] (no screen hit-test); preview sets its cursor tail. Bend edits a current line segment before continue resumes placement. Point/preview/backspace/clear/new/bend/resolve require the current document target. Use viewer_drawing_edit for complete geometry or freehand strokes.',
+                    'Configure/start the focused-view drawing tool, geometry snapping and measurement defaults. Measurement options and units apply to all objects. Only enabled is per object. It sets initial visibility for new objects and, with current scope and an explicit mapId/objectId/revision target, also updates that object. Returns effective measurements and remembered defaults. Finish pauses; done ends editing; continue resumes line placement after midpoint curve editing. Shift remains angle snapping. New starts another object in the same document. Resolve projects position into the focused view and returns resolvedPosition through the live snapping/placement path (null on a miss). Pass that position to point or viewer_drawing_edit to accept it. Point places one explicit lon/lat[/height] (no screen hit-test); preview sets its cursor tail. Bend edits a current line segment before continue resumes placement. Point/preview/backspace/clear/new/bend/resolve require the current document target. Use viewer_drawing_edit for complete geometry or freehand strokes.',
                 mutation: true,
                 inputSchema: z.strictObject({
                     action: z.enum([
@@ -1041,7 +1051,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     shift: z.boolean().optional(),
                     segment: z.number().int().nonnegative().optional(),
                     viewId: z.string().optional(),
-                    unit: z.enum(['meters', 'miles']).optional(),
+                    unit: drawingUnitSchema.optional(),
                     measurements: drawingMeasurementSchema.optional(),
                     measurementScope: z.enum(['defaults', 'current']).optional(),
                     measurementTarget: z
@@ -1314,7 +1324,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         return (this.starting ??= (async () => {
             let doc = this.docs.documents.get(this.docs.activeId);
             if (!doc || this.docs.activeId !== doc.mapId) {
-                doc = await this.docs.create('geojson', 'Untitled drawing', EMPTY_DRAWING, false, {
+                doc = await this.docs.create('geojson', UNTITLED_DRAWING, EMPTY_DRAWING, false, {
                     openEditor: false,
                     implicit: true
                 });
@@ -1337,10 +1347,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.points = (author.points ?? []).map(point => [...point]);
         this.annotation = author.text ?? '';
         this.curves = author.curves ?? {};
-        this.placementSettings = {
-            measurements: structuredClone(author.measurements ?? {}),
-            unit: author.unit ?? 'meters'
-        };
+        this.placementMeasurementsEnabled = author.measurements?.enabled ?? false;
         this.annotationPrompt = this.mode === 'annotation';
         const doc = this.docs.documents.get(this.committedId!);
         if (doc)
@@ -1460,13 +1467,10 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.invalidatePreview();
         this.mode = mode === 'select' ? 'polyline' : mode;
         if (['distance', 'angle', 'area'].includes(mode)) {
-            const value =
-                mode === 'area'
-                    ? {area: true, perimeter: true}
-                    : {distances: mode === 'distance', angles: mode === 'angle'};
-            this.rememberMeasurements({...this.state.measurementPreferences.value, ...value, enabled: true});
+            const quantity = mode === 'area' ? 'area' : mode === 'angle' ? 'angles' : 'distances';
+            this.rememberMeasurements({[quantity]: true, enabled: true});
         }
-        this.placementSettings = undefined;
+        this.placementMeasurementsEnabled = undefined;
         this.annotation = '';
         this.annotationPrompt = false;
         this.continuation = undefined;
@@ -1615,10 +1619,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         this.curves = author.curves ?? {};
                         this.continuedAuthor = author;
                         this.annotation = author.text ?? '';
-                        this.placementSettings = {
-                            measurements: author.measurements ?? {},
-                            unit: author.unit ?? 'meters'
-                        };
+                        this.placementMeasurementsEnabled = author.measurements?.enabled ?? false;
                     }
                 }
                 // Incomplete controls have no native object to select or measure yet.
@@ -1649,7 +1650,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.cursor = undefined;
         this.curves = {};
         this.continuedAuthor = undefined;
-        this.placementSettings = undefined;
+        this.placementMeasurementsEnabled = undefined;
         this.continuation = undefined;
         this.strokeTolerance = undefined;
         this.handles = [];
@@ -1662,9 +1663,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.editing?.mapId === this.docs.activeId
             ? this.handles.find(handle => handle.path === this.docs.selectedPath)
             : undefined;
-    }
-    get hasSegmentHandles(): boolean {
-        return this.handles.some(handle => handle.kind === 'segment');
     }
     get heightTarget(): DrawingHandle | undefined {
         if (this.space !== '3d') return undefined;
@@ -1684,7 +1682,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 : undefined)
         );
     }
-    beginHeightEdit(mode: 'numeric' | 'drag' | 'horizontal' = 'numeric'): void {
+    beginHeightEdit(): void {
         const handle = this.heightTarget;
         if (!handle || this.heightEdit || !this.helpers.guardGesture()) return;
         const original: [number, number, number] = [
@@ -1705,7 +1703,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                   index: Number(handle.path.split('/').at(-1))
               };
         this.heightEdit = {
-            mode,
             path: handle.coordinatePath ?? handle.path,
             original,
             position: [...original],
@@ -1728,7 +1725,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 this.readoutChanged.next();
             });
     }
-    /** Share height-axis and horizontal gestures with the same live XYZ fields. */
+    /** Mirror a height-axis drag in the live XYZ fields. */
     private previewHeightFields(): void {
         const edit = this.heightEdit;
         if (edit?.target.kind === 'object')
@@ -1788,31 +1785,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.changed.next();
         this.focusView();
     }
-    async toggleSurfaceTriangles(): Promise<void> {
-        const editing = this.editing;
-        if (!editing) return;
-        const doc = this.docs.documents.get(editing.mapId);
-        if (!doc) return;
-        const author = editing.object.feature['erdblick:drawing'];
-        await this.docs.objectEdit(
-            doc,
-            [
-                {
-                    type: 'author',
-                    id: editing.object.id,
-                    value: {showSurfaceTriangles: !author?.showSurfaceTriangles}
-                }
-            ],
-            editing.object.revision,
-            true
-        );
-        await this.refreshEditing();
-    }
     get canDeleteFocusedVertex(): boolean {
         return this.active && !!this.selectedHandle && this.focusedHandlePath === this.docs.selectedPath;
     }
     get placingVertex(): boolean {
-        return !!this.editGesture?.placement || this.heightEdit?.mode === 'horizontal';
+        return !!this.editGesture?.placement;
     }
     get selectedSegment(): number | undefined {
         if (
@@ -1941,10 +1918,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.continuedAuthor = structuredClone(author);
         this.points = structuredClone(author.points);
         this.curves = structuredClone(author.curves ?? {});
-        this.placementSettings = {
-            measurements: structuredClone(author.measurements ?? {}),
-            unit: author.unit ?? 'meters'
-        };
+        this.placementMeasurementsEnabled = author.measurements?.enabled ?? false;
         this.mode = continuation.mode;
         this.committedId = continuation.mapId;
         this.objectId = continuation.id;
@@ -1959,14 +1933,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** Select then click a destination offers the same validated edit without dragging. */
     placeSelectedVertex(): void {
-        if (!this.editing && this.heightTarget && this.compatibleView) {
-            this.cancelHeightEdit();
-            this.beginHeightEdit('horizontal');
-            this.active = true;
-            this.changed.next();
-            this.focusView();
-            return;
-        }
         const handle = this.selectedHandle;
         if (!handle || !this.editing || !this.compatibleView || !this.helpers.guardGesture()) return;
         ++this.inputEpoch;
@@ -2065,39 +2031,30 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             : drawingMeasurementFamily(this.authoring().kind);
     }
     get configuredMeasurements(): DrawingMeasurements {
-        return this.measurementObject
-            ? (this.measurementObject.object.feature['erdblick:drawing']?.measurements ?? {
-                  ...this.state.measurementPreferences.value,
-                  enabled: false
-              })
-            : (this.authoring().measurements ?? {});
+        return {...this.state.measurementPreferences.value, enabled: this.measurementEnabled};
     }
     get measurements(): DrawingMeasurements {
         return effectiveDrawingMeasurements(this.configuredMeasurements, this.measurementFamily);
     }
-    get measurementUnit(): 'meters' | 'miles' {
-        return (
-            this.measurementObject?.object.feature['erdblick:drawing']?.unit ??
-            this.authoring().unit ??
-            this.state.unit.value
-        );
+    get measurementUnit(): DrawingUnit {
+        return this.state.unit.value;
     }
     get measurementEnabled(): boolean {
-        return this.configuredMeasurements.enabled ?? false;
+        const selected = this.measurementObject;
+        return selected
+            ? selected.object.feature['erdblick:drawing']?.measurements?.enabled ?? false
+            : this.placementMeasurementsEnabled ?? this.state.measurementPreferences.value.enabled;
     }
-    /** Toolbar preferences apply to the current object and subsequent objects of every kind. */
-    private rememberMeasurements(measurements: DrawingMeasurements, unit?: 'meters' | 'miles'): void {
+    private rememberMeasurements(patch: DrawingMeasurements, unit?: DrawingUnit): void {
         this.state.measurementPreferences.next(
-            drawingMeasurementPreferencesSchema.parse(
-                configureDrawingMeasurements(this.state.measurementPreferences.value, measurements)
-            )
+            drawingMeasurementPreferencesSchema.parse({...this.state.measurementPreferences.value, ...patch})
         );
         if (unit) this.state.unit.next(unit);
     }
-    /** Configure one captured object without changing its input/continuation lifetime. */
+    /** Options and units are global. Only changing visibility may edit a document. */
     async configureMeasurements(
         patch: DrawingMeasurements,
-        unit?: 'meters' | 'miles',
+        unit?: DrawingUnit,
         options: {defaultsOnly?: boolean; target?: {mapId: string; objectId: string; revision: number}} = {}
     ): Promise<void> {
         drawingMeasurementSchema.parse(patch);
@@ -2109,12 +2066,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         }
         if (this.measurementBusy || this.docs.workspaceBusy || this.clearing)
             throw new Error('Wait for the current drawing operation.');
-        const preferences = this.state.measurementPreferences.value;
-        if (options.defaultsOnly) {
-            this.rememberMeasurements(configureDrawingMeasurements(preferences, patch), unit);
-            this.changed.next();
-            return;
-        }
         const selected = this.measurementObject,
             target = options.target;
         const mapId = selected?.mapId ?? this.committedId,
@@ -2127,7 +2078,10 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 target.revision !== this.sources.sources.get(mapId!)?.summary.revision)
         )
             throw new Error('The measurement target changed. Refresh before editing.');
-        const value = configureDrawingMeasurements(this.configuredMeasurements, patch, preferences);
+        if (options.defaultsOnly || patch.enabled === undefined) {
+            this.rememberMeasurements(patch, unit);
+            return;
+        }
         this.measurementBusy = true;
         this.changed.next();
         try {
@@ -2135,16 +2089,14 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 await this.docs.measurementEdit(
                     selected.mapId,
                     selected.object.id,
-                    patch,
+                    {enabled: patch.enabled},
                     target?.revision ?? selected.object.revision,
-                    unit,
-                    true,
-                    preferences
+                    true
                 );
                 await this.refreshEditing();
                 await this.refreshMeasurementSelection();
             } else {
-                this.placementSettings = {measurements: value, unit: unit ?? this.measurementUnit};
+                this.placementMeasurementsEnabled = patch.enabled;
                 this.publishCommitted();
                 this.publishPreview();
                 if (this.points.length) await this.persistPending();
@@ -2153,7 +2105,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 if (generation !== this.generation)
                     throw new Error('The drawing changed while configuring measurements.');
             }
-            this.rememberMeasurements(value, unit);
+            this.rememberMeasurements(patch, unit);
             this.docs.notify('measurements', '');
         } finally {
             this.measurementBusy = false;
@@ -2172,10 +2124,9 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             kind,
             ...(kind === 'annotation' ? {text: this.annotation} : {}),
             ...this.continuedAuthor,
-            ...(this.placementSettings ?? {
-                measurements: {...this.state.measurementPreferences.value},
-                unit: this.state.unit.value
-            }),
+            measurements: {
+                enabled: this.placementMeasurementsEnabled ?? this.state.measurementPreferences.value.enabled
+            },
             points,
             ...(kind === 'polyline' ? {curves: this.curves} : {})
         };
@@ -2247,7 +2198,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     /** A 2D drag changes horizontal coordinates without discarding imported altitude. */
     private dragPosition(point: DrawingPosition, start: DrawingPosition): DrawingPosition {
-        return this.space === '2d' || this.heightEdit?.mode === 'horizontal'
+        return this.space === '2d'
             ? [point[0], point[1], start[2] ?? 0]
             : point;
     }
@@ -2263,7 +2214,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (handle) {
             if (!this.helpers.guardGesture()) return true;
             if (handle.kind === 'height') {
-                this.beginHeightEdit('drag');
+                this.beginHeightEdit();
                 return true;
             }
             if (this.heightEdit) return true;
@@ -2349,8 +2300,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.changed.next();
     }
     private up(viewId: string, point?: DrawingPosition): void {
-        if (viewId === this.viewId && this.heightEdit && this.heightEdit.mode !== 'numeric') {
-            if (point && this.heightEdit.mode === 'horizontal') this.move(viewId, point);
+        if (viewId === this.viewId && this.heightEdit) {
             void this.applyHeightEdit().catch(error => this.docs.notify('height', String(error)));
             return;
         }
@@ -2475,10 +2425,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         const previous = this.points.at(-1);
         if (previous && this.distance(previous, point) < 0.001) return;
         this.invalidatePreview(false);
-        this.placementSettings ??= {
-            measurements: structuredClone(this.authoring().measurements ?? {}),
-            unit: this.state.unit.value
-        };
+        this.placementMeasurementsEnabled ??= this.state.measurementPreferences.value.enabled;
         this.points.push(point);
         this.cursor = point;
         void this.persistPending().catch(error => this.fail(error));
@@ -2524,18 +2471,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         }
         if (!this.active || !this.compatibleView || viewId !== this.viewId) return;
         if (this.heightEdit) {
-            if (this.heightEdit.mode === 'drag' && point)
-                this.previewHeight(point[2] ?? this.heightEdit.original[2] ?? 0);
-            else if (this.heightEdit.mode === 'horizontal' && point) {
-                this.heightEdit.position = [point[0], point[1], this.heightEdit.original[2] ?? 0];
-                if (this.frame === undefined)
-                    this.frame = requestAnimationFrame(() => {
-                        this.frame = undefined;
-                        this.previewHeightFields();
-                        this.publishPreview();
-                        this.views.drawingChanged.next();
-                    });
-            }
+            if (point) this.previewHeight(point[2] ?? this.heightEdit.original[2] ?? 0);
             return;
         }
         if (viewId === this.viewId && this.editGesture && point) {
@@ -2691,7 +2627,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.tailMeters = 0;
         this.curves = {};
         this.continuedAuthor = undefined;
-        this.placementSettings = undefined;
+        this.placementMeasurementsEnabled = undefined;
         this.continuation = undefined;
         this.strokeTolerance = undefined;
         this.handles = [];
@@ -2748,7 +2684,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.changed.next();
         this.continuation = undefined;
         this.continuedAuthor = undefined;
-        this.placementSettings = undefined;
+        this.placementMeasurementsEnabled = undefined;
         this.curves = {};
         this.strokeTolerance = undefined;
         await this.clearingTask;
@@ -2788,23 +2724,15 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
 
     /** Display unit changes never modify geometry or accumulated meter values. */
-    format(meters: number | null | undefined, unit = this.state.unit.value): string {
-        if (meters == null || !Number.isFinite(meters)) return 'Unavailable';
-        return (
-            (unit === 'miles' ? meters / 1609.344 : meters).toLocaleString(undefined, {
-                maximumFractionDigits: unit === 'miles' ? 4 : 2
-            }) + (unit === 'miles' ? ' mi' : ' m')
-        );
+    format(value: number | null | undefined, unit = this.state.unit.value, area = false): string {
+        if (value == null || !Number.isFinite(value)) return 'Unavailable';
+        const {meters, symbol} = DRAWING_UNITS[unit];
+        const scaled = value / (area ? meters * meters : meters);
+        return scaled.toLocaleString(undefined, {maximumFractionDigits: meters === 1 ? 2 : 4}) +
+            ' ' + symbol + (area ? '²' : '');
     }
-    /** Area follows the configured distance unit squared. */
     formatArea(area: number | null | undefined, unit = this.state.unit.value): string {
-        if (area == null || !Number.isFinite(area)) return 'Unavailable';
-        const miles = unit === 'miles';
-        return (
-            (area / (miles ? 1609.344 ** 2 : 1)).toLocaleString(undefined, {
-                maximumFractionDigits: miles ? 4 : 2
-            }) + (miles ? ' mi²' : ' m²')
-        );
+        return this.format(area, unit, true);
     }
     /** Measure pointer spacing with a physical chord between consecutive positions. */
     private distance(a: DrawingPosition, b: DrawingPosition): number {
@@ -2985,6 +2913,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         const height = index < 0 ? 500 : this.viewState.getCameraPosition(index).height;
         const request: DrawingPreviewRequest = {
             measurementBasis: this.measurementBasis,
+            measurementSettings: this.sources.measurementSettings,
             authoring: this.authoring(),
             cursor: hasTail ? cursor : undefined,
             feature,

@@ -1,5 +1,7 @@
 import {
     drawingAction,
+    expectDrawingPoints,
+    expectDrawingStroke,
     openDrawingEditor,
     readDrawingFeature,
     setMapScalePreference,
@@ -82,7 +84,7 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     const a = {x: bounds.x + bounds.width * 0.18, y: bounds.y + bounds.height * 0.4},
         b = {x: a.x + 100, y: a.y + 40};
     await page.mouse.click(a.x, a.y);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     await page.mouse.click(b.x, b.y);
     await toolbar.getByRole('button', {name: 'Finish drawing', exact: true}).click();
     await expect(async () => {
@@ -146,7 +148,7 @@ test('draws before naming, saves one document, restores it, drags an annotation 
         ).toEqual(JSON.parse(before.text).feature);
     }).toPass({timeout: 10000});
     // Undo preserves the selected edit target and pointer ownership.
-    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
+    await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(/Editing/);
     const labelHelper = page.getByTestId('drawing-helper');
     if (await labelHelper.count()) {
         await page.locator('canvas').first().focus();
@@ -159,7 +161,7 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     await page.locator('canvas').first().focus();
     await page.keyboard.press('Escape'); // Expose the nearby destination beneath the label helper.
     await toolbar.getByRole('button', {name: 'Move selected vertex', exact: true}).click();
-    await expect(toolbar).toContainText('Click the vertex destination');
+    await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(/Click the vertex destination/);
     await page.mouse.click(label.x + 60, label.y + 25);
     await expect(async () => {
         expect(
@@ -177,10 +179,10 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     // Selecting another object keeps the same document and editing session.
     await tray.getByRole('button', {name: 'Edit object in map', exact: true}).first().click();
     await expect.poll(async () => (await action(page, 'list')).activeId).toBe(docs[0].mapId);
-    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
+    await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(/Editing/);
     await row.getByRole('button', {name: 'Edit object in map', exact: true}).click();
     await expect.poll(async () => (await action(page, 'list')).activeId).toBe(docs[0].mapId);
-    await expect(toolbar.getByTestId('drawing-status')).toContainText('Editing');
+    await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(/Editing/);
     await row.getByRole('button', {name: 'Delete object', exact: true}).click();
     await expect(row.getByRole('button', {name: 'Delete object', exact: true})).toHaveCount(0);
     await expect(tray.getByRole('grid', {name: 'Drawing objects'})).toBeFocused();
@@ -208,14 +210,14 @@ test('draws before naming, saves one document, restores it, drags an annotation 
                     placement: 'left'
                 },
                 {
-                    locator: toolbar.getByTestId('drawing-status-document'),
-                    through: toolbar.getByTestId('drawing-save-status'),
-                    label: 'Document name and save status',
+                    locator: tray.getByTestId('drawing-document-title'),
+                    through: tray.getByRole('button', {name: 'Rename document'}),
+                    label: 'Rename the drawing',
                     placement: 'left'
                 },
                 {
-                    locator: page.getByTestId('drawing-objects-tray'),
-                    label: 'Objects, center and undo',
+                    locator: tray.getByRole('grid', {name: 'Drawing objects'}),
+                    label: 'Center, edit and delete objects',
                     placement: 'left'
                 }
             ],
@@ -269,7 +271,7 @@ test('preserves polar data and renders a vertical XYZ polygon with native measur
                         version: 2,
                         kind: 'polygon',
                         ...points,
-                        measurements: {area: true, perimeter: true}
+                        measurements: {enabled: true}
                     }
                 }
             }
@@ -335,7 +337,7 @@ test('preserves polar data and renders a vertical XYZ polygon with native measur
                             [0, 89],
                             [90, 90]
                         ],
-                        measurements: {distances: true}
+                        measurements: {enabled: true}
                     }
                 }
             }
@@ -632,7 +634,7 @@ test('snaps to visible line geometry without requests and updates the per-view s
     const bounds = (await page.locator('canvas').first().boundingBox())!;
     await page.mouse.move(bounds.x + bounds.width / 2 + 17, bounds.y + bounds.height / 2 + 5);
     await page.mouse.click(bounds.x + bounds.width / 2 + 17, bounds.y + bounds.height / 2 + 5);
-    await expect(page.getByTestId('measurement-points')).toHaveText('1 positions');
+    await expectDrawingPoints(page, 1);
     const objects = await action(page, 'objects', {mapId: created.activeId});
     const feature = JSON.parse(
         (await action(page, 'read', {mapId: created.activeId, objectId: objects.rows[0].id})).text
@@ -702,7 +704,7 @@ test('keeps free XYZ placement active across projection changes and cancels an e
     await page.mouse.click(a.x, a.y);
     await page.mouse.click(a.x + 80, a.y);
     await page.mouse.click(a.x + 40, a.y - 60);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('3 positions');
+    await expectDrawingPoints(page, 3);
     const docs = await action(page, 'list');
     let before: any;
     await expect(async () => {
@@ -824,7 +826,7 @@ test('automatically saves the previous drawing, keeps a flat tray and centers an
     const bounds = (await page.locator('canvas').first().boundingBox())!;
     await page.mouse.click(bounds.x + 120, bounds.y + 220);
     await page.mouse.click(bounds.x + 220, bounds.y + 250);
-    await expect(toolbar.getByTestId('measurement-points')).toHaveText('2 positions');
+    await expectDrawingPoints(page, 2);
     await expect.poll(async () => (await action(page, 'list')).activeId).toMatch(/^drawing-/);
     const previous = (await action(page, 'list')).activeId;
     const menu = await openMainMenu(page, 'File');
@@ -856,8 +858,8 @@ test('automatically saves the previous drawing, keeps a flat tray and centers an
     await editor.getByRole('button', {name: 'Open document in Objects tray', exact: true}).click();
     await editor.getByTestId('surface-close-button').click();
     await expect(tray.locator('.tray-row')).toHaveCount(1);
-    await expect(toolbar.getByTestId('drawing-status-document')).toHaveText('Elevated.geojson');
-    await expect(toolbar.getByTestId('drawing-save-status')).toContainText('Saved');
+    await expect(tray.getByTestId('drawing-document-title')).toHaveText('Elevated.geojson');
+    expect(state.documents.find((doc: any) => doc.mapId === current).saved).toBe(true);
     await expect(tray.getByRole('button', {name: 'Undo drawing edit', exact: true})).toBeDisabled();
     await page.getByRole('button', {name: '3D', exact: true}).click();
     const camera = await page.evaluate(() => window.ebDebug.getCamera(0));
@@ -891,6 +893,10 @@ test('reads independent ground and physical measurements in two views without ch
     await start(page);
     const doc = await action(page, 'workspace', {action: 'new'}),
         mapId = doc.activeId;
+    await action(page, 'tool', {
+        action: 'configure',
+        measurements: {distances: true, angles: true, ticks: true, intervalMeters: 50}
+    });
     const rows = await action(page, 'objects', {mapId});
     await action(page, 'edit', {
         mapId,
@@ -910,7 +916,7 @@ test('reads independent ground and physical measurements in two views without ch
                             [0, 0, 300],
                             [0.001, 0, 300]
                         ],
-                        measurements: {distances: true, angles: true, ticks: true, intervalMeters: 50}
+                        measurements: {enabled: true}
                     }
                 }
             }
@@ -937,4 +943,57 @@ test('reads independent ground and physical measurements in two views without ch
         .poll(() => page.evaluate(() => window.ebDebug.subsetRenderPresentation().labels))
         .toBeGreaterThan(0);
     expect(await action(page, 'read', {mapId})).toEqual(before);
+});
+
+test('aligns elevated strokes with XYZ controls when the first object is in another region', async ({
+    page
+}, info) => {
+    await start(page);
+    const {mapId, revision} = (await action(page, 'list')).activeTarget;
+    await page.evaluate(() => {
+        window.ebDebug.viewSettings.mode2dState.next(0, false);
+        window.ebDebug.setCamera(
+            0,
+            JSON.stringify({
+                position: [(11 * Math.PI) / 180, (48.00639 * Math.PI) / 180, 1120],
+                orientation: {heading: 0, pitch: -Math.PI / 6, roll: 0}
+            })
+        );
+    });
+    const points = [
+        [10.999, 48, 410],
+        [10.9996, 47.9996, 410.24],
+        [11, 47.9997, 407.63],
+        [11.0004, 47.9993, 426]
+    ];
+    await action(page, 'edit', {
+        mapId,
+        revision,
+        operations: [
+            {
+                type: 'insert',
+                feature: {type: 'Feature', geometry: {type: 'Point', coordinates: [8, 32, 0]}, properties: {}}
+            },
+            {
+                type: 'insert',
+                feature: {
+                    type: 'Feature',
+                    geometry: null,
+                    properties: {color: '#ff2000'},
+                    'erdblick:drawing': {version: 2, kind: 'polyline', points, measurements: {enabled: false}}
+                }
+            }
+        ]
+    });
+    const listing = await action(page, 'objects', {mapId});
+    await action(page, 'presentation', {
+        action: 'edit',
+        viewId: '0',
+        mapId,
+        revision: listing.revision,
+        objectId: listing.rows[1].id
+    });
+    await action(page, 'presentation', {action: 'dismiss', viewId: '0'});
+    await page.mouse.move(0, 0);
+    await expectDrawingStroke(page, points, info.outputPath('elevated-stroke.png'));
 });

@@ -151,6 +151,19 @@ Json polygonGeometry(Json ring, bool preservePolar = false)
 }
 }
 
+std::string drawingMeasurementLabel(double value, std::string const& unit, bool area)
+{
+    const bool metric = unit == "meters";
+    const bool kilometers = unit == "kilometers";
+    if (!metric && !kilometers && unit != "miles")
+        throw std::invalid_argument("Unknown drawing units.");
+    const double scale = metric ? 1.0 : kilometers ? 1000.0 : 1609.344;
+    std::string suffix = metric ? " m" : kilometers ? " km" : " mi";
+    if (area)
+        suffix += "²";
+    return formatted(value / (area ? scale * scale : scale), suffix, metric ? 2 : 4);
+}
+
 nlohmann::json drawingPolygonGeometry(nlohmann::json ring) { return polygonGeometry(std::move(ring), true); }
 
 double drawingDistance(double lon1, double lat1, double lon2, double lat2)
@@ -183,8 +196,7 @@ std::string drawingToolGeoJson(std::string const& text, bool preview)
         throw std::invalid_argument("Drawing: unknown tool");
     if (preview && points.size() > 2) throw std::invalid_argument("Preview: expected at most two positions");
     bool const measured = mode == "distance" || mode == "area" || mode == "angle";
-    bool const miles = unit == "miles";
-    auto lengthText = [=](double value) { return formatted(miles ? value / 1609.344 : value, miles ? " mi" : " m", miles ? 4 : 2); };
+    auto lengthText = [&](double value) { return drawingMeasurementLabel(value, unit); };
     Json features = Json::array();
     auto feature = [&](std::string id, Json geometry, std::string role, std::string label = "") {
         features.push_back({{"type", "Feature"}, {"id", std::move(id)}, {"geometry", std::move(geometry)},
@@ -243,7 +255,7 @@ std::string drawingToolGeoJson(std::string const& text, bool preview)
         auto value = "Total " + lengthText(total + request.value("previousMeters", 0.0));
         if (preview && request.contains("previewLabel")) value = request["previewLabel"].get<std::string>();
         if (!preview && mode == "area" && points.size() >= 3)
-            value = formatted(all["areaSquareMeters"].get<double>() / (miles ? 1609.344 * 1609.344 : 1), miles ? " mi²" : " m²", miles ? 4 : 2);
+            value = drawingMeasurementLabel(all["areaSquareMeters"], unit, true);
         if (!preview && mode == "angle" && points.size() == 3) value = formatted(all["angleDegrees"], "°");
         label("total", points.back(), value);
     }
