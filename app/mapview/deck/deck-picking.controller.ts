@@ -399,29 +399,31 @@ export class DeckPicking {
         // changes during lookup.
         const viewportKey = (view?: Viewport) => view && `${view.x},${view.y}:${view.pixelProjectionMatrix.join(',')}`;
         const matrix = viewportKey(viewport);
-        const owners = new Map<number, object>();
+        const candidates: {hit: PickingInfo; index: number; key: string; owner: object}[] = [];
         const current = () => deck === this.deck && scene === this.gpuScene && options.current() &&
             matrix === viewportKey(deck.getViewports()[0]) &&
-            [...owners].every(([index, owner]) => scene.snapGeometryOwner(index) === owner);
+            candidates.every(({index, owner}) => scene.snapGeometryOwner(index) === owner);
         const display = (p: GeometryPosition): GeometryPosition => options.flattenZ ? [p[0], p[1], 0] : p;
         const local: [number, number] = [screen[0] - viewport.x, screen[1] - viewport.y];
         const radius = Math.max(2, Math.min(30, options.radius));
         const hits = layerIds.length ? deck.pickMultipleObjects({
             x: screen[0], y: screen[1], radius, depth: 32, layerIds, unproject3D: false
         }) : [];
+        // Capture every admitted owner before the first cloud lookup can yield.
+        // A scene update may recycle a later hit's index while the worker runs.
         const seen = new Set<string>();
-        const surfaces = new Set<string>();
-        let best: GeometrySnapCandidate | undefined, pointCount = 0, limited = false;
         for (const hit of hits) {
             const index = this.scenePickIndex(hit), key = this.geometryPickKey(hit);
-            if (seen.has(key)) continue;
+            if (index === undefined || seen.has(key)) continue;
             seen.add(key);
             const targets = this.featureIdsFromPickingInfo(hit);
             if (!targets.length || !options.accept(targets)) continue;
-            if (index === undefined) continue;
             const owner = scene.snapGeometryOwner(index);
-            if (!owner) continue;
-            owners.set(index, owner);
+            if (owner) candidates.push({hit, index, key, owner});
+        }
+        const surfaces = new Set<string>();
+        let best: GeometrySnapCandidate | undefined, pointCount = 0, limited = false;
+        for (const {hit, index, key, owner} of candidates) {
             const stores = scene.cloudSampleStores(index);
             if (stores.length) {
                 const sample = await this.pickCloudSample(deck, scene, hit, index, stores, screen, radius, current);

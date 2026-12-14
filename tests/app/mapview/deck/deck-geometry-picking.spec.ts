@@ -517,9 +517,10 @@ describe('Shared physical geometry acquisition', () => {
         }
     );
 
-    it('rechecks an earlier source candidate after another candidate awaits a cloud lookup', async () => {
+    it.each(['earlier', 'later', 'excluded'])('handles a recycled %s pick index during a cloud lookup', async order => {
         const h = fixture();
         h.source.parts = [{points: [[11, 48, 100]], line: false, closed: false}];
+        if (order === 'excluded') h.options.accept = targets => targets[0].featureId !== '1';
         h.scene.cloudSampleStores.mockImplementation((...args: unknown[]) =>
             args[0] === 2 ? [{key: 7n, first: 0, end: 10}] : []
         );
@@ -529,13 +530,20 @@ describe('Shared physical geometry acquisition', () => {
                 finish = resolve;
             })
         );
-        h.deck.pickMultipleObjects.mockReturnValue([h.hit(1), h.hit(2)]);
+        const vertex = h.hit(1), cloud = h.hit(2);
+        h.deck.pickMultipleObjects.mockReturnValue(order === 'earlier' ? [vertex, cloud] : [cloud, vertex]);
         h.deck.pickObject.mockReturnValue(h.hit(3));
         const p = h.viewport.project([11, 48, 100]),
             request = h.picker.pickGeometry([p[0], p[1]], h.options);
+        expect(h.scene.cloudSample).toHaveBeenCalledOnce();
         h.owners.set(1, {});
         finish([11, 48, 100]);
-        expect(await request).toEqual({cancelled: true});
+        const result = await request;
+        if (order === 'excluded') expect(result.candidate?.key).toBe('2:cloud');
+        else expect(result).toEqual({cancelled: true});
+        if (order !== 'earlier') expect(h.scene.snapGeometry).not.toHaveBeenCalled();
+        expect(h.deck.pickMultipleObjects).toHaveBeenCalledOnce();
+        expect(h.deck.pickObject).toHaveBeenCalledOnce();
     });
 
     it('returns an exact cloud sample and restores ordinal picking even when a readback fails', async () => {
