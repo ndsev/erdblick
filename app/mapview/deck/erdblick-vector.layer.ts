@@ -1019,7 +1019,7 @@ export interface ErdblickVectorMaskConfiguration {
   targetTexture: Texture;
   mode: GpuSceneMaskMode;
   identityColor: [number, number, number, number];
-  materialKeys: ReadonlySet<bigint> | null;
+  materialKeys: ReadonlySet<bigint>;
 }
 
 /** Props for one hidden vector pass consumed only by the outline compositor. */
@@ -1178,7 +1178,7 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
     }
     const desired = new Set<bigint>();
     for (const source of this.props.scene.materialStores()) {
-      if (!this.accepts(source) || !source.store.presentedBuffer) {
+      if (!this.configuration.materialKeys.has(source.store.materialKey) || !source.store.presentedBuffer) {
         continue;
       }
       const materialKey = source.store.materialKey;
@@ -1220,14 +1220,6 @@ export class ErdblickVectorMaskLayer extends Layer<ErdblickVectorMaskLayerProps>
     }
     this.sceneRevision = this.props.scene.presentationRevision;
     this.synchronizedConfigurationRevision = this.configurationRevision;
-  }
-
-  /** Test primitive/material eligibility for target or union passes. */
-  private accepts(source: GpuSceneMaterialStore): boolean {
-    return (
-      !this.configuration.materialKeys ||
-      this.configuration.materialKeys.has(source.store.materialKey)
-    );
   }
 
   /** Build one mask pipeline over the same unit mesh and interleaved instance layout. */

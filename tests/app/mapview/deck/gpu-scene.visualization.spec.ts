@@ -1782,7 +1782,10 @@ describe("GpuScene contribution lifecycle", () => {
     expect(scene.resolvePick(0)).toEqual([target]);
     expect(scene.hasInteractionTarget(identities, target)).toBe(true);
     expect(find).not.toHaveBeenCalled();
-    expect(scene.interactionPicks(identities, [target]).map(row => row.globalPickIndex)).toEqual([0, 1]);
+    const keys = new Set<bigint>();
+    expect(scene.interactionPicks(identities, [target], keys).map(row => row.globalPickIndex)).toEqual([0, 1]);
+    expect(keys.size).toBeGreaterThan(0);
+    expect(keys).toEqual(new Set(scene.materialStores().map(source => source.store.materialKey)));
     expect(scene.interactionPicks(identities, [target])).toHaveLength(2);
     expect(find).toHaveBeenCalledTimes(1);
 

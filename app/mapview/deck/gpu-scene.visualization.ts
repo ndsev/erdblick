@@ -1321,10 +1321,11 @@ export class GpuScene {
     );
   }
 
-  /** Resolve exact overlay targets into sparse scene-global picking indices. */
+  /** Resolve sparse overlay targets and collect the materials that could draw them. */
   interactionPicks(
     contributionIdentities: ReadonlySet<string>,
     targets: readonly TileFeatureId[],
+    materialKeys?: Set<bigint>,
   ): GpuSceneInteractionPick[] {
     const result = new Map<number, GpuSceneInteractionPick>();
     for (const target of targets) {
@@ -1341,6 +1342,7 @@ export class GpuScene {
         const selected = this.currentContributionPick(
           globalPickIndex,
           contributionIdentities,
+          materialKeys,
         );
         if (!selected) {
           continue;
@@ -2074,6 +2076,7 @@ export class GpuScene {
   private currentContributionPick(
     globalPickIndex: number,
     contributionIdentities: ReadonlySet<string>,
+    materialKeys?: Set<bigint>,
   ): ScenePickRecord | undefined {
     const selected = this.picks.get(globalPickIndex);
     if (!selected ||
@@ -2083,11 +2086,16 @@ export class GpuScene {
     const active = this.contributionByIdentity
       .get(selected.contributionIdentity)?.active;
     const range = active?.pickingRange;
-    return range &&
-      globalPickIndex >= range.firstRecord &&
-      globalPickIndex < range.firstRecord + range.recordCount
-      ? selected
-      : undefined;
+    if (!range || globalPickIndex < range.firstRecord ||
+        globalPickIndex >= range.firstRecord + range.recordCount) {
+      return undefined;
+    }
+    // A pick can contribute to multiple primitive types. Keep all of its owner's
+    // spans, then let the mask texture filter individual instances as usual.
+    if (materialKeys) {
+      for (const span of active.spans) materialKeys.add(span.store.materialKey);
+    }
+    return selected;
   }
 
   /** Reserve one stable origin slot and upload its float64 high/low decomposition. */

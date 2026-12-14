@@ -407,7 +407,7 @@ describe("ErdblickVectorLayer model order", () => {
         targetTexture: oldTarget,
         mode: GpuSceneMaskMode.Target,
         identityColor: [1, 2, 3, 4],
-        materialKeys: null,
+        materialKeys: new Set([1n]),
       },
     } as never);
     const model = material(GpuPrimitiveKind.PathSegment, 1n, []);
@@ -421,7 +421,7 @@ describe("ErdblickVectorLayer model order", () => {
       targetTexture: newTarget as never,
       mode: GpuSceneMaskMode.Target,
       identityColor: [1, 2, 3, 4],
-      materialKeys: null,
+      materialKeys: new Set([1n]),
     });
 
     expect(model.model.shaderInputs.setProps).toHaveBeenCalledWith({
@@ -453,7 +453,7 @@ describe("ErdblickVectorLayer model order", () => {
         targetTexture: { width: 1 },
         mode: GpuSceneMaskMode.Target,
         identityColor: [1, 2, 3, 4],
-        materialKeys: null,
+        materialKeys: new Set([1n]),
       },
     } as never);
     const model = material(GpuPrimitiveKind.PathSegment, 1n, []);
