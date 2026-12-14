@@ -414,6 +414,11 @@ export class FilterSubscriptionRef {
         }
         ++this.revision;
         this.suspendedValue = true;
+        // A pull can be discarded during a suspension shorter than the
+        // replacement debounce. Re-admit pending outputs on resume.
+        for (const key of this.pendingPartitionKeys.keys()) {
+            this.pendingPartitionKeys.set(key, ++this.nextPendingToken);
+        }
         this.owner.updateFilterSubscription(this, true);
     }
 

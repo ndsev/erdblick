@@ -389,6 +389,40 @@ function windowHarness(maxPartitions = 3, {manual = true, groupBytes = 16_384} =
 }
 
 describe("interactive viewport admission", () => {
+    it.each(["pan", "suspend"])("withdraws a stale handoff before re-admitting the same tile after %s", async mode => {
+        const h = windowHarness(2);
+        const {ref, onTile} = h.add("roads", [1, 2]);
+        try {
+            await h.update();
+            h.ack(1);
+            // The server dequeues tile 1 while the browser cannot accept it.
+            if (mode === "pan") ref.setCoverage({partitions: [tilePartition(2)]});
+            else ref.suspend();
+            h.deliver("roads", ref.generation, 1);
+            if (mode === "pan") ref.setCoverage({partitions: [tilePartition(1), tilePartition(2)]});
+            else ref.resume();
+            await h.update();
+
+            // Repeating the same wire key here would preserve mapget's old
+            // handoff indefinitely. Uninterrupted tile 2 retains its slot.
+            expect(h.sent[1].groups.flatMap(g => g.partitions)).toEqual(mode === "pan" ? [tilePartition(2)] : []);
+            h.deliver("roads", ref.generation, 1);
+            expect(onTile).not.toHaveBeenCalled();
+            h.scheduled.mockClear();
+            h.ack(2);
+            expect(h.scheduled).toHaveBeenCalledOnce();
+            await h.update();
+            expect(h.sent[2].groups[0].partitions.map(p => p.id).sort()).toEqual([1, 2]);
+            h.ack(3);
+            h.deliver("roads", ref.generation, 2);
+            h.deliver("roads", ref.generation, 1);
+            expect(onTile).toHaveBeenCalledTimes(2);
+            expect(h.service.getBackendRequestProgress()).toMatchObject({done: 2, total: 2, allDone: true});
+        } finally {
+            h.service.ngOnDestroy();
+        }
+    });
+
     it("releases only the current admitted demand when spatial coverage excludes an output", async () => {
         const h = windowHarness(1);
         const {ref, onTile} = h.add("roads", [1, 2]);

@@ -1641,7 +1641,7 @@ export class MapTileStreamService implements OnDestroy {
         if (!accepted) return;
         if (accepted.snapshot.count) this.busyAttempts = 0;
         this.notifySynchronized(accepted.snapshot);
-        if (this.updatePending) this.scheduleUpdate();
+        if (this.updatePending || accepted.snapshot.refillAfterWithdrawal) this.scheduleUpdate();
         else this.scheduleRefill(); // The payload pull can install subsets before this acknowledgement.
     }
 

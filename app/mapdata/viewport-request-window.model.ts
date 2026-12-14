@@ -18,6 +18,8 @@ export interface ViewportWindowSnapshot {
     readonly groups: readonly WindowGroup[];
     readonly count: number;
     readonly lastAdmittedRef?: string;
+    /** A removed and re-added output needs another turn after its withdrawal is acknowledged. */
+    readonly refillAfterWithdrawal: boolean;
     /** Notify presentation owners only if their coverage is still the one that was sent. */
     readonly owners: ReadonlyMap<FilterSubscriptionRef, number>;
 }
@@ -51,6 +53,16 @@ class WindowBuilder {
         return this.membership.get(ref)?.has(key) ?? false;
     }
 
+    /** Skip this identity on subsequent turns, including when deliberately withdrawn. */
+    reserve(ref: FilterSubscriptionRef, key: string): void {
+        let keys = this.membership.get(ref);
+        if (!keys) {
+            keys = new Set();
+            this.membership.set(ref, keys);
+        }
+        keys.add(key);
+    }
+
     /** An intrinsically oversized output is terminal. A full window leaves it pending for a later turn. */
     add(ref: FilterSubscriptionRef, output: WindowOutput, separate: boolean): "added" | "skipped" | "full" {
         const key = partitionKey(output.partition);
@@ -81,12 +93,7 @@ class WindowBuilder {
             this.groups.push(group);
             if (!separate) this.shared.set(ref, group);
         }
-        let keys = this.membership.get(ref);
-        if (!keys) {
-            keys = new Set();
-            this.membership.set(ref, keys);
-        }
-        keys.add(key);
+        this.reserve(ref, key);
         group.outputs.set(key, output);
         group.hasPriorities ||= entry.priorities > 0;
         group.hasRoots ||= entry.roots > 0;
@@ -217,10 +224,21 @@ export class ViewportRequestWindow {
             const separate = this.singles.get(ref)?.get(partitionKey(output.partition)) === output.token;
             return builder.add(ref, output, separate);
         };
+        let refillAfterWithdrawal = false;
         for (const group of this.applied?.snapshot.groups ?? []) {
             if (group.ref.generation !== group.generation) continue;
-            for (const output of group.outputs.values()) {
-                if (builder.count < maxPartitions) add(group.ref, output);
+            for (const [key, output] of group.outputs) {
+                const token = group.ref.pendingToken(key);
+                if (token === undefined) continue;
+                if (token !== output.token) {
+                    // Tokens are browser-local. If demand left and returned between
+                    // sends, mapget would keep the old handoff even if we discarded
+                    // its payload. Omit just this key for one accepted replacement.
+                    builder.reserve(group.ref, key);
+                    refillAfterWithdrawal = true;
+                } else if (builder.count < maxPartitions) {
+                    add(group.ref, output);
+                }
             }
         }
 
@@ -246,6 +264,6 @@ export class ViewportRequestWindow {
             }
             if (turn >= turns.length) turn = 0;
         }
-        return {groups: builder.groups, count: builder.count, lastAdmittedRef, owners};
+        return {groups: builder.groups, count: builder.count, lastAdmittedRef, owners, refillAfterWithdrawal};
     }
 }
