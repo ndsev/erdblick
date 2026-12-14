@@ -170,6 +170,11 @@ export interface DrawingCoordinateField {
     altitudePeers?: string[];
 }
 
+export interface DrawingMeasurementTag {
+    key: string;
+    value: string;
+}
+
 /** One reusable coordinate, curve-pair or annotation form row, including its map targets. */
 export interface DrawingControlRow {
     kind: 'vertex' | 'segment' | 'annotation';
@@ -181,6 +186,7 @@ export interface DrawingControlRow {
     aliases?: string[];
     text?: string;
     curve?: {index: number; enabled: boolean};
+    measurementTags?: DrawingMeasurementTag[];
     vertexEdit?: {path: string; index: number};
 }
 
@@ -193,7 +199,8 @@ export interface DrawingControlPage {
     curves: boolean;
     entries: DrawingControlRow[];
     nextOffset: number | null;
-    measurementTags?: string[];
+    geometryType?: string;
+    measurementTags?: DrawingMeasurementTag[];
     measurementWarnings?: string[];
 }
 export interface DrawingMeasurements {

@@ -1862,21 +1862,46 @@ std::string DrawingSource::branch(std::string const& text) const
         if (request.value("measurements", false)) {
             auto& tags = page["measurementTags"] = Json::array();
             auto& warnings = page["measurementWarnings"] = Json::array();
-            if (found->recognized) {
-                auto policy = measurementPolicy(found->feature.at("erdblick:drawing"), request);
-                for (auto basis : {"physical", "ground"}) {
-                    if (!policy.value("enabled", false) || !policy.value(basis, true))
-                        continue;
-                    bool ground = std::string_view(basis) == "ground";
-                    auto const& metrics = ground ? groundShape(*found)["metrics"] : found->metrics;
-                    appendDrawingTotals(tags, metrics, policy, policy.value("unit", "meters"),
-                                        ground ? "2D" : "3D", true);
+            // A feature's visibility controls map decorations only. Helpers use the
+            // global settings even for plain imports and hidden measurement layers.
+            auto const policy = request.value("measurementSettings", Json::object());
+            auto const unit = policy.value("unit", "meters");
+            bool aggregate = request.value("targetPath", "").empty();
+            for (bool ground : {false, true}) {
+                if (!policy.value(ground ? "ground" : "physical", true))
+                    continue;
+                auto const& shape = ground ? groundShape(*found) : *found->derived->shape;
+                auto const& metrics = ground ? shape["metrics"] : found->metrics;
+                std::string prefix = ground ? "2D" : "3D";
+                if (aggregate) {
+                    appendDrawingTotals(tags, metrics, policy, unit, prefix, true);
                     if (policy.value("area", false) && metrics.contains("warning") &&
                         metrics["availability"]["area"]["reason"] != "not_polygon" &&
                         std::ranges::find(warnings, metrics["warning"]) == warnings.end())
                         warnings.push_back(metrics["warning"]);
                 }
+                for (auto& row : page["entries"]) {
+                    if (row.contains("angleIndex") && policy.value("angles", false)) {
+                        auto const& angles = metrics["anglesDegrees"];
+                        auto index = row["angleIndex"].get<size_t>();
+                        if (index < angles.size() && angles[index].is_number())
+                            row["measurementTags"].push_back({
+                                {"key", prefix + " angle"}, {"value", drawingAngleLabel(angles[index])}});
+                    }
+                    // Authored paths emit their logical segments first, before angle labels.
+                    if (row.contains("curve") && policy.value("distances", false) &&
+                        metrics["lengthMeters"].is_number()) {
+                        auto index = row["curve"]["index"].get<size_t>();
+                        auto const& labels = shape["labelValues"];
+                        if (index < labels.size() && labels[index]["kind"] == "distance")
+                            row["measurementTags"].push_back({
+                                {"key", prefix + " length"},
+                                {"value", drawingMeasurementLabel(labels[index]["value"], unit)}});
+                    }
+                }
             }
+            for (auto& row : page["entries"])
+                row.erase("angleIndex");
         }
         return page.dump();
     }

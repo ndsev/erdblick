@@ -813,7 +813,10 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
         }
         if (view !== this.mapView || serial !== this.contextMenuPickSerial) return;
 
-        this.menuService.setPickedFeatures(featureIds);
+        const viewId = view?.viewId;
+        this.menuService.setPickedFeatures(featureIds, viewId
+            ? feature => this.mapViewState.drawingInput?.editAction?.(viewId, feature)
+            : undefined);
         let contextPosition: PreparedContextMenuPosition | null = null;
         try {
             contextPosition = screenPos

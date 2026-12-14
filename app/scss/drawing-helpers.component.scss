@@ -55,12 +55,15 @@ drawing-helpers {
     display: flex;
     flex-direction: column;
   }
-  .helper-title small {
+  header .p-togglebutton {
+    padding: 0;
     font-size: 0.75rem;
-    color: var(--p-text-muted-color);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  }
+  header .p-togglebutton-content {
+    padding: 0.25rem 0.4rem;
+  }
+  header .material-symbols-outlined {
+    font-size: 1.15rem;
   }
   header strong {
     min-width: 0;
@@ -104,4 +107,26 @@ drawing-helpers {
     flex-wrap: wrap;
     gap: 0.3rem;
   }
+}
+
+drawing-measurement-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem;
+  &:empty { display: none; }
+  .p-tag {
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .p-tag > span:not(:empty) { padding: 0.12em 0.4em; }
+  .p-tag > span:first-child {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    border-right: 1px solid var(--p-content-border-color);
+    font-weight: 600;
+  }
+  .p-tag > span:nth-child(2) { font-weight: 400; }
 }

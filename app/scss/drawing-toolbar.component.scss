@@ -33,7 +33,8 @@
   .compact .separator {
     display: none;
   }
-  .tool-strip button {
+  // Share the dock controls without affecting the tray footer or popovers.
+  :where(.tool-strip, .objects-tray > header, .tray-row) button {
     display: grid;
     place-items: center;
     flex: none;
@@ -45,7 +46,8 @@
     color: var(--p-text-color);
     background: transparent;
     cursor: pointer;
-    &:hover {
+    &:enabled:hover {
+      color: var(--p-highlight-color);
       background: var(--p-content-hover-background);
     }
     &:focus-visible {
@@ -56,9 +58,12 @@
       opacity: 0.4;
       cursor: default;
     }
-    &.selected {
+    &[aria-pressed='true'] {
       color: var(--p-highlight-color);
       background: var(--p-highlight-background);
+      &:enabled:hover {
+        background: var(--p-highlight-focus-background);
+      }
     }
   }
   .tool-strip .grip {

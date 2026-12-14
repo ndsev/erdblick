@@ -172,6 +172,15 @@ describe("RightClickMenuService", () => {
         );
         expect(inspectionSelection.inspectFeatureIds).toHaveBeenNthCalledWith(2, [topmost]);
 
+        const edit = vi.fn();
+        service.setPickedFeatures([topmost, otherMap, otherFeature], hit => hit === topmost ? edit : undefined);
+        const mixed = service.menuItems.value;
+        mixed[1].command?.({} as never);
+        expect(edit).toHaveBeenCalledOnce();
+        expect(inspectionSelection.inspectFeatureIds).toHaveBeenCalledTimes(2);
+        mixed[0].command?.({} as never);
+        expect(inspectionSelection.inspectFeatureIds).toHaveBeenLastCalledWith([otherMap, otherFeature]);
+
         service.setPickedFeatures([]);
         expect(service.menuItems.getValue()[0].label).toBe("Inspect Source Data for Tile");
     });

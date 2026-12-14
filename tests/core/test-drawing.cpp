@@ -953,15 +953,34 @@ TEST_CASE(
     auto labelPick = read.template operator()<uint32_t>(labelOffset + 4);
     CHECK(labelPick < packet.pickCount);
 
-    // Angle anchors already sit inside the wedge. The bundled style must not
-    // apply the ordinary annotation's upward pixel offset on top of that anchor.
+    // A summary is the first decoration to need both host and entry filters.
+    // Exercise the real style plan, including the first multi-segment total.
     source.replace(R"({"type":"FeatureCollection","features":[]})");
-    author = authored("polyline", {{0, .01}, {0, 0}, {.01, 0}});
-    author["measurements"] = {{"angles", true}, {"heightDelta", false}};
+    const Json corners = {{0, .01}, {0, 0}, {.01, 0}};
+    author = authored("polyline", corners);
+    uint32_t expectedLabels = 1;
+    float expectedOffset = 0;
+    bool angle = false;
+    SECTION("Angle sits inside its wedge")
+    {
+        author["measurements"] = {{"angles", true}, {"heightDelta", false}};
+        angle = true;
+    }
+    SECTION("Polyline retains both segments and its offset total")
+    {
+        author["measurements"] = {{"distances", true}, {"total", true}, {"heightDelta", false}};
+        expectedLabels = 3;
+        expectedOffset = -14;
+    }
+    SECTION("Polygon summary sits directly on its center")
+    {
+        author = authored("polygon", corners);
+        author["measurements"] = {{"area", true}, {"heightDelta", false}};
+    }
     insertObject(source, author);
     source.filter(
         Json{
-            {"filterId", "angle"},
+            {"filterId", "measured"},
             {"drawingViewport", {{"measurementSettings", author["measurements"]}}},
             {"generation", 1},
             {"channels", plan.toJsValue()["channels"]},
@@ -970,16 +989,20 @@ TEST_CASE(
         subset);
     source.dictionary(dictionary);
     parser.addFieldDict(dictionary);
-    TileSubsetLayerRenderer angles(0, "angle", style, FeatureStyleRule::NoHighlight, 7);
-    angles.addTileSubsetContribution(parser.readTileSubsetLayer(subset), 1, 0, 1, 0, 1);
-    angles.run();
-    bytes = angles.renderPacketBytes();
+    TileSubsetLayerRenderer measured(0, "measured", style, FeatureStyleRule::NoHighlight, 7);
+    measured.addTileSubsetContribution(parser.readTileSubsetLayer(subset), 1, 0, 1, 0, 1);
+    measured.run();
+    bytes = measured.renderPacketBytes();
     packet = GpuRenderPacketCodec::validate(bytes);
-    REQUIRE(packet.labelCount == 1);
+    REQUIRE(packet.streamCount > 0);
+    REQUIRE(packet.labelCount == expectedLabels);
     labelOffset = read.template operator()<uint32_t>(112);
-    CHECK(read.template operator()<float>(labelOffset + 48) == 11);
-    CHECK(read.template operator()<float>(labelOffset + 52) == 0);
-    CHECK(read.template operator()<float>(labelOffset + 56) == 0);
+    if (angle)
+        CHECK(read.template operator()<float>(labelOffset + 48) == 11);
+    for (uint32_t i = 0; i < expectedLabels; ++i, labelOffset += 176) {
+        CHECK(read.template operator()<float>(labelOffset + 52) == 0);
+        CHECK(read.template operator()<float>(labelOffset + 56) == expectedOffset);
+    }
 }
 
 TEST_CASE(
@@ -1940,13 +1963,14 @@ TEST_CASE(
             {"measurementSettings", policy}, {"targetPath", target}}.dump()));
         return page.at("measurementTags");
     };
-    CHECK(tags() == Json::array({"3D total 100.00 m", "2D total 0.00 m"}));
-    CHECK(tags("segment/0") == tags());
-    CHECK(tags("/erdblick:drawing/points/0") == tags());
+    CHECK(tags() == Json::array({Json{{"key", "3D total"}, {"value", "100.00 m"}},
+                                 Json{{"key", "2D total"}, {"value", "0.00 m"}}}));
+    CHECK(tags("segment/0").empty());
+    CHECK(tags("/erdblick:drawing/points/0").empty());
     CHECK(read["feature"]["erdblick:drawing"]["measurements"] == Json{{"enabled", true}});
     auto original = source.source();
     policy["physical"] = false;
-    CHECK(tags() == Json::array({"2D total 0.00 m"}));
+    CHECK(tags() == Json::array({Json{{"key", "2D total"}, {"value", "0.00 m"}}}));
     policy["total"] = false;
     CHECK(tags().empty());
     policy["total"] = true;
@@ -2015,11 +2039,11 @@ TEST_CASE("Polygon helpers obey shared perimeter, area and basis switches", "[dr
     {
         return Json::parse(source.branch(Json{
             {"id", id}, {"controls", true}, {"measurements", true},
-            {"measurementSettings", policy}, {"targetPath", "segment/0"}}.dump()));
+            {"measurementSettings", policy}}.dump()));
     };
     auto initial = helper();
     REQUIRE(initial["measurementTags"].size() == 1);
-    CHECK(initial["measurementTags"][0].get<std::string>().starts_with("2D perimeter "));
+    CHECK(initial["measurementTags"][0]["key"] == "2D perimeter");
     CHECK(initial["measurementWarnings"].size() == 1);
     policy["area"] = false;
     auto perimeterOnly = helper();
@@ -2056,4 +2080,35 @@ TEST_CASE(
     CHECK(
         Json::parse(source.checkpoint())["nextId"].get<std::string>() >
         Json::parse(checkpoint)["nextId"].get<std::string>());
+}
+
+TEST_CASE("Polygon summary and helper rows use the shape independently of map visibility", "[drawing][drawing-final]")
+{
+    DrawingSource source("polygon-rows");
+    auto polygon = authored("polygon", {{179.99, 0, 10}, {-179.99, 0, 10},
+                                        {-179.99, .02, 10}, {179.99, .02, 10}});
+    polygon["measurements"] = {{"enabled", false}};
+    auto center = evaluateDrawingShape(polygon)["summaryPosition"];
+    CHECK(std::abs(center[0].get<double>()) == Catch::Approx(180).margin(1e-6));
+    CHECK(center[1].get<double>() == Catch::Approx(.01).margin(1e-6));
+    CHECK(center[2] == 10);
+    auto id = insertObject(source, polygon);
+    Json policy = {{"physical", false}, {"ground", true}, {"area", true},
+                   {"angles", true}, {"distances", true}};
+    auto page = [&](std::string const& path) {
+        return Json::parse(source.branch(Json{
+            {"id", id}, {"controls", true}, {"measurements", true},
+            {"measurementSettings", policy}, {"targetPath", path}}.dump()));
+    };
+    auto all = page("");
+    CHECK(all["measurementTags"][0]["key"] == "2D area");
+    CHECK(all["entries"][0]["measurementTags"][0]["key"] == "2D angle");
+    CHECK(all["entries"][7]["measurementTags"][0]["key"] == "2D length");
+    auto edge = page("segment/3");
+    CHECK(edge["measurementTags"].empty());
+    CHECK(edge["entries"][0]["measurementTags"] == all["entries"][7]["measurementTags"]);
+    policy["angles"] = false;
+    policy["distances"] = false;
+    CHECK_FALSE(page("")["entries"][0].contains("measurementTags"));
+    CHECK_FALSE(page("")["entries"][7].contains("measurementTags"));
 }

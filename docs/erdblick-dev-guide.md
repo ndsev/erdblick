@@ -1688,12 +1688,12 @@ region. Each view retains its own origin and the source retains its exact XYZ.
 
 One logical object remains one native feature; labels/ticks are derived attributes
 with their parent identity. `DrawingDocumentsService` owns source revisions,
-one active CodeMirror session, recovery and browser-local Save. Switching automatically saves, closes the old editor and releases its duplicate strings/history/controls; visible native sources stay registered. Only the active session is restored lazily. Failed/incomplete/invalid saves refuse the switch. Pending points use CodeMirror inverted state effects; accepted edits carry a stable object identity, with bounded native reads on Undo/Redo. Explicit Save retains history, while background mutations persist without retaining another editor. UI, source edits,
+one active CodeMirror session, recovery and browser-local Save. Switching resolves Save, Discard or Keep drawing and releases editor history and controls on success. Visible native sources stay registered. Only the active session is restored lazily. Failed/incomplete/invalid saves refuse the switch. Pending points use CodeMirror inverted state effects; accepted edits carry a stable object identity, with bounded native reads on Undo/Redo. Explicit Save retains history, while background mutations persist without retaining another editor. UI, source edits,
 viewport handles and public drawing actions call these owners; see
 [the drawing contract](erdblick-drawing.md#implementation-and-limits).
 
 Tool-created documents persist `implicit` provenance with their recovery record.
-Until explicit or switch-triggered Save succeeds, `VirtualSourceService.hidden` publishes map-tree
+Until the user confirms Save, `VirtualSourceService.hidden` publishes map-tree
 `transient` metadata while retaining normal document-worker and native source
 ownership. Do not use the preview flag for hidden documents: it selects a separate
 worker and mutation contract. Document saves reveal sources only
@@ -1707,12 +1707,12 @@ The view applies tool cursors through `DeckPicking`, retires stale hover/click
 results, hides the navigation target and releases pointer capture on Pause.
 Scene publication resamples a stationary pointer after accepted geometry replaces
 the preview; active tools suppress those inspection readbacks.
-Resuming a new object binds the single active document and its input callbacks. Opening the Editor pauses input; switching documents saves and releases it.
+Resuming a new object binds the single active document and its input callbacks. Opening the Editor pauses input. On close or switch, empty implicit drafts are removed. Changed documents require an explicit decision. Automation must resolve changes before switching.
 `drawing-interaction.spec.ts` covers the browser handoff and draft promotion.
 Done editing clears the edit target and handles while retaining the document and
 shared object selection; Pause retains resume context. Map picks reveal the tray
 via one native branch ordinal and a bounded row window, including when the tray
-was hidden or collapsed. Local body picks consume inspection input, including Ctrl-click, and bind read-only selection; Enter activates editing. Remote feature inspection is unchanged. The Maps Edit action opens drawing Select/tray through the same document-switch owner; raw editing is an explicit toolbar/tray action.
+was hidden or collapsed. Local body picks select and edit the drawing immediately. The right-click menu routes local hits through that selection owner and excludes them from bulk inspection. Enter reopens a dismissed helper. Remote feature inspection is unchanged. The Maps Edit action opens drawing Select/tray through the same document-switch owner; raw editing is an explicit toolbar/tray action.
 Toolbar/tray Save updates named records directly; only explicit first Save opens a name form. The flat tray shares AppDialog pointer capture/bounds logic, remains at least as wide as the toolbar, and routes Center through the common height-aware fit helper. `drawing-editing.spec.ts` covers these flows.
 Segment diamonds consume native open/closed segment descriptors, including polygon closure. A polyline curve detour retains its tool/document/object identity; **Continue line** drains edits and resumes that object. Enter opens selected helpers. Polygon curves are edited after Finish, with no polygon continuation mode. Native insert/delete handles cyclic indices; ambiguous child addresses fall back to owning-object selection.
 

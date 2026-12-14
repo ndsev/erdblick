@@ -33,6 +33,8 @@ Json vertexRow(Json const& position, std::string const& path, std::string const&
 /** Visit semantic controls without retaining a second feature-sized representation. */
 bool visitControls(Json const& feature, std::function<bool(Json)> const& visit)
 {
+    // The evaluator keeps a dense angle array, including nulls for degenerate corners.
+    size_t angleIndex = 0;
     auto author = feature.find("erdblick:drawing");
     const bool authored = hasDrawingAuthoring(feature) && author->contains("points") &&
         author->value("kind", "") != "ordinary";
@@ -68,6 +70,8 @@ bool visitControls(Json const& feature, std::function<bool(Json)> const& visit)
             }
             if (kind == "polyline" || kind == "polygon")
                 row["vertexEdit"] = {{"path", "/erdblick:drawing/points"}, {"index", i}};
+            if (kind == "polygon" || (kind == "polyline" && i > 0 && i + 1 < points.size()))
+                row["angleIndex"] = angleIndex++;
             if (!visit(std::move(row)))
                 return false;
             if (kind != "polyline" && kind != "polygon")
@@ -140,6 +144,8 @@ bool visitControls(Json const& feature, std::function<bool(Json)> const& visit)
                     name + "Vertex " + std::to_string(i + 1));
                 if (type != "MultiPoint")
                     row["vertexEdit"] = {{"path", at}, {"index", i}};
+                if (type != "MultiPoint" && (ring || (i > 0 && i + 1 < count)))
+                    row["angleIndex"] = angleIndex++;
                 if (ring && i == 0)
                     row["aliases"] = Json::array({at + "/" + std::to_string(count)});
                 if (!visit(std::move(row)))
@@ -188,6 +194,7 @@ nlohmann::json drawingControlPage(Json const& feature, Json const& request)
         {"entries", Json::array()},
         {"nextOffset", nullptr},
         {"kind", kind},
+        {"geometryType", feature["geometry"].is_object() ? feature["geometry"].value("type", "") : ""},
         {"curves", kind == "polyline" || kind == "polygon"},
         {"id", request.at("id")},
         {"revision", request.value("revision", 0)}};
@@ -227,7 +234,11 @@ nlohmann::json drawingControlPage(Json const& feature, Json const& request)
             }
             else if (ordinal < offset)
                 return true;
-            const auto size = row.dump().size() + 1;
+            // Reserve room for two formatted projection tags per returned control.
+            bool measured = request.value("measurements", false);
+            if (!measured)
+                row.erase("angleIndex");
+            const auto size = row.dump().size() + 1 + (measured ? 384 : 0);
             if (result["entries"].size() >= count || bytes + size > 65536) {
                 result["nextOffset"] = ordinal;
                 return false;

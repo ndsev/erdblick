@@ -6,7 +6,7 @@ import {Component, EventEmitter, Input, Output} from '@angular/core';
     standalone: false,
     template: `
         <div class="drawing-xyz">
-            @for (axis of axes; track $index) {
+            @for (axis of nds ? ndsAxes : axes; track $index) {
                 <label>
                     <span>{{
                         $index === 2 && delta !== undefined ? 'Δ altitude (m)' : axis
@@ -40,6 +40,8 @@ import {Component, EventEmitter, Input, Output} from '@angular/core';
 export class DrawingCoordinateFieldsComponent {
     @Input() values: readonly string[] = [];
     @Input() disabled = false;
+    @Input() nds = false;
+    readonly ndsAxes = ['NDS X', 'NDS Y', 'Altitude (m)'];
     @Input() delta?: string;
     @Output() deltaChange = new EventEmitter<string | undefined>();
     @Output() coordinateChange = new EventEmitter<{axis: number; value: string}>();

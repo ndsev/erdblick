@@ -291,7 +291,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                           previewMapId: this.previewId,
                           snapEligible: this.canSnapPosition,
                           heightDrag: this.heightEdit?.original,
-                          heightHandle: this.active ? this.heightTarget : undefined,
+                          heightHandles: this.active && this.space === '3d',
                           fallbackHeight:
                               (this.heightEdit?.original ??
                                   this.editGesture?.start ??
@@ -316,6 +316,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 }
             },
             select: (viewId, targets, position) => this.selectPicked(viewId, targets, position),
+            editAction: (viewId, target) => this.drawingIdentity(target) ? () => {
+                if (!this.viewState.viewIds.includes(viewId)) return;
+                this.viewState.focusedViewIdState.next(viewId);
+                void this.selectPicked(viewId, [target], undefined, true);
+            } : undefined,
             click: (viewId, point, shift) => this.click(viewId, point, shift),
             move: (viewId, point, shift) => this.move(viewId, point, shift),
             down: (viewId, point, shift, handle) => this.down(viewId, point, shift, handle),
@@ -338,7 +343,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     this.cancelGesture();
                     this.editing = undefined;
                     this.handles = [];
-                    this.docs.notify('drag', 'Drawing recovered. Select the object again before dragging.');
+                    this.docs.notify('drag', 'Drawing recovered. Select the object again before dragging.', 'warning');
                 }
             })
         );
@@ -357,7 +362,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     'view',
                     this.compatibleView
                         ? ''
-                        : 'Pointer drawing is unavailable in this view. Select a map view to continue.'
+                        : 'Pointer drawing is unavailable in this view. Select a map view to continue.', 'warning'
                 );
                 if (this.cursor || this.editGesture) this.publishPreview();
                 this.changed.next();
@@ -415,10 +420,20 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
 
     /** Select local geometry through the shared document and editing transition. */
+    private drawingIdentity(target: {mapTileKey: string; featureId: string}) {
+        if (!target.featureId.startsWith('DrawingFeature.') || !this.sources.ownsKey(target.mapTileKey))
+            return undefined;
+        return {
+            mapId: coreLib.parseMapPartitionKey(target.mapTileKey)[0],
+            id: target.featureId.slice('DrawingFeature.'.length).split(':')[0]
+        };
+    }
+
     private async selectPicked(
         viewId: string,
         targets: {mapTileKey: string; featureId: string}[],
-        position?: DrawingPosition
+        position?: DrawingPosition,
+        explicit = false
     ): Promise<boolean> {
         const edit =
             this.active &&
@@ -428,14 +443,20 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             viewId === this.viewId;
         const epoch = this.inputEpoch;
         for (const target of targets) {
-            if (!target.featureId.startsWith('DrawingFeature.') || !this.sources.ownsKey(target.mapTileKey))
-                continue;
-            const mapId = coreLib.parseMapPartitionKey(target.mapTileKey)[0],
-                id = target.featureId.slice('DrawingFeature.'.length).split(':')[0];
+            const identity = this.drawingIdentity(target);
+            if (!identity) continue;
+            const {mapId, id} = identity;
             if (!this.docs.documents.has(mapId)) continue;
             // Local drawing clicks never fall through to ordinary feature inspection.
-            if ((this.active && !edit) || this.docs.workspaceBusy) return true;
+            if ((this.active && !edit && !explicit) || this.docs.workspaceBusy) return true;
             try {
+                if (explicit && this.active && !edit) {
+                    if (mapId === this.docs.activeId && this.points.length && !this.completeShape) {
+                        this.docs.notify('incomplete', 'Finish or clear the incomplete object before editing another.');
+                        return true;
+                    }
+                    await this.pause(false, true);
+                }
                 if (!(await this.docs.leaveEditor(true))) return true;
                 const branch = await this.sources.branch(mapId, {id, count: 1});
                 if (epoch !== this.inputEpoch || this.destroyed) return true;
@@ -459,7 +480,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 await this.editTarget(selected.mapId, selected.objectId, {preserveSelection: true});
                 this.helpers.openSelection(false);
             } catch (error) {
-                this.docs.notify('edit', String(error));
+                this.docs.notify('edit', error);
             }
             return true;
         }
@@ -511,7 +532,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             await this.editObject(mapId, branch.object!, {...options, fieldsOnly: true});
             this.docs.notify(
                 'handles',
-                'This object exceeds the map-handle budget. Edit all coordinates through its paged helper or GeoJSON Editor.'
+                'This object exceeds the map-handle budget. Edit all coordinates through its paged helper or GeoJSON Editor.', 'warning'
             );
         }
     }
@@ -524,7 +545,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.focusedHandlePath = '';
         const author = recognizedDrawingAuthoring(object.feature['erdblick:drawing']);
         if ((object.feature.geometry as {type?: string})?.type === 'GeometryCollection' && !author?.points)
-            this.docs.notify('handles', 'Choose the part in the object helper when handles overlap.');
+            this.docs.notify('handles', 'Choose the part in the object helper when handles overlap.', 'warning');
         const paused = this.pause(true, true),
             epoch = this.inputEpoch;
         await paused;
@@ -549,7 +570,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         await this.revealInTray(mapId, object.id);
         this.docs.notify(
             'view',
-            this.compatibleView ? '' : 'Activate an available map view to edit this object.'
+            this.compatibleView ? '' : 'Activate an available map view to edit this object.', 'warning'
         );
     }
     /** Refresh handles after helper/MCP/history edits; deleted objects cannot retain drag targets. */
@@ -665,6 +686,10 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.handleCache = undefined;
             return this.displayHandles;
         }
+        const height = this.heightEdit;
+        if (height?.target.kind === 'placement')
+            return this.handleCache.values.map(handle => handle.path === height.path
+                ? {...handle, position: height.position} : handle);
         return this.handleCache.values;
     }
     /** Positional controls share snapping; curve tangents and edge diamonds never acquire map geometry. */
@@ -796,7 +821,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             'view',
             this.compatibleView
                 ? ''
-                : 'Pointer drawing is unavailable in this view. Select a map view to continue.'
+                : 'Pointer drawing is unavailable in this view. Select a map view to continue.', 'warning'
         );
         this.changed.next();
     }
@@ -869,7 +894,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (presentation?.projectionLimited)
             this.docs.notify(
                 'projection',
-                'Polar coordinates are preserved. Fit shows the part within the Web Mercator latitude limit.'
+                'Polar coordinates are preserved. Fit shows the part within the Web Mercator latitude limit.', 'warning'
             );
         if (!presentation?.bounds) throw new Error('This object has no geographic extent.');
         const [west, rawSouth, east, rawNorth] = presentation.bounds;
@@ -978,6 +1003,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     if (requested) {
                         if (input.revision === undefined)
                             throw new Error('Selection requires an explicit document revision.');
+                        this.docs.requireResolvedSwitch(requested.mapId);
                         const target = await this.resolveTarget(requested, input.revision);
                         await this.docs.selectTarget(target);
                     }
@@ -1006,7 +1032,10 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     else this.highlight(input.mapId, input.objectId);
                 } else if (input.action === 'unhighlight') this.highlight('');
                 else if (['show', 'hide', 'collapse'].includes(input.action)) {
-                    if (input.mapId) await this.docs.openTray(input.mapId);
+                    if (input.mapId) {
+                        this.docs.requireResolvedSwitch(input.mapId);
+                        await this.docs.openTray(input.mapId);
+                    }
                     this.docs.trayVisible = input.action !== 'hide';
                     if (input.action !== 'hide') this.state.trayCollapsed.next(input.action === 'collapse');
                     if (input.action !== 'show') this.highlight('');
@@ -1444,7 +1473,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.focusView();
         })()
             .catch(error => {
-                this.docs.notify('new-document', String(error));
+                this.docs.notify('new-document', error);
             })
             .finally(() => {
                 this.transition = undefined;
@@ -1682,8 +1711,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 : undefined)
         );
     }
-    beginHeightEdit(): void {
-        const handle = this.heightTarget;
+    beginHeightEdit(handle = this.heightTarget): void {
         if (!handle || this.heightEdit || !this.helpers.guardGesture()) return;
         const original: [number, number, number] = [
             handle.position[0],
@@ -1834,7 +1862,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             if (this.inputEpoch === epoch && this.editing?.object.id === editing.object.id)
                 await this.refreshEditing();
         } catch (error) {
-            this.docs.notify('curve', String(error));
+            this.docs.notify('curve', error);
             if (!reportOnly) throw error;
         }
     }
@@ -1888,7 +1916,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.helpers.openSelection(false);
         })()
             .catch(error => {
-                this.docs.notify('curve', String(error));
+                this.docs.notify('curve', error);
                 if (!reportOnly) throw error;
             })
             .finally(() => {
@@ -1964,7 +1992,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         try {
             await this.docs.objectEdit(doc, [operation], editing.object.revision, true);
         } catch (error) {
-            this.docs.notify('edit', String(error));
+            this.docs.notify('edit', error);
         }
     }
     /** Read a selected object's bounded metadata only when selection or its revision changes. */
@@ -1996,7 +2024,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         } catch (error) {
             if (key === this.measurementSelectionKey) {
                 this.measurementSelectionKey = '';
-                this.docs.notify('measurements', String(error));
+                this.docs.notify('measurements', error);
             }
         }
     }
@@ -2175,7 +2203,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 pending.revision,
                 true
             )
-            .catch(error => this.docs.notify('color', String(error)));
+            .catch(error => this.docs.notify('color', error));
         await this.colorWork;
         this.colorWork = undefined;
     }
@@ -2214,7 +2242,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (handle) {
             if (!this.helpers.guardGesture()) return true;
             if (handle.kind === 'height') {
-                this.beginHeightEdit();
+                this.beginHeightEdit(handle);
                 return true;
             }
             if (this.heightEdit) return true;
@@ -2254,7 +2282,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                                 this.handlePress = undefined;
                                 this.helpers.preview();
                             }
-                            this.docs.notify('edit', String(error));
+                            this.docs.notify('edit', error);
                         });
                 }
             }
@@ -2275,7 +2303,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         if (!this.editing || !press.active) return;
         if (this.editing.fieldsOnly) {
             press.active = false;
-            this.docs.notify('handles', 'Use the paged fields to edit this large object.');
+            this.docs.notify('handles', 'Use the paged fields to edit this large object.', 'warning');
             return;
         }
         const native = this.handles.find(handle => handle.path === press.handle.path);
@@ -2301,7 +2329,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     }
     private up(viewId: string, point?: DrawingPosition): void {
         if (viewId === this.viewId && this.heightEdit) {
-            void this.applyHeightEdit().catch(error => this.docs.notify('height', String(error)));
+            void this.applyHeightEdit().catch(error => this.docs.notify('height', error));
             return;
         }
         const press = this.handlePress;
@@ -2315,7 +2343,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 this.editGesture = undefined;
                 if (!press.moved) {
                     if (!press.active)
-                        void this.selectHandle(press).catch(error => this.docs.notify('edit', String(error)));
+                        void this.selectHandle(press).catch(error => this.docs.notify('edit', error));
                     else this.beginCurve(Number(press.handle.path.slice(8)));
                 }
                 return;
@@ -2325,7 +2353,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 this.helpers.preview();
                 this.invalidatePreview();
                 this.restoreHandles();
-                void this.selectHandle(press).catch(error => this.docs.notify('edit', String(error)));
+                void this.selectHandle(press).catch(error => this.docs.notify('edit', error));
                 return;
             }
         }
@@ -2362,7 +2390,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     this.helpers.openSelection(false);
                 })
                 .catch(error => {
-                    this.docs.notify('drag', String(error));
+                    this.docs.notify('drag', error);
                     this.restoreHandles();
                     void this.refreshEditing();
                 })
@@ -2440,7 +2468,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
     completeAnnotation(text: string): void {
         if (!text.trim()) return;
         if (new TextEncoder().encode(text).length > 4096) {
-            this.docs.notify('annotation', 'A label supports at most 4,096 UTF-8 bytes.');
+            this.docs.notify('annotation', 'A label supports at most 4,096 UTF-8 bytes.', 'warning');
             return;
         }
         this.annotation = text;
@@ -2544,7 +2572,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             'preview-detail',
             reply.stats?.presentationLimited
                 ? 'Preview detail is limited. Saved geometry and measurements retain full precision.'
-                : ''
+                : '', 'warning'
         );
         if (next.some((value, index) => value !== previous[index])) this.readoutChanged.next();
     }
@@ -2665,7 +2693,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.clearing = false;
         this.changed.next();
     }
-    /** Closing retains the local result and releases only cursor/input ownership. */
+    /** Drain accepted controls before deciding whether there is anything to keep. */
     async close(): Promise<void> {
         if (!(await this.docs.leaveEditor(true))) return;
         await this.pause(true, true);

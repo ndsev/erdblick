@@ -66,6 +66,7 @@ interface PickedFeatureMenuRow {
     identity: string;
     feature: TileFeatureId;
     mapIdLabel: string;
+    editDrawing?: () => void;
 }
 
 @Injectable({ providedIn: "root" })
@@ -180,7 +181,7 @@ export class RightClickMenuService {
      * Keeps the first concrete hit for each map/layer/feature identity, ignoring
      * partition in deduplication. The caller supplies hit order and any pick limit.
      */
-    setPickedFeatures(features: TileFeatureId[]): void {
+    setPickedFeatures(features: TileFeatureId[], editAction?: (feature: TileFeatureId) => (() => void) | undefined): void {
         const rows: PickedFeatureMenuRow[] = [];
         const seen = new Set<string>();
         for (const feature of features) {
@@ -196,6 +197,7 @@ export class RightClickMenuService {
             rows.push({
                 identity,
                 feature,
+                editDrawing: editAction?.(feature),
                 mapIdLabel: mapId.slice(mapId.lastIndexOf("/") + 1)
             });
         }
@@ -254,8 +256,9 @@ export class RightClickMenuService {
     private rebuildMenuItems(): void {
         const items: MenuItem[] = [];
         if (this.pickedFeatureRows.length) {
-            if (this.pickedFeatureRows.length > 1) {
-                items.push(this.selectAllPickedFeaturesMenuItem());
+            const inspectable = this.pickedFeatureRows.filter(row => !row.editDrawing);
+            if (inspectable.length > 1) {
+                items.push(this.selectAllPickedFeaturesMenuItem(inspectable));
             }
             items.push(...this.pickedFeatureRows.map((row, index) =>
                 this.pickedFeatureMenuItem(row, index)));
@@ -284,23 +287,23 @@ export class RightClickMenuService {
     private pickedFeatureMenuItem(row: PickedFeatureMenuRow, index: number): MenuItem {
         return {
             id: row.identity,
-            automationId: `inspect-picked-feature-${index}`,
-            label: displayFeatureId(row.feature, true),
+            automationId: row.editDrawing ? `edit-drawing-${index}` : `inspect-picked-feature-${index}`,
+            label: (row.editDrawing ? "Edit drawing · " : "") + displayFeatureId(row.feature, true),
             mapIdLabel: row.mapIdLabel,
             hoverFeature: row.feature,
-            command: () => this.inspectionSelection.inspectFeatureIds([row.feature])
+            command: row.editDrawing ?? (() => this.inspectionSelection.inspectFeatureIds([row.feature]))
         };
     }
 
     /** Builds the explicit multi-selection action for all current deduplicated picks under the cursor. */
-    private selectAllPickedFeaturesMenuItem(): MenuItem {
+    private selectAllPickedFeaturesMenuItem(rows: PickedFeatureMenuRow[]): MenuItem {
         return {
             automationId: "inspect-all-picked-features",
             label: "Select all",
             icon: "pi pi-list-check",
-            title: `Select all ${this.pickedFeatureRows.length} features under the cursor`,
+            title: `Select all ${rows.length} features under the cursor`,
             command: () => this.inspectionSelection.inspectFeatureIds(
-                this.pickedFeatureRows.map(row => row.feature))
+                rows.map(row => row.feature))
         };
     }
 

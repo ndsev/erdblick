@@ -2,6 +2,7 @@ import {DeckGpuPresentation} from "./deck-gpu.presentation";
 import {closestVisibleProjectedSegmentPoint, type GeometrySnapCandidate} from './deck-geometry.util';
 import {DrawingPointerQueue} from './drawing-pointer.controller';
 import {ScatterplotLayer, PathLayer, IconLayer} from '@deck.gl/layers';
+import {ScreenSpaceSizeExtension} from './screen-space-size.extension';
 import {drawingHeightHandle, drawingHeightPosition} from './deck-drawing.util';
 import type {DrawingHandle, DrawingPosition} from '../../drawing/drawing.model';
 import {coreLib} from "../../integrations/wasm.adapter";
@@ -272,7 +273,7 @@ export abstract class DeckMapView implements IRenderView {
         this.drawingClickStart = event.button === 0 ? {id:event.pointerId,x:event.offsetX,y:event.offsetY} : undefined;
         const handle=environment.visualizationOnly?undefined:this.drawingHandle(event.offsetX,event.offsetY);
         const config=this.mapViewState.drawingInput?.configuration(this.viewId);
-        const point=handle?.kind==='height'?config?.heightHandle?.position:handle?.position;
+        const point = handle?.position;
         this.drawingHeightStart=handle?.kind==='height'?[event.offsetX,event.offsetY]:undefined;
         if(event.button===0&&!event.ctrlKey&&((point&&this.mapViewState.drawingInput?.down(this.viewId,point,event.shiftKey,handle))||config?.active&&config.freehand)){
             if(!point)void this.drawingPosition(event.offsetX,event.offsetY,true,handle,position=>{
@@ -1881,16 +1882,41 @@ export abstract class DeckMapView implements IRenderView {
         this.mapViewState.mapScales.set(this.viewId, {width: 100 * meters / length, meters}); this.mapViewState.scaleChanged.next();
     }
 
-    private drawingHandle(x: number, y: number): DrawingHandle | undefined {
-        const viewport = this.deck?.getViewports()[0]; if (!viewport) return;
-        const config=this.mapViewState.drawingInput?.configuration(this.viewId);
-        const handles = [...config?.handles??[]];
-        if(config?.heightHandle){const position=drawingHeightHandle(viewport,config.heightHandle.position);if(position)handles.unshift({...config.heightHandle,kind:'height',position});}
-        let best: DrawingHandle | undefined, distance = 10;
-        for (const handle of handles) {
-            const pixel = viewport.project(this.drawingDisplayPosition(handle.position) as number[]), d = Math.hypot(pixel[0]-x, pixel[1]-y);
-            if (d < distance) { best = handle; distance = d; }
+    /** Drawing and hit testing use the same visible controls and projected grip anchors. */
+    private visibleDrawingHandles() {
+        const viewport = this.deck?.getViewports()[0];
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        const data: DrawingHandle[] = [];
+        const grips: {handle: DrawingHandle; position: DrawingPosition}[] = [];
+        if (viewport && config) for (const handle of config.handles) {
+            const position = this.drawingDisplayPosition(handle.position);
+            const [x, y] = viewport.project(position as number[]);
+            if (x < 0 || y < 0 || x > viewport.width || y > viewport.height) continue;
+            data.push(handle);
+            if (config.heightHandles && (!handle.kind || handle.kind === 'vertex' || handle.kind === 'annotation')) {
+                const anchor = drawingHeightHandle(viewport, position);
+                if (anchor) grips.push({handle, position: anchor});
+            }
+            if (data.length === 10000) break;
         }
+        return {data, grips};
+    }
+
+    private drawingHandle(x: number, y: number): DrawingHandle | undefined {
+        const viewport = this.deck?.getViewports()[0];
+        if (!viewport) return;
+        const {data, grips} = this.visibleDrawingHandles();
+        let best: DrawingHandle | undefined, distance = 10;
+        const test = (handle: DrawingHandle, position: DrawingPosition, height = false) => {
+            const pixel = viewport.project(position as number[]);
+            const d = Math.hypot(pixel[0] - x, pixel[1] - y);
+            if (d < distance) {
+                best = height ? {...handle, kind: 'height'} : handle;
+                distance = d;
+            }
+        };
+        for (const handle of data) test(handle, this.drawingDisplayPosition(handle.position));
+        for (const grip of grips) test(grip.handle, grip.position, true);
         return best;
     }
     private snappedDrawing?: GeometrySnapCandidate;
@@ -1947,28 +1973,35 @@ export abstract class DeckMapView implements IRenderView {
     private drawingDisplayPosition(position:DrawingPosition):DrawingPosition { return this.allowPitchAndBearing ? position : [position[0],position[1],0]; }
     private updateDrawingHandles(): void {
         const config = this.mapViewState.drawingInput?.configuration(this.viewId);
-        const viewport = this.deck?.getViewports()[0];
-        const data = (config?.handles ?? []).map(handle=>({...handle,position:this.drawingDisplayPosition(handle.position)})).filter(handle => { const p = viewport?.project(handle.position as number[]); return p && p[0]>=0 && p[0]<=viewport!.width && p[1]>=0 && p[1]<=viewport!.height; }).slice(0,10000);
+        const {data: handles, grips} = this.visibleDrawingHandles();
+        const data = handles.map(handle => ({...handle, position: this.drawingDisplayPosition(handle.position)}));
         if (this.snappedDrawing) data.push({path:'snap',position:this.snappedDrawing.position});
-        const guides: {path: DrawingPosition[]}[] = [];
-        if(config?.heightHandle && viewport){
-            const position=drawingHeightHandle(viewport,config.heightHandle.position);
-            if(position){data.push({path:'height:'+config.heightHandle.path,position});guides.push({path:[config.heightHandle.position,position]});}
-        }
+        const guides: {path: DrawingPosition[]}[] = grips.map(({handle, position}) => ({path: [handle.position, position]}));
+        // Preserve the same CSS-pixel size as the hit area at every pitch and elevation.
+        const extensions = [new ScreenSpaceSizeExtension()];
+        const arrow = {
+            url: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 1 4 9H10V15H4L12 23 20 15H14V9H20Z" fill="#0877b8" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg>'),
+            width: 24, height: 24
+        };
+        this.layerRegistry.upsert('drawing-height-handles', new IconLayer({
+            id: 'drawing-height-handles', data: grips, getPosition: item => item.position,
+            getIcon: () => arrow, getSize: 22, sizeUnits: 'pixels', billboard: true, extensions,
+            pickable: false, parameters: {depthWriteEnabled: false}
+        }), 4500);
         for (const handle of config?.handles ?? []) {
             if(handle.kind!=='curve'||!handle.endpoints)continue;
             const endpoint=handle.endpoints[Number(handle.path.split('/').at(-1))===0?0:1];
             guides.push({path:[this.drawingDisplayPosition(endpoint),this.drawingDisplayPosition(handle.position)]});
         }
-        this.layerRegistry.upsert('drawing-guides', new PathLayer({id:'drawing-guides',data:guides,getPath:item=>item.path,getColor:[100,150,230,140],getWidth:1,widthUnits:'pixels',pickable:false}),4499);
+        this.layerRegistry.upsert('drawing-guides', new PathLayer({id:'drawing-guides',data:guides,getPath:item=>item.path,getColor:[100,150,230,140],getWidth:1,widthUnits:'pixels',billboard:true,pickable:false}),4499);
         // A nine-pixel diamond is three times the bundled drawing line width;
         // hit testing retains a larger ten-pixel radius for comfortable selection.
         this.layerRegistry.upsert('drawing-segment-handles', new IconLayer({id:'drawing-segment-handles',data:data.filter(item=>item.kind==='segment'),
             getPosition:item=>item.position, getIcon:()=>({url:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 1 23 12 12 23 1 12Z" fill="white" stroke="#1e64e6" stroke-width="3"/></svg>'),width:24,height:24}),
-            getSize:item=>item.focused?14:item.selected?12:9,sizeUnits:'pixels',billboard:true,pickable:false,parameters:{depthWriteEnabled:false}}),4500);
-        this.layerRegistry.upsert('drawing-handles', new ScatterplotLayer({id: 'drawing-handles', data:data.filter(item=>item.kind!=='segment'),
+            getSize:item=>item.focused?14:item.selected?12:9,sizeUnits:'pixels',billboard:true,extensions,pickable:false,parameters:{depthWriteEnabled:false}}),4500);
+        this.layerRegistry.upsert('drawing-handles', new ScatterplotLayer({id: 'drawing-handles', data:data.filter(item=>item.kind!=='segment'), billboard:true, extensions,
             getPosition: (item: {position: DrawingPosition}) => item.position as [number, number, number],
-            getRadius:item=>item.focused?8:item.selected?6:5, radiusUnits: 'pixels', getFillColor: item=>item.focused?[255,185,40,255]:item.selected?[30,100,230,255]:item.path.startsWith('height:')?[40,160,210,255]:[255,255,255,255], getLineColor: [30,100,230,255],
+            getRadius:item=>item.focused?8:item.selected?6:5, radiusUnits: 'pixels', getFillColor: item=>item.focused?[255,185,40,255]:item.selected?[30,100,230,255]:[255,255,255,255], getLineColor: [30,100,230,255],
             stroked: true, getLineWidth: 2, lineWidthUnits: 'pixels', pickable: false, parameters: {depthWriteEnabled: false}}), 4500);
     }
 

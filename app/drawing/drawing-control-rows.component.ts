@@ -2,7 +2,21 @@ import {ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, OnDestroy}
 import {Subscription} from 'rxjs';
 import {DrawingToolsService} from './drawing-tools.service';
 import {DrawingDocumentsService} from './drawing-documents.service';
-import type {DrawingControlRow, DrawingHandle} from './drawing.model';
+import type {DrawingControlRow, DrawingHandle, DrawingMeasurementTag} from './drawing.model';
+
+@Component({
+    selector: 'drawing-measurement-tags',
+    standalone: false,
+    changeDetection: ChangeDetectionStrategy.OnPush,
+    template: `
+        @for (tag of tags; track tag.key) {
+            <p-tag severity="secondary"><span>{{tag.key}} </span><span>{{tag.value}}</span></p-tag>
+        }
+    `
+})
+export class DrawingMeasurementTagsComponent {
+    @Input() tags?: DrawingMeasurementTag[];
+}
 
 /** Modular vertex, curve-pair and text rows compose both aggregate and individual helpers. */
 @Component({
@@ -30,6 +44,7 @@ import type {DrawingControlRow, DrawingHandle} from './drawing.model';
                         (click)="select(row)"
                         [attr.aria-label]="'Select '+row.label"
                     >{{row.label}}</button>
+                    <drawing-measurement-tags [tags]="row.measurementTags" />
                     @if (row.curve) {
                         <button
                             pButton
@@ -79,6 +94,7 @@ import type {DrawingControlRow, DrawingHandle} from './drawing.model';
                             <legend>{{field.label}}</legend>
                         }
                         <drawing-coordinate-fields
+                            [nds]="fields.coordinateMode === 'NDS'"
                             [values]="fields.values(mapId,objectId,row,field.path)"
                             [delta]="fields.delta(mapId,objectId,row,field.path)"
                             (deltaChange)="fields.inputDelta(mapId,objectId,revision,row,field.path,$event)"
@@ -163,7 +179,7 @@ export class DrawingControlRowsComponent implements OnDestroy {
             });
             await this.tools.openSelectedHelpers();
         } catch (error) {
-            this.documents.notify('fields', String(error));
+            this.documents.notify('fields', error);
         }
     }
     /** Retired pages stop observing live drags and release their transient highlight. */

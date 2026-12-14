@@ -186,29 +186,26 @@ export class ViewLayerController {
      */
     attachScene(sceneHandle: IRenderSceneHandle): void {
         this.ngZone.runOutsideAngular(() => {
-            this.sceneHandle = sceneHandle;
-            for (const owned of this.styledLayers.values()) {
-                for (const visualization of owned.visualizations.values()) {
-                    visualization.reattach(sceneHandle);
-                    this.queueVisualizationRender(visualization);
-                }
-            }
-            for (const { owned } of this.retiringRegularLayers.values()) {
-                for (const visualization of owned.visualizations.values()) {
-                    visualization.reattach(sceneHandle);
-                    this.queueVisualizationRender(visualization);
-                }
-            }
+            this.bindScene(sceneHandle);
             this.schedulePendingTiles();
         });
     }
 
-    /**
-     * Stop dispatching new work to this renderer. The caller still owns renderer
-     * teardown; this does not cancel work already held by its visualizations.
-     */
+    /** Retained subsets can still receive LOD and overlay updates during a projection switch. */
     detachScene(): void {
-        this.sceneHandle = null;
+        this.bindScene(null);
+    }
+
+    private bindScene(sceneHandle: IRenderSceneHandle | null): void {
+        this.sceneHandle = sceneHandle;
+        const bind = (owned: OwnedStyledLayer) => {
+            for (const visualization of owned.visualizations.values()) {
+                visualization.reattach(sceneHandle);
+                if (sceneHandle) this.queueVisualizationRender(visualization);
+            }
+        };
+        for (const owned of this.styledLayers.values()) bind(owned);
+        for (const {owned} of this.retiringRegularLayers.values()) bind(owned);
     }
 
     /**

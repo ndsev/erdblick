@@ -198,6 +198,61 @@ Json pathGeometry(Json const& path)
         Json{{"type", "LineString"}, {"coordinates", lines[0]}} :
         Json{{"type", "MultiLineString"}, {"coordinates", lines}};
 }
+/** Center in a local longitude world. Choose an interior span when the centroid
+ * falls in a hole or outside a concave outline. Interpolate Z on the same span. */
+std::optional<Vec> polygonLabelCenter(std::vector<std::vector<Vec>> const& rings)
+{
+    if (rings.empty() || rings.front().size() < 4)
+        return {};
+    auto origin = rings.front().front();
+    auto local = [origin](Vec p) {
+        p -= origin;
+        p.x = std::remainder(p.x, 360.);
+        return p;
+    };
+    double area = 0;
+    Vec sum{};
+    for (auto const& ring : rings) {
+        double weight = 0;
+        Vec moment{};
+        for (size_t i = 1; i < ring.size(); ++i) {
+            auto a = local(ring[i-1]), b = local(ring[i]);
+            double cross = a.x * b.y - a.y * b.x;
+            weight += cross;
+            moment += (a + b) * cross;
+        }
+        double sign = (&ring == &rings.front() ? 1. : -1.) * (weight < 0 ? -1. : 1.);
+        area += sign * weight;
+        sum += sign * moment;
+    }
+    if (area <= 0)
+        return {};
+    Vec center = sum / (3. * area);
+    std::vector<Vec> hits;
+    for (auto const& ring : rings)
+        for (size_t i = 1; i < ring.size(); ++i) {
+            auto a = local(ring[i-1]), b = local(ring[i]);
+            if ((a.y > center.y) != (b.y > center.y))
+                hits.push_back(a + (b-a) * ((center.y-a.y)/(b.y-a.y)));
+        }
+    std::ranges::sort(hits, {}, [](Vec p) { return p.x; });
+    double widest = 0;
+    std::optional<Vec> result;
+    for (size_t i = 1; i < hits.size(); i += 2) {
+        auto a = hits[i-1], b = hits[i];
+        double width = b.x - a.x;
+        if (width <= 0) continue;
+        bool inside = a.x < center.x && center.x < b.x;
+        if (!inside && width <= widest) continue;
+        auto p = origin + a + (b-a) * (inside ? (center.x-a.x)/width : .5);
+        p.x = std::remainder(p.x, 360.);
+        result = p;
+        if (inside) break;
+        widest = width;
+    }
+    return result;
+}
+
 /** Reject self crossings using an azimuthal frame, including rings enclosing either pole. */
 bool validArea(std::vector<std::vector<Vec>> const& rings, bool& limited, bool ordinary = false)
 {
@@ -835,7 +890,7 @@ static nlohmann::json evaluateShape(
             std::vector<Vec> footprint;
             footprint.reserve(path.samples.size());
             for (auto const& point : path.samples)
-                footprint.push_back({point.p.x, point.p.y, 0});
+                footprint.push_back(point.p);
             areaRings.push_back(authored ? std::move(footprint) : outline);
             double signedArea = 0;
             geod_polygon p;
@@ -885,6 +940,8 @@ static nlohmann::json evaluateShape(
                 geometry = pathGeometry(coords);
         }
     }
+    if (auto center = polygonLabelCenter(areaRings))
+        lastPosition = center;
     if (!surfaceMode && !areaRings.empty() &&
         !validArea(areaRings, areaValidationLimited, !authored))
         areaAvailable = false;
@@ -1080,16 +1137,22 @@ void appendDrawingTotals(
     Json& tags, Json const& metrics, Json const& display, std::string const& unit,
     std::string const& prefix, bool helper)
 {
+    auto add = [&](std::string const& name, std::string const& value) {
+        auto key = prefix + " " + name;
+        if (helper)
+            tags.push_back({{"key", key}, {"value", value}});
+        else
+            tags.push_back(key + " " + value);
+    };
     const auto polygon = metrics["availability"]["area"]["reason"] != "not_polygon";
     if (!polygon && metrics.value("segmentCount", 0) > (helper ? 0 : 1) && display.value("distances", false) &&
         display.value("total", true) && metrics["lengthMeters"].is_number())
-        tags.push_back(prefix + " total " + drawingMeasurementLabel(metrics["lengthMeters"], unit));
+        add("total", drawingMeasurementLabel(metrics["lengthMeters"], unit));
     if (display.value("area", false) && metrics["areaSquareMeters"].is_number())
-        tags.push_back(
-            prefix + (prefix == "3D" ? " surface area " : " area ") +
+        add(prefix == "3D" ? "surface area" : "area",
             drawingMeasurementLabel(metrics["areaSquareMeters"], unit, true));
     if (polygon && display.value("perimeter", false) && metrics["perimeterMeters"].is_number())
-        tags.push_back(prefix + " perimeter " + drawingMeasurementLabel(metrics["perimeterMeters"], unit));
+        add("perimeter", drawingMeasurementLabel(metrics["perimeterMeters"], unit));
 }
 
 /** Rebuild labels and marker visibility without resampling or retriangulating geometry. */
@@ -1178,10 +1241,9 @@ drawingShapeDisplay(Json const& value, Json const& author, Json const& paths, Js
                 (type == "angle" || metrics["lengthMeters"].is_number()) &&
                 display.value(type == "distance" ? "distances" : "angles", false))
             {
-                auto text = drawingMeasurementLabel(item["value"], type == "angle" ? "meters" : unit);
+                auto text = type == "angle" ? drawingAngleLabel(item["value"]) :
+                                              drawingMeasurementLabel(item["value"], unit);
                 if (type == "angle") {
-                    text.resize(text.size() - 2);
-                    text += "°";
                     // Physical is consumed first. Only distinguish the bases
                     // when both are visible and their rounded values differ.
                     if (block.tags.empty())

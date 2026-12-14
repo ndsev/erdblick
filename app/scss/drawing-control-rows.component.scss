@@ -14,8 +14,9 @@ drawing-control-rows {
     align-items: center;
     gap: 0.25rem;
   }
+  .row-title { flex-wrap: wrap; }
+  .row-title drawing-measurement-tags { margin-right: auto; }
   .row-title > button:first-child {
-    margin-right: auto;
     overflow: hidden;
     text-overflow: ellipsis;
     text-align: left;

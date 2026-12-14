@@ -198,6 +198,7 @@ std::string drawingToolGeoJson(std::string const& text, bool preview);
 /** Ellipsoidal polygon area (square meters), perimeter, and three-point interior angle. */
 std::string drawingMetrics(std::string const& points);
 /** Common formatter for lengths and areas. Source coordinates and metrics stay in SI units. */
+std::string drawingAngleLabel(double degrees);
 std::string drawingMeasurementLabel(double value, std::string const& unit, bool area = false);
 
 /** Snap the endpoint to the nearest 45-degree geodesic bearing while retaining distance. */

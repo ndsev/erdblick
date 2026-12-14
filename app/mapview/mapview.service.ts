@@ -135,10 +135,11 @@ export class MapViewService implements AppActionContributor {
     drawingInput?: {
         labelReplacement?(viewId: string): GpuLabelReplacement | undefined;
         configuration(viewId: string): {epoch:number;freehand?:boolean;active: boolean; capturing?: boolean; placing?: boolean; cursor?: string; snap: boolean; tolerance: number; excludeEditedObject?: boolean; excludeFeatureId?: string; excludeMapId?: string; previewMapId?: string; fallbackHeight: number; snapEligible: boolean; handles: DrawingHandle[];
-            heightDrag?:DrawingPosition;heightHandle?:DrawingHandle} | undefined;
+            heightDrag?:DrawingPosition;heightHandles?:boolean} | undefined;
         placementHint?(message:string):void;
         diagnostic?(message: string): void;
         snapTarget?(target: string): void;
+        editAction?(viewId: string, target: {mapTileKey: string; featureId: string}): (() => void) | undefined;
         select?(viewId:string, targets: {mapTileKey:string;featureId:string}[], position?:DrawingPosition,shift?:boolean): Promise<boolean>;
         click(viewId: string, point: DrawingPosition, shift?: boolean): boolean;
         move(viewId: string, point?: DrawingPosition, shift?: boolean): void;

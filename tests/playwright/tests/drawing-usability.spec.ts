@@ -1,15 +1,16 @@
 import {expect,test} from '../fixtures/test';
-import {navigateToStateSnapshotRoot,openMainMenu} from '../utils/ui-helpers';
-import {openLocalDrawings,expectDrawingPoints,drawingAction as action,drawingLabelCount,readDrawingFeature,startDrawing} from '../utils/drawing-helpers';
-import type {Page} from '@playwright/test';
+import {navigateToStateSnapshotRoot,openMainMenu,waitForAppReady} from '../utils/ui-helpers';
+import {openLocalDrawings,expectDrawingPoints,expectDrawingStroke,drawingAction as action,drawingLabelCount,readDrawingFeature,startDrawing,saveOutgoingDrawing} from '../utils/drawing-helpers';
+import type {Locator, Page} from '@playwright/test';
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
 
 /** Use real placement events and wait for accepted controls before inspecting history. */
-async function line(page:Page,space='2D'){
+async function line(page:Page,space='2D',color?:string){
     await openLocalDrawings(page);
     if(space==='3D')await page.getByRole('button',{name:'3D',exact:true}).click();
     await startDrawing(page,true);
+    if (color) await action(page,'tool',{action:'configure',color});
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     for(const [index,[x,y]] of [[.23,.57],[.36,.57],[.36,.72]].entries()){
         await page.mouse.click(bounds.x+bounds.width*x,bounds.y+bounds.height*y);
@@ -22,6 +23,22 @@ async function line(page:Page,space='2D'){
     await expect.poll(async()=>(await readDrawingFeature(page,mapId,objectId))['erdblick:drawing'].points.length).toBe(3);
     return {toolbar,canvas,bounds,mapId,objectId,tray:page.getByTestId('drawing-objects-tray')};
 }
+
+test('renders both segments, the angle and total after saving and switching projection', async ({page}, info) => {
+    const {toolbar, mapId, objectId} = await line(page, '2D', '#ff2000');
+    const points = (await readDrawingFeature(page, mapId, objectId))['erdblick:drawing'].points;
+    const expectMeasuredLine = () => expect.poll(() => drawingLabelCount(page), {timeout: 15000}).toBe(4);
+    await expectMeasuredLine();
+    await action(page, 'workspace', {action: 'save', name: 'Measured line', target: (await action(page, 'list')).activeTarget});
+    await toolbar.getByRole('button', {name: 'Close drawing toolbar'}).click();
+    await page.reload();
+    await waitForAppReady(page);
+    for (const mode of ['2D', '3D']) {
+        await page.getByRole('button', {name: mode, exact: true}).click();
+        await expectMeasuredLine();
+        await expectDrawingStroke(page, points, info.outputPath('measured-' + mode + '.png'));
+    }
+});
 
 test('undoes and redoes a finished drawing from its canvas',async({page})=>{
     const {toolbar,canvas,mapId,objectId}=await line(page);
@@ -45,7 +62,7 @@ test('undoes and redoes a finished drawing from its canvas',async({page})=>{
 
 test('creates independent documents while New object stays in the current document',async({page})=>{
     const f=await line(page),original=await readDrawingFeature(page,f.mapId,f.objectId);
-    await startDrawing(page);const next=(await action(page,'list')).activeId;
+    await startDrawing(page,false,'First drawing');const next=(await action(page,'list')).activeId;
     expect(next).not.toBe(f.mapId);
     const listing=await action(page,'list');expect(listing.documents).toHaveLength(2);
     expect(listing.documents.find((doc:any)=>doc.mapId===f.mapId)).toMatchObject({saved:true,dirty:false});
@@ -61,8 +78,29 @@ test('creates independent documents while New object stays in the current docume
     expect(await readDrawingFeature(page,f.mapId,f.objectId)).toEqual(original);
     await f.toolbar.getByTestId('drawing-options-toggle').click();
     await page.getByRole('menuitem',{name:'New drawing / measurement',exact:true}).click();
+    await saveOutgoingDrawing(page, 'Second drawing');
     await expect.poll(async()=>(await action(page,'list')).documents.length).toBe(3);
     await expect.poll(async()=>(await action(page,'list')).activeId).not.toBe(next);
+});
+
+test('matches toolbar highlights on tray actions and measurement toggles', async ({page}) => {
+    const {toolbar, tray} = await line(page);
+    const appearance = (button: Locator) => button.evaluate(element => {
+        const {backgroundColor, color, borderRadius, width, height} = getComputedStyle(element);
+        return {backgroundColor, color, borderRadius, width, height};
+    });
+    const tool = toolbar.getByTestId('drawing-tool-point');
+    const idle = await appearance(tool);
+    await tool.hover();
+    const hovered = await appearance(tool);
+    expect(hovered.backgroundColor).not.toBe(idle.backgroundColor);
+    for (const name of ['Find drawing objects', 'Edit object in map']) {
+        const button = tray.getByRole('button', {name, exact: true});
+        await button.hover();
+        expect(await appearance(button)).toEqual(hovered);
+    }
+    const ruler = tray.getByRole('button', {name: 'Hide object measurements', exact: true});
+    expect(await appearance(ruler)).toEqual(await appearance(toolbar.getByTestId('drawing-measurements-toggle')));
 });
 
 test('renames in the tray and toggles only that object’s measurements with keyboard history',async({page},testInfo)=>{
@@ -78,11 +116,11 @@ test('renames in the tray and toggles only that object’s measurements with key
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(name).toBeFocused();
     await name.fill('Survey boundary');await name.press('Enter');
-    await expect(first.locator('.row-main')).toHaveText('Survey boundary');
-    await page.keyboard.press('Control+z');await expect(first.locator('.row-main')).not.toHaveText('Survey boundary');
-    await page.keyboard.press('Control+y');await expect(first.locator('.row-main')).toHaveText('Survey boundary');
+    await expect(first.locator('.row-main')).toHaveAccessibleName('Survey boundary');
+    await page.keyboard.press('Control+z');await expect(first.locator('.row-main')).not.toHaveAccessibleName('Survey boundary');
+    await page.keyboard.press('Control+y');await expect(first.locator('.row-main')).toHaveAccessibleName('Survey boundary');
     await first.locator('.row-main').focus();await page.keyboard.press('F2');await name.fill('Discard me');await name.press('Escape');
-    await expect(first.locator('.row-main')).toHaveText('Survey boundary');
+    await expect(first.locator('.row-main')).toHaveAccessibleName('Survey boundary');
     const before=await readDrawingFeature(page,f.mapId,f.objectId),defaults=(await action(page,'tool',{action:'configure'})).measurementDefaults;
     await first.getByRole('button',{name:'Hide object measurements',exact:true}).click();
     await expect(first.getByRole('button',{name:'Show object measurements',exact:true})).toHaveAttribute('aria-pressed','false');

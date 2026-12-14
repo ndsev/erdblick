@@ -589,6 +589,12 @@ describe("ViewLayerController", () => {
         expect(retiring.reattach).toHaveBeenCalledWith(scene);
         expect(controller.queueVisualizationRender.mock.calls)
             .toEqual([[regular], [retiring]]);
+
+        controller.detachScene();
+        expect(regular.reattach).toHaveBeenLastCalledWith(null);
+        expect(retiring.reattach).toHaveBeenLastCalledWith(null);
+        expect(controller.queueVisualizationRender).toHaveBeenCalledTimes(2);
+        expect(controller.schedulePendingTiles).toHaveBeenCalledOnce();
     });
 
     it("replays retained interaction masks after a contribution renders", async () => {

@@ -234,6 +234,16 @@ describe('Drawing editor transactions', () => {
 });
 
 /** A fresh document owner models a page reload; the browser storage remains shared. */
+async function saveAndSwitch<T>(docs: DrawingDocumentsService, pending: Promise<T>): Promise<T> {
+    await vi.waitFor(() => expect(docs.closeDialog).toBe(true));
+    if (!(await docs.saveWorkspace())) {
+        expect(docs.saveDialog).toBe(true);
+        docs.saveName ||= 'Named drawing';
+        expect(await docs.confirmSave()).toBe(true);
+    }
+    return pending;
+}
+
 function documentFixture() {
     const {service, maps} = fixture();
     const persistence = testPersistence(),
@@ -466,7 +476,7 @@ describe('Drawing usability follow-up', () => {
             expect(f.tools.points).toHaveLength(count);
         }
         expect(await f.service.rows(doc.mapId, 0, 10)).toHaveLength(1);
-        expect(notify.mock.calls.some(([, message]) => message.includes('no longer exists'))).toBe(false);
+        expect(notify.mock.calls.some(([, message]) => String(message).includes('no longer exists'))).toBe(false);
     });
     it('saves before starting an independent hidden drawing and retains measurement defaults', async () => {
         const f = toolFixture();
@@ -478,7 +488,7 @@ describe('Drawing usability follow-up', () => {
         const first = f.docs.activeDocument!,
             source = first.draft,
             defaults = structuredClone(f.owners.drawing.measurementPreferences.value);
-        await f.tools.newDocument();
+        await saveAndSwitch(f.docs, f.tools.newDocument());
         const second = f.docs.activeDocument!;
         expect(second.mapId).not.toBe(first.mapId);
         expect(first.saved).toBe(true);
@@ -498,27 +508,48 @@ describe('Drawing usability follow-up', () => {
         expect(await f.service.rows(second.mapId, 0, 10)).toHaveLength(1);
         expect(first.draft).toBe(source);
     });
-    it.each(['incomplete', 'storage'])(
-        'keeps the active drawing and removes a new candidate after %s blocks switching',
-        async reason => {
-            const f = toolFixture();
-            await f.tools.newDrawing('polyline');
-            f.input.click(f.view, [0, 0]);
-            if (reason === 'storage') f.input.click(f.view, [0.001, 0]);
-            await f.tools.pause();
-            const previous = f.docs.activeDocument!,
-                before = previous.draft;
-            if (reason === 'storage')
-                vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-                    throw new DOMException('Full', 'QuotaExceededError');
-                });
-            await f.tools.newDocument();
-            expect(f.docs.activeDocument).toBe(previous);
-            expect(f.docs.documents.size).toBe(1);
-            expect(previous.draft).toBe(before);
-            expect(f.tools.points).toHaveLength(reason === 'incomplete' ? 1 : 2);
-        }
-    );
+    it('reports drawing failures as errors and keeps explicit guidance as warnings', () => {
+        const f = toolFixture();
+        const info = {showError: vi.fn(), showWarning: vi.fn()};
+        Object.assign(f.docs, {info});
+        f.docs.notify('save', new Error('Save failed.'));
+        f.docs.notify('save', 'Error: Save failed.');
+        expect(info.showError).toHaveBeenCalledExactlyOnceWith('Save failed.', expect.objectContaining({scope: 'drawing:save'}));
+        expect(info.showWarning).not.toHaveBeenCalled();
+        f.docs.notify('guide', 'Place a second point.', 'warning');
+        expect(info.showWarning).toHaveBeenCalledOnce();
+    });
+    it.each(['close', 'switch'])('drops an incomplete first object on %s', async action => {
+        const f = toolFixture();
+        await f.tools.newDrawing('polyline');
+        f.input.click(f.view, [0, 0]);
+        await f.tools.pause();
+        const before = f.docs.activeId;
+        if (action === 'close') await f.tools.close();
+        else await f.tools.newDocument();
+        expect(f.docs.documents.has(before)).toBe(false);
+        expect(f.service.sources.has(before)).toBe(false);
+        expect(localStorage.getItem('drawingDocumentData:' + before)).toBeNull();
+        expect(f.docs.documents.size).toBe(action === 'close' ? 0 : 1);
+        expect(f.tools.points).toHaveLength(0);
+        expect(f.docs.dialog).toBeUndefined();
+    });
+    it('cancels a switch without publishing the draft or leaving a new candidate', async () => {
+        const f = toolFixture();
+        await f.tools.newDrawing('polyline');
+        f.input.click(f.view, [0, 0]);
+        f.input.click(f.view, [0.001, 0]);
+        await f.tools.pause();
+        const previous = f.docs.activeDocument!;
+        const switching = f.tools.newDocument();
+        await vi.waitFor(() => expect(f.docs.closeDialog).toBe(true));
+        f.docs.cancelSave();
+        await switching;
+        expect(f.docs.activeDocument).toBe(previous);
+        expect(previous.saved).toBe(false);
+        expect(f.docs.documents.size).toBe(1);
+        expect(f.tools.points).toHaveLength(2);
+    });
     it('edits a tray name and measurement visibility independently through shared history', async () => {
         const f = toolFixture();
         const feature = {
@@ -694,10 +725,11 @@ describe('Drawing input ownership and implicit sources', () => {
         await second.docs.history('redo');
         expect(second.tools.points).toHaveLength(2);
     });
-    it('removes a refused MCP New draft and retains the incomplete current document', async () => {
+    it('rejects MCP New with unsaved geometry without opening a dialog or creating a draft', async () => {
         const f = toolFixture();
         await f.tools.select('distance');
         f.input.click(f.view, [1, 2]);
+        f.input.click(f.view, [1.01, 2]);
         await f.tools.pause();
         const {AppActionRegistry} = await import('../../../app/action/action-registry.service');
         const registry = new AppActionRegistry(f.persistence);
@@ -707,7 +739,8 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(f.docs.activeId).toBe(target.mapId);
         expect(f.docs.documents.size).toBe(1);
         expect(new DrawingStorageService().load().documents).toHaveLength(1);
-        expect(f.tools.points).toEqual([[1, 2, 0]]);
+        expect(f.tools.points).toHaveLength(2);
+        expect(f.docs.dialog).toBeUndefined();
     });
     it('drains history before switching documents and releases the old controls and session', async () => {
         const f = toolFixture();
@@ -735,7 +768,7 @@ describe('Drawing input ownership and implicit sources', () => {
         const open = f.docs.openTray(next.mapId);
         expect(f.docs.activeId).toBe(previous.mapId);
         release();
-        await Promise.all([undo, open]);
+        await Promise.all([undo, saveAndSwitch(f.docs, open)]);
         expect(f.docs.activeId).toBe(next.mapId);
         expect(f.editors.hasSession(previous.sessionId)).toBe(false);
         expect(f.tools.points).toEqual([]);
@@ -816,16 +849,20 @@ describe('Drawing input ownership and implicit sources', () => {
         const text = source.text;
         const rows = await f.service.rows(mapId, 0, 10);
         expect(rows).toHaveLength(2);
-        const totals = async (targetPath: string) => Promise.all(rows.map(async ({id}) =>
-            (await f.tools.helpers.page(mapId, id, revision, 0, targetPath)).measurementTags));
-        await f.tools.configureMeasurements({ground: false}, 'miles');
-        for (const path of ['', '/erdblick:drawing/points/0', 'segment/0']) {
-            for (const tags of await totals(path)) expect(tags).toEqual([expect.stringMatching(/^3D total .* mi$/)]);
+        for (const [unit, ground, value] of [
+            ['miles', false, '0.0692 mi'], ['kilometers', true, '0.1113 km'], ['meters', true, '111.32 m']
+        ] as const) {
+            await f.tools.configureMeasurements({physical: !ground, ground}, unit);
+            const basis = ground ? '2D' : '3D';
+            for (const {id} of rows) {
+                const controls = (path: string) => f.tools.helpers.page(mapId, id, revision, 0, path);
+                expect((await controls('')).measurementTags).toEqual([{key: basis + ' total', value}]);
+                expect((await controls('/erdblick:drawing/points/0')).measurementTags).toEqual([]);
+                const edge = await controls('segment/0');
+                expect(edge.measurementTags).toEqual([]);
+                expect(edge.entries[0].measurementTags).toEqual([{key: basis + ' length', value}]);
+            }
         }
-        await f.tools.configureMeasurements({physical: false, ground: true}, 'kilometers');
-        for (const tags of await totals('')) expect(tags).toEqual(['2D total 0.1113 km']);
-        await f.tools.configureMeasurements({}, 'meters');
-        for (const tags of await totals('')) expect(tags).toEqual(['2D total 111.32 m']);
         expect(source.summary.revision).toBe(revision);
         expect(source.text).toBe(text);
         await f.docs.history('undo');
@@ -1293,7 +1330,9 @@ describe('Drawing input ownership and implicit sources', () => {
             await f.docs.objectEdit(doc, [
                 {type: 'author', id: row.id, value: {version: 2, kind: 'ordinary'}}
             ]);
-            await f.tools.editTarget(doc.mapId, row.id);
+            const editing = f.tools.editTarget(doc.mapId, row.id);
+            if (doc === second) await saveAndSwitch(f.docs, editing);
+            else await editing;
             expect(f.tools.active).toBe(true);
             expect(f.tools.editing?.mapId).toBe(doc.mapId);
         }
@@ -1501,7 +1540,7 @@ describe('Drawing browser persistence', () => {
         const newer = second.docs.documents.get(original.mapId)!;
         second.editors.updateSessionSource(newer.sessionId, geo('2 2 other tab\n'));
         await second.docs.validate(newer);
-        await second.docs.create('geojson', 'other.geojson');
+        await saveAndSwitch(second.docs, second.docs.create('geojson', 'other.geojson'));
         // Flush text without calling the first page's replaced worker transport.
         first.editors.updateSessionSource(original.sessionId, geo('1 1 this tab\n'));
         first.docs.flushPersistence();
@@ -1605,8 +1644,9 @@ describe('Measurement GeoJSON documents', () => {
         expect(first.docs.documents.size).toBe(1);
         const doc = [...first.docs.documents.values()][0];
         expect(doc.name).toBe('Untitled');
-        expect(first.docs.closeDialog).toBe(false);
-        expect(tools.visible).toBe(false);
+        expect(first.docs.closeDialog).toBe(true);
+        expect(tools.visible).toBe(true);
+        first.docs.cancelSave();
         const geojson = JSON.parse(doc.draft);
         expect(geojson.type).toBe('FeatureCollection');
         expect(geojson.features).toHaveLength(1);
@@ -1629,7 +1669,7 @@ describe('Measurement GeoJSON documents', () => {
         const fresh = await second.docs.create('geojson', 'New drawing', EMPTY_DRAWING, false, {
             openEditor: false
         });
-        await second.docs.openTray(fresh.mapId);
+        await saveAndSwitch(second.docs, second.docs.openTray(fresh.mapId));
         await secondTools.select('point');
         views.drawingInput!.click(view, [0, 0]);
         await secondTools.pause();
@@ -1974,17 +2014,17 @@ describe('Phase 0+ working sets and domain dispatch', () => {
         await restored.docs.discardCurrent();
         expect(new DrawingStorageService().load().documents).toEqual([]);
     });
-    it('automatically saves on switch and releases inactive histories', async () => {
+    it('saves on confirmation before switch and releases inactive histories', async () => {
         const f = documentFixture();
         const first = await f.docs.create('geojson', 'First', geo('1 1 a\n2 2 b\n'));
         await f.docs.objectEdit(first, [{type: 'set', id: '1', path: '/properties/name', value: 'Edited'}]);
         expect(f.docs.canHistory('undo')).toBe(true);
-        const second = await f.docs.create('geojson', 'Second', geo('3 3 c\n'));
+        const second = await saveAndSwitch(f.docs, f.docs.create('geojson', 'Second', geo('3 3 c\n')));
         expect(first.saved).toBe(true);
         expect(f.docs.dirty(first)).toBe(false);
         expect(f.editors.hasSession(first.sessionId)).toBe(false);
         expect(f.editors.hasSession(second.sessionId)).toBe(true);
-        await f.docs.openTray(first.mapId);
+        await saveAndSwitch(f.docs, f.docs.openTray(first.mapId));
         expect(second.saved).toBe(true);
         expect(f.editors.hasSession(second.sessionId)).toBe(false);
         expect(f.docs.canHistory('undo')).toBe(false);
@@ -2242,11 +2282,11 @@ it('cancels prepared native edits before publication without consuming identitie
     expect((await f.service.rows('drawing-test', 0, 5))[1].id).toBe('2');
 });
 
-it('rejects stale document targets after automatic save and switching', async () => {
+it('rejects stale document targets after confirmed save and switching', async () => {
     const f = documentFixture(),
         first = await f.docs.create('geojson', 'First', geo('0 0 a\n'));
     const target = f.docs.captureTarget()!;
-    const second = await f.docs.create('geojson', 'Second', geo('1 1 b\n'));
+    const second = await saveAndSwitch(f.docs, f.docs.create('geojson', 'Second', geo('1 1 b\n')));
     expect(first.saved).toBe(true);
     expect(f.docs.activeId).toBe(second.mapId);
     expect(() => f.docs.assertTarget({...target, revision: 0})).toThrow();
@@ -2257,7 +2297,7 @@ it('rejects stale document targets after automatic save and switching', async ()
     expect(await f.service.rows(second.mapId, 0, 5)).toHaveLength(1);
 });
 
-it('keeps the active document and continuation when automatic save fails', async () => {
+it('keeps the active document and continuation when a switch save fails', async () => {
     const f = toolFixture();
     f.tools.start();
     await vi.waitFor(() => expect(f.tools.preparing).toBe(false));
@@ -2270,13 +2310,19 @@ it('keeps the active document and continuation when automatic save fails', async
     const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
         throw new DOMException('Full', 'QuotaExceededError');
     });
-    await expect(f.docs.openTray(second.mapId)).rejects.toThrow();
+    const switching = f.docs.openTray(second.mapId);
+    await vi.waitFor(() => expect(f.docs.closeDialog).toBe(true));
+    await f.docs.saveWorkspace();
+    f.docs.saveName = 'First';
+    expect(await f.docs.confirmSave()).toBe(false);
+    f.docs.cancelSave();
+    await expect(switching).rejects.toThrow();
     expect(f.docs.activeId).toBe(first.mapId);
     expect(f.tools.points).toHaveLength(2);
     expect(f.tools.active).toBe(true);
     expect(f.editors.hasSession(second.sessionId)).toBe(false);
     write.mockRestore();
-    await f.docs.openTray(second.mapId);
+    await saveAndSwitch(f.docs, f.docs.openTray(second.mapId));
     expect(first.saved).toBe(true);
     expect(f.editors.hasSession(first.sessionId)).toBe(false);
 });
@@ -2877,7 +2923,7 @@ describe('Shared drawing helpers and native control rows', () => {
         f.tools.helpers.cancel();
         f.tools.setEditingPopovers(false);
         expect(f.tools.helpers.hasOpen).toBe(false);
-        await f.tools.newDocument();
+        await saveAndSwitch(f.docs, f.tools.newDocument());
         expect(f.owners.drawing.editingPopovers.value).toBe(false);
     });
 
@@ -2968,7 +3014,7 @@ describe('Shared drawing helpers and native control rows', () => {
         expect(fields.pending(first.mapId)).toBe(true);
         expect(fields.hasOpen).toBe(true);
         fields.input(first.mapId, '2', next.revision, next.entries[0], row.fields[0].path, 1, '0.004');
-        await f.docs.selectDocument(second.mapId);
+        await saveAndSwitch(f.docs, f.docs.selectDocument(second.mapId));
         expect(fields.hasOpen).toBe(false);
         expect(f.docs.activeId).toBe(second.mapId);
         expect(
@@ -3642,14 +3688,16 @@ describe('Final drawing workspace contracts', () => {
         await f.docs.history('redo');
         expect(doc.draft).toBe(before);
     });
-    it('keeps fresh recovery on close and releases saved editing ownership after discard', async () => {
+    it('prompts on close for fresh work and releases saved editing ownership after discard', async () => {
         const f = toolFixture();
         await f.tools.select('point');
         f.input.click(f.view, [1, 2]);
         await f.tools.pause();
         const doc = f.docs.activeDocument!;
-        await f.docs.releaseWorkspace();
-        expect(f.tools.visible).toBe(false);
+        await f.tools.close();
+        expect(f.docs.closeDialog).toBe(true);
+        f.docs.cancelSave();
+        expect(f.tools.visible).toBe(true);
         expect(f.docs.activeDocument).toBe(doc);
         expect(doc.saved).toBe(false);
         await f.tools.openDocument(doc.mapId);
@@ -3683,4 +3731,43 @@ it('keeps the object when a tray deletion is cancelled at the raw-editor boundar
     await tray.remove({key: 'cancel', index: 0, mapId: doc.mapId, name: doc.name, row});
     expect(doc.draft).toBe(before);
     expect(await f.service.rows(doc.mapId, 0, 2)).toHaveLength(1);
+});
+
+it('uses the clicked height grip instead of the selected or last vertex', async () => {
+    const f = toolFixture();
+    f.owners.viewSettings.mode2dState.next(0, false);
+    await f.tools.select('polyline');
+    f.input.click(f.view, [11, 48, 125]);
+    f.input.click(f.view, [11.001, 48, 130]);
+    await vi.waitFor(() => expect(f.tools.pendingUpdates).toBe(false));
+    const config = f.input.configuration(f.view)!;
+    expect(config.heightHandles).toBe(true);
+    const first = config.handles.find(h => h.path === '/erdblick:drawing/points/0')!;
+    expect(f.input.down(f.view, first.position, false, {...first, kind: 'height'})).toBe(true);
+    f.tools.previewHeight(160);
+    await f.tools.applyHeightEdit();
+    expect(f.tools.points.map(point => point[2])).toEqual([160, 130]);
+    f.owners.viewSettings.mode2dState.next(0, true);
+    expect(f.input.configuration(f.view)?.heightHandles).toBe(false);
+});
+
+it('keeps NDS input local until applied and never quantizes the other axes', async () => {
+    const f = toolFixture();
+    const doc = await f.docs.create('geojson', 'Coordinates', geo('1.000000001 2.000000002 here'), true);
+    const fields = f.tools.helpers;
+    const page = await f.service.controls(doc.mapId, {id: '1'});
+    const row = page.entries[0], field = row.fields[0];
+    const values = () => fields.values(doc.mapId, '1', row, field.path);
+    const input = (value: string) => fields.input(doc.mapId, '1', page.revision, row, field.path, 0, value);
+    fields.setCoordinateMode('NDS');
+    expect(values()[0]).toBe(String(Math.floor(Number(field.values[0]) * 2**32 / 360)));
+    input('2147483648');
+    expect(fields.draftError).toContain('NDS');
+    input('-12345678');
+    fields.setCoordinateMode('WGS');
+    expect(values()[0]).toBe(String(-12345678 * 360 / 2**32));
+    expect(values().slice(1)).toEqual(field.values.slice(1));
+    expect(fields.draftError).toBe('');
+    await fields.apply();
+    expect(JSON.parse(doc.draft).features[0].geometry.coordinates[1]).toBe(2.000000002);
 });

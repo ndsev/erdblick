@@ -38,7 +38,6 @@
                 @for (item of visibleModes; track item.id) {
                     <button
                         type="button"
-                        [class.selected]="selectedMode === item.id"
                         [disabled]="busy"
                         [attr.data-focus]="item.id"
                         [tabindex]="focusKey === item.id ? 0 : -1"
@@ -68,7 +67,6 @@
                     type="button"
                     data-focus="measure"
                     [tabindex]="focusKey === 'measure' ? 0 : -1"
-                    [class.selected]="tools.measurementEnabled"
                     [attr.aria-pressed]="tools.measurementEnabled"
                     [disabled]="busy"
                     aria-label="Measurements"
@@ -94,7 +92,6 @@
                     type="button"
                     data-focus="snap"
                     [tabindex]="focusKey === 'snap' ? 0 : -1"
-                    [class.selected]="tools.snapGeometry"
                     [attr.aria-pressed]="tools.snapGeometry"
                     aria-label="Snap to geometry"
                     [pTooltip]="tools.snapGeometry ? 'Snap on · map geometry' : 'Snap off · map geometry'"
@@ -153,7 +150,7 @@
                         <button type="button" data-focus="delete" [tabindex]="focusKey === 'delete' ? 0 : -1"
                             aria-label="Delete selected vertex" pTooltip="Delete selected vertex" [disabled]="busy"
                             (click)="tools.deleteSelectedVertex()">
-                            <span class="material-symbols-outlined" aria-hidden="true">remove_location</span>
+                            <span class="material-symbols-outlined" aria-hidden="true">ink_eraser</span>
                         </button>
                     }
                     @if (tools.editing.object.feature['erdblick:drawing']?.kind === 'polyline') {

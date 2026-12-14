@@ -1,7 +1,10 @@
+import {Wgs84} from '@ndsev/ndslive-math';
+import {ndsCoordinatesFromWgs84} from '../coordinates/nds-coordinate.util';
 import {Subject, Subscription} from 'rxjs';
 import type {DrawingDocumentsService} from './drawing-documents.service';
 import type {
     DrawingControlPage,
+    DrawingMeasurementTag,
     DrawingControlRow,
     DrawingHandle,
     DrawingObjectEdit,
@@ -31,14 +34,13 @@ export interface DrawingHelper {
     nextOffset: number | null;
     kind: string;
     title: string;
-    name?: string;
     anchor?: DrawingPosition;
     error: string;
     loading: boolean;
     signature: string;
     generation: number;
     previousOffsets: number[];
-    measurementTags: string[];
+    measurementTags: DrawingMeasurementTag[];
     measurementWarnings: string[];
 }
 
@@ -50,6 +52,7 @@ interface FieldDraft {
     revision: number;
     row: DrawingControlRow;
     values: Record<string, string[]>;
+    nds: Record<string, string[]>;
     deltas: Record<string, string>;
     text?: string;
     error: string;
@@ -175,7 +178,7 @@ export class DrawingHelpersController {
             kind: '',
             title:
                 target.kind === 'object'
-                    ? 'Object'
+                    ? 'Drawing'
                     : target.kind === 'annotation'
                       ? 'Label'
                       : target.kind === 'segment'
@@ -243,7 +246,7 @@ export class DrawingHelpersController {
     /** One writer prevents a pointer drag from overwriting an unfinished typed coordinate. */
     guardGesture(): boolean {
         if (!this.draft && !this.applying) return true;
-        this.documents.notify('fields', 'Apply or reset the pending fields before dragging.');
+        this.documents.notify('fields', 'Apply or reset the pending fields before dragging.', 'warning');
         return false;
     }
 
@@ -255,14 +258,14 @@ export class DrawingHelpersController {
         row: DrawingControlRow
     ): FieldDraft | undefined {
         if (this.applying || this.provisional) {
-            this.documents.notify('fields', 'Finish the active drag before typing coordinates.');
+            this.documents.notify('fields', 'Finish the active drag before typing coordinates.', 'warning');
             return;
         }
         if (
             this.draft &&
             (this.draft.mapId !== mapId || this.draft.objectId !== objectId || this.draft.path !== row.path)
         ) {
-            this.documents.notify('fields', 'Apply or reset the other pending fields first.');
+            this.documents.notify('fields', 'Apply or reset the other pending fields first.', 'warning');
             return;
         }
         if (!this.draft) {
@@ -274,6 +277,7 @@ export class DrawingHelpersController {
                 row,
                 values: Object.fromEntries(row.fields.map(field => [field.path, [...field.values]])),
                 deltas: {},
+                nds: {},
                 text: row.text,
                 error: '',
                 stale: false
@@ -281,6 +285,16 @@ export class DrawingHelpersController {
             this.documents.changed.next();
         }
         return this.draft;
+    }
+
+    /** Display mode belongs to the helper owner. Only an edited axis is quantized. */
+    readonly coordinateModes = ['WGS', 'NDS'];
+    coordinateMode: 'WGS' | 'NDS' = 'WGS';
+    setCoordinateMode(mode: 'WGS' | 'NDS'): void {
+        if (this.draft?.error || !mode) return;
+        this.coordinateMode = mode;
+        if (this.draft) this.draft.nds = {};
+        this.changed.next();
     }
 
     /** Update a numeric lexeme locally; intermediate input never reaches native geometry. */
@@ -295,7 +309,11 @@ export class DrawingHelpersController {
     ): void {
         const draft = this.begin(mapId, objectId, revision, row);
         if (!draft) return;
-        draft.values[path][axis] = value;
+        if (axis < 2 && this.coordinateMode === 'NDS') {
+            (draft.nds[path] ??= [])[axis] = value;
+            const degrees = Wgs84.fromNdsCoordinates(axis === 0 ? Number(value) : 0, axis === 1 ? Number(value) : 0);
+            draft.values[path][axis] = String(axis === 0 ? degrees.longitude() : degrees.latitude());
+        } else draft.values[path][axis] = value;
         draft.error = this.validate(draft);
         this.changed.next();
     }
@@ -342,6 +360,14 @@ export class DrawingHelpersController {
 
     /** Give duplicate field components the same draft or immediate drag position. */
     values(mapId: string, objectId: string, row: DrawingControlRow, path: string): readonly string[] {
+        const values = this.wgsValues(mapId, objectId, row, path);
+        if (this.coordinateMode === 'WGS' || values.length < 2) return values;
+        const nds = ndsCoordinatesFromWgs84(Number(values[0]), Number(values[1]));
+        const input = this.isDirty(mapId, objectId, row) ? this.draft?.nds[path] : undefined;
+        return [input?.[0] ?? String(nds[0]), input?.[1] ?? String(nds[1]), ...values.slice(2)];
+    }
+
+    private wgsValues(mapId: string, objectId: string, row: DrawingControlRow, path: string): readonly string[] {
         if (this.draft?.mapId === mapId && this.draft.objectId === objectId && this.draft.path === row.path)
             return this.draft.values[path] ?? [];
         const live = this.provisional;
@@ -375,6 +401,11 @@ export class DrawingHelpersController {
     /** Check syntax/ranges locally while retaining native validation as the acceptance boundary. */
     private validate(draft: FieldDraft): string {
         if (draft.stale) return 'This object changed. Reset these fields before editing the new revision.';
+        for (const pair of Object.values(draft.nds)) {
+            if (pair.some((text, axis) => !/^-?\d+$/.test(text) ||
+                Number(text) < -(2 ** (31 - axis)) || Number(text) >= 2 ** (31 - axis)))
+                return 'Enter a signed 32-bit NDS X and a signed 31-bit NDS Y.';
+        }
         if (Object.values(draft.deltas).some(value => !value.trim() || !Number.isFinite(Number(value))))
             return 'Enter a finite altitude change.';
         for (const values of Object.values(draft.values)) {
@@ -445,7 +476,7 @@ export class DrawingHelpersController {
             await this.apply();
         } catch (error) {
             if (this.draft) this.draft.error = String(error);
-            this.documents.notify('fields', String(error));
+            this.documents.notify('fields', error);
             this.changed.next();
         }
     }
@@ -471,7 +502,7 @@ export class DrawingHelpersController {
         try {
             await this.documents.objectEdit(doc, [operation], revision, true);
         } catch (error) {
-            this.documents.notify('fields', String(error));
+            this.documents.notify('fields', error);
         }
     }
 
@@ -548,7 +579,6 @@ export class DrawingHelpersController {
             helper.revision = page.revision;
             helper.nextOffset = page.nextOffset;
             helper.kind = page.kind;
-            helper.name = page.name;
             helper.measurementTags = page.measurementTags ?? [];
             helper.measurementWarnings = page.measurementWarnings ?? [];
             const row = page.entries[0];
@@ -557,7 +587,13 @@ export class DrawingHelpersController {
                     ? (helper.anchor ?? row?.position)
                     : (row?.targets.find(target => target.path === helper.target.path)?.position ??
                       row?.position);
-            if (helper.target.kind !== 'object' && row) helper.title = row.label;
+            const type = page.kind === 'ordinary' ? page.geometryType || 'Geometry' : page.kind;
+            // The default description written by the placement tool is the lowercase kind.
+            const name = page.name !== type ? page.name : undefined;
+            if (page.kind === 'annotation') helper.title = row?.text || name || 'Label';
+            else if (helper.target.kind === 'object')
+                helper.title = name || type.charAt(0).toUpperCase() + type.slice(1);
+            else if (row) helper.title = row.label;
         } catch (error) {
             if (generation === helper.generation) helper.error = String(error);
         } finally {

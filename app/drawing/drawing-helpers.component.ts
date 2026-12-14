@@ -166,7 +166,7 @@ export class DrawingHelpersComponent implements AfterViewInit,OnDestroy {
 
     /** Header movement affects only this card's offset, never its geometry or form draft. */
     beginDrag(event:PointerEvent,card:HelperCard):void {
-        if((event.target as HTMLElement).closest('button,input,textarea')||
+        if((event.target as HTMLElement).closest('button,input,textarea,p-selectbutton')||
             !this.dragController.begin(event,event.currentTarget as HTMLElement,card))return;
         this.focusPending='';
         this.dragging={card,offset:card.manualOffset,left:card.left,top:card.top};

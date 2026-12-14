@@ -1,10 +1,12 @@
 import {
     chooseDrawingMapAction,
     drawingAction,
+    drawingScreenPosition,
     expectDrawingPoints,
     expectDrawingStroke,
     openDrawingEditor,
     readDrawingFeature,
+    saveOutgoingDrawing,
     setMapScalePreference,
     startDrawing
 } from '../utils/drawing-helpers';
@@ -130,6 +132,8 @@ test('draws before naming, saves one document, restores it, drags an annotation 
     const rows = await action(page, 'objects', {mapId: docs[0].mapId});
     const id = rows.rows.find((row: any) => row.description === 'Über <b>plain text</b>').id;
     const row = tray.locator('.tray-row').filter({hasText: 'Über <b>plain text</b>'});
+    const labelButton = row.getByRole('button', {name: 'Über <b>plain text</b>', exact: true});
+    await expect(labelButton.locator('.material-symbols-outlined[aria-hidden="true"]')).toHaveText('text_fields');
     await row.getByRole('button', {name: 'Edit object in map', exact: true}).click();
     const before = await action(page, 'read', {mapId: docs[0].mapId, objectId: id});
     await page.mouse.move(label.x, label.y);
@@ -818,7 +822,7 @@ test('pages a large single geometry with bounded replies and exact integer prope
     });
 });
 
-test('automatically saves the previous drawing, keeps a flat tray and centers an imported object with Default color', async ({
+test('prompts before leaving the previous drawing, keeps a flat tray and centers an imported object with Default color', async ({
     page
 }) => {
     await start(page);
@@ -846,6 +850,7 @@ test('automatically saves the previous drawing, keeps a flat tray and centers an
             )
         });
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
+    await saveOutgoingDrawing(page, 'First drawing');
     await expect(editor).toHaveCount(1);
     await expect(editor.getByTestId('drawing-save').getByRole('button')).toBeDisabled();
     const state = await action(page, 'list'),
@@ -855,7 +860,7 @@ test('automatically saves the previous drawing, keeps a flat tray and centers an
         saved: true,
         dirty: false
     });
-    expect(state.documents.find((doc: any) => doc.mapId === previous).name).toMatch(/^Drawing \d+\.geojson$/);
+    expect(state.documents.find((doc: any) => doc.mapId === previous).name).toBe('First drawing');
     await editor.getByRole('button', {name: 'Open document in Objects tray', exact: true}).click();
     await editor.getByTestId('surface-close-button').click();
     await expect(tray.locator('.tray-row')).toHaveCount(1);
@@ -948,6 +953,10 @@ test('reads independent ground and physical measurements in two views without ch
 test('aligns elevated strokes with XYZ controls when the first object is in another region', async ({
     page
 }, info) => {
+    const sceneErrors: string[] = [];
+    page.on('console', message => {
+        if (message.text().includes('GPU scene has already been destroyed')) sceneErrors.push(message.text());
+    });
     await start(page);
     const {mapId, revision} = (await action(page, 'list')).activeTarget;
     await page.evaluate(() => {
@@ -996,4 +1005,32 @@ test('aligns elevated strokes with XYZ controls when the first object is in anot
     await action(page, 'presentation', {action: 'dismiss', viewId: '0'});
     await page.mouse.move(0, 0);
     await expectDrawingStroke(page, points, info.outputPath('elevated-stroke.png'));
+
+    // Right-clicking a local hit must use the same editor as left click.
+    const [lon, lat, z] = points[0];
+    const vertex = await drawingScreenPosition(page, points[0]);
+    await page.mouse.click(vertex.x, vertex.y, {button: 'right'});
+    const menu = page.locator('[data-automationid^="edit-drawing-"]');
+    await expect(menu).toBeVisible({timeout: 10000});
+    await expect(page.locator('[data-automationid^="inspect-picked-feature-"]')).toHaveCount(0);
+    await menu.click();
+    await expect(page.getByTestId('drawing-helper')).toBeVisible({timeout: 10000});
+    await expect(page.getByTestId('inspection-panel')).toHaveCount(0);
+    await action(page, 'presentation', {action: 'dismiss', viewId: '0'});
+
+    // Drag the first vertex without selecting it. The last vertex must stay put.
+    const raised = await drawingScreenPosition(page, [lon, lat, z + 10]);
+    const scale = 32 / Math.hypot(raised.x - vertex.x, raised.y - vertex.y);
+    const grip = await drawingScreenPosition(page, [lon, lat, z + 10 * scale]);
+    await page.mouse.move(grip.x, grip.y);
+    await page.mouse.down();
+    await page.mouse.move(grip.x, grip.y - 20, {steps: 6});
+    await page.mouse.up();
+    await expect(async () => {
+        const updated = (await readDrawingFeature(page, mapId, listing.rows[1].id))['erdblick:drawing'].points;
+        expect(updated[0][2]).toBeGreaterThan(z);
+        expect(updated[0].slice(0, 2)).toEqual([lon, lat]);
+        expect(updated.slice(1)).toEqual(points.slice(1));
+    }).toPass({timeout: 10000});
+    expect(sceneErrors).toEqual([]);
 });

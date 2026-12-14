@@ -23,14 +23,12 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
         >
             <header>
                 <button
-                    pButton
                     type="button"
-                    [text]="true"
                     [attr.aria-expanded]="!collapsed"
                     aria-label="Toggle Objects tray"
                     (click)="toggle()"
                 >
-                    <i [class]="collapsed ? 'pi pi-chevron-right' : 'pi pi-chevron-down'"></i>
+                    <span aria-hidden="true" class="material-symbols-outlined">{{collapsed ? 'keyboard_arrow_right' : 'keyboard_arrow_down'}}</span>
                 </button>
                 <div class="tray-title">
                     @if (titleDraft; as draft) {
@@ -47,55 +45,49 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                         <strong data-testid="drawing-document-title" [title]="documentName">{{documentName}}</strong>
                         <button
                             #renameButton
-                            pButton
                             type="button"
-                            [text]="true"
-                            icon="pi pi-pencil"
                             aria-label="Rename document"
                             pTooltip="Rename document"
                             [disabled]="!documents.activeDocument || !!documents.workspaceBusy"
                             (click)="renameDocument()"
-                        ></button>
+                        >
+                            <span aria-hidden="true" class="material-symbols-outlined">edit</span>
+                        </button>
                         <small [attr.aria-label]="objectCount + ' objects'">{{objectCount}}</small>
                     }
                 </div>
                 <button
-                    pButton
                     type="button"
-                    [text]="true"
-                    icon="pi pi-search"
                     aria-label="Find drawing objects"
                     [attr.aria-expanded]="filterVisible"
                     (click)="toggleFilter()"
-                ></button>
+                >
+                    <span aria-hidden="true" class="material-symbols-outlined">search</span>
+                </button>
                 <button
-                    pButton
                     type="button"
-                    [text]="true"
-                    icon="pi pi-undo"
                     aria-label="Undo drawing edit"
                     [disabled]="!documents.canHistory('undo')"
                     (click)="history('undo')"
-                ></button>
+                >
+                    <span aria-hidden="true" class="material-symbols-outlined">undo</span>
+                </button>
                 <button
-                    pButton
                     type="button"
-                    [text]="true"
                     aria-label="Redo drawing edit"
                     [disabled]="!documents.canHistory('redo')"
                     (click)="history('redo')"
                 >
-                    <i class="pi pi-undo" style="transform:scaleX(-1)" aria-hidden="true"></i>
+                    <span aria-hidden="true" class="material-symbols-outlined">redo</span>
                 </button>
                 <button
-                    pButton
                     type="button"
-                    [text]="true"
-                    icon="pi pi-save"
                     aria-label="Save document"
                     [disabled]="!!documents.workspaceBusy || !documents.activeId"
                     (click)="save()"
-                ></button>
+                >
+                    <span aria-hidden="true" class="material-symbols-outlined">save</span>
+                </button>
             </header>
             @if (!collapsed) {
                 <div class="tray-body">
@@ -157,8 +149,8 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                                                 (click)="choose(item)"
                                                 (dblclick)="rename(item)"
                                             >
-                                                <i [class]="icon(item.row)" aria-hidden="true"></i>
-                                                <span>{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span>
+                                                <span aria-hidden="true" class="material-symbols-outlined">{{icon(item.row)}}</span>
+                                                <span class="row-label">{{item.row.description || item.row.geometryType || 'Empty geometry'}}</span>
                                             </button>
                                         }
                                         <button
@@ -167,7 +159,7 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                                             title="Center object"
                                             (click)="center(item)"
                                         >
-                                            <span class="material-symbols-outlined" aria-hidden="true">center_focus_strong</span>
+                                            <span aria-hidden="true" class="material-symbols-outlined">center_focus_strong</span>
                                         </button>
                                         <button
                                             type="button"
@@ -175,20 +167,17 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                                             [attr.aria-label]="item.row.visible === false ? 'Show object' : 'Hide object'"
                                             (click)="visibility(item)"
                                         >
-                                            <i
-                                                [class]="item.row.visible === false ? 'pi pi-eye-slash' : 'pi pi-eye'"
-                                            ></i>
+                                            <span aria-hidden="true" class="material-symbols-outlined">{{item.row.visible === false ? 'visibility_off' : 'visibility'}}</span>
                                         </button>
                                         <button
                                             type="button"
                                             [disabled]="busy(item.mapId) || !measurementFamily(item.row)"
                                             [attr.aria-pressed]="measurementsShown(item.row)"
-                                            [class.measurements-on]="measurementsShown(item.row)"
                                             [attr.aria-label]="measurementsShown(item.row) ? 'Hide object measurements' : 'Show object measurements'"
                                             title="Object measurements"
                                             (click)="toggleMeasurements(item)"
                                         >
-                                            <span class="material-symbols-outlined" aria-hidden="true">straighten</span>
+                                            <span aria-hidden="true" class="material-symbols-outlined">straighten</span>
                                         </button>
                                         <button
                                             type="button"
@@ -196,7 +185,7 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                                             aria-label="Edit object in map"
                                             (click)="edit(item)"
                                         >
-                                            <i class="pi pi-pencil"></i>
+                                            <span aria-hidden="true" class="material-symbols-outlined">edit</span>
                                         </button>
                                         <button
                                             type="button"
@@ -204,7 +193,7 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                                             aria-label="Delete object"
                                             (click)="remove(item)"
                                         >
-                                            <i class="pi pi-trash"></i>
+                                            <span aria-hidden="true" class="material-symbols-outlined">delete</span>
                                         </button>
                                     </div>
                                 </div>
@@ -306,7 +295,7 @@ export class DrawingTrayComponent implements OnDestroy {
         try {
             this.documents.rename(doc, name);
         } catch (error) {
-            this.documents.notify('rename', String(error));
+            this.documents.notify('rename', error);
         }
     }
 
@@ -409,7 +398,7 @@ export class DrawingTrayComponent implements OnDestroy {
             this.revealed = request;
         } catch (error) {
             if (!this.destroyed && this.documents.trayReveal === request)
-                this.documents.notify('tray-selection', String(error));
+                this.documents.notify('tray-selection', error);
         } finally {
             if (this.revealing === request) this.revealing = undefined;
         }
@@ -486,7 +475,7 @@ export class DrawingTrayComponent implements OnDestroy {
                 if (this.searchRevision !== this.signature + this.query.trim().toLocaleLowerCase())
                     await this.search(serial);
             } catch (error) {
-                this.documents.notify('tray', String(error));
+                this.documents.notify('tray', error);
             }
             if (serial !== this.serial) return;
             const start = Math.max(0, Math.floor((element?.scrollTop ?? 0) / this.rowHeight) - 4);
@@ -516,7 +505,7 @@ export class DrawingTrayComponent implements OnDestroy {
                         row: rows[i]
                     });
             } catch (error) {
-                this.documents.notify('tray', String(error));
+                this.documents.notify('tray', error);
             }
         if (serial !== this.serial) return;
         this.visible = output;
@@ -531,13 +520,11 @@ export class DrawingTrayComponent implements OnDestroy {
     }
     /** Geometry type has an icon while object text remains its accessible name. */
     icon(row: DrawingRow): string {
-        return row.kind === 'annotation'
-            ? 'pi pi-comment'
-            : row.geometryType.includes('Polygon')
-              ? 'pi pi-stop'
-              : row.geometryType.includes('Line')
-                ? 'pi pi-minus'
-                : 'pi pi-map-marker';
+        if (row.kind === 'annotation') return 'text_fields';
+        if (row.kind === 'ellipse') return 'circle';
+        if (row.geometryType.includes('Polygon')) return 'pentagon';
+        if (row.geometryType.includes('Line')) return 'polyline';
+        return 'location_on';
     }
     selected(item: TrayRow): boolean {
         const target = this.documents.selection.primary;
@@ -565,7 +552,7 @@ export class DrawingTrayComponent implements OnDestroy {
             await this.tools.openSelectedHelpers();
             return true;
         } catch (error) {
-            this.documents.notify('tray', String(error));
+            this.documents.notify('tray', error);
             return false;
         }
     }
@@ -585,7 +572,7 @@ export class DrawingTrayComponent implements OnDestroy {
             ]);
             await this.restoreRowFocus(item.index, focus);
         } catch (error) {
-            this.documents.notify('tray', String(error));
+            this.documents.notify('tray', error);
         }
     }
     /** Visibility belongs to the source object and participates in history. */
@@ -597,7 +584,7 @@ export class DrawingTrayComponent implements OnDestroy {
                 {type: 'visibility', id: item.row.id, visible: item.row.visible === false}
             ]);
         } catch (error) {
-            this.documents.notify('tray', String(error));
+            this.documents.notify('tray', error);
         }
     }
     /** Row metadata supplies toggle state without loading every object's geometry or changing defaults. */
@@ -620,7 +607,7 @@ export class DrawingTrayComponent implements OnDestroy {
                 revision
             );
         } catch (error) {
-            this.documents.notify('measurements', String(error));
+            this.documents.notify('measurements', error);
         }
     }
     /** Inline naming uses the shared name property and keeps descriptions/annotation text intact. */
@@ -677,7 +664,7 @@ export class DrawingTrayComponent implements OnDestroy {
                 this.focusRow(draft.key);
             }
         } catch (error) {
-            this.documents.notify('rename-object', String(error));
+            this.documents.notify('rename-object', error);
         } finally {
             draft.busy = false;
             this.cdr.markForCheck();
@@ -696,7 +683,7 @@ export class DrawingTrayComponent implements OnDestroy {
         try {
             await this.tools.fitObject(item.mapId, item.row.id);
         } catch (error) {
-            this.documents.notify('center', String(error));
+            this.documents.notify('center', error);
         }
     }
     /** Keep keyboard focus on a surviving row without stealing focus from a subsequent user action. */
@@ -721,7 +708,7 @@ export class DrawingTrayComponent implements OnDestroy {
         try {
             await this.documents.saveWorkspace();
         } catch (error) {
-            this.documents.notify('save', String(error));
+            this.documents.notify('save', error);
         }
     }
     /** Undo/redo uses the explicitly highlighted document. */
@@ -729,7 +716,7 @@ export class DrawingTrayComponent implements OnDestroy {
         try {
             await this.documents.history(direction);
         } catch (error) {
-            this.documents.notify('history', String(error));
+            this.documents.notify('history', error);
         }
     }
     /** Persist only user-chosen dimensions, never source or viewport state. */

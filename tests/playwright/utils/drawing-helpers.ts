@@ -8,11 +8,20 @@ export function expectDrawingPoints(page: Page, count: number) {
     );
 }
 
+/** Resolve the outgoing document before a UI switch. */
+export async function saveOutgoingDrawing(page: Page, name: string) {
+    await page.getByRole('dialog', {name: 'Unsaved drawing'}).getByRole('button', {name: 'Save', exact: true}).click();
+    await page.locator('#drawing-save-name').fill(name);
+    await page.getByTestId('drawing-save-confirm').click();
+    await expect(page.locator('#drawing-save-name')).toHaveCount(0);
+}
+
 /** Create an independent document through File, then optionally enable its measurement defaults. */
-export async function startDrawing(page:Page,measurements=false):Promise<void>{
+export async function startDrawing(page:Page,measurements=false, outgoingName?:string):Promise<void>{
     const previous=(await drawingAction(page,'list')).activeId;
     const menu=await openMainMenu(page,'File');
     await menu.getByRole('menuitem',{name:/New drawing \/ measurement$/}).click();
+    if (outgoingName) await saveOutgoingDrawing(page, outgoingName);
     await expect.poll(async()=>(await drawingAction(page,'list')).activeId).not.toBe(previous);
     const toolbar=page.getByTestId('drawing-toolbar');
     await expect(toolbar.getByRole('button',{name:'Finish drawing',exact:true})).toBeVisible();

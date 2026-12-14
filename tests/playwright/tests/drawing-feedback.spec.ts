@@ -52,6 +52,8 @@ test('anchors toolbar settings and persists the scale beside mirrored projection
     await setMapScalePreference(page,0,true);
     const scale=page.getByTestId('map-scale');await expect(scale).toBeVisible();
     const control=page.getByTestId('scene-mode-toggle').first();
+    const switchHeight = (await control.locator('.p-selectbutton').boundingBox())!.height;
+    expect(Math.abs((await scale.boundingBox())!.height - switchHeight)).toBeLessThan(1);
     expect((await scale.boundingBox())!.x+(await scale.boundingBox())!.width).toBeLessThan((await control.boundingBox())!.x);
     await expect(page.getByRole('button',{name:'Map scale',exact:true})).toHaveCount(0);
     await page.reload();await waitForAppReady(page);await expect(scale).toBeVisible();

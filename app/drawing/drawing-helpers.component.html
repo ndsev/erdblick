@@ -14,7 +14,7 @@
         role="dialog"
         aria-modal="false"
         tabindex="-1"
-        [attr.aria-label]="card.helper ? (card.helper.name ? card.helper.name + ' · ' : '') + card.helper.title : 'Add annotation'"
+        [attr.aria-label]="card.helper?.title || 'Add annotation'"
         [attr.data-helper-key]="card.key"
         [attr.data-testid]="card.helper ? 'drawing-helper' : 'drawing-annotation-popover'"
         [style.left.px]="card.left"
@@ -37,11 +37,16 @@
         >
             <div class="helper-title">
                 <strong>{{card.helper?.title || 'Add annotation'}}</strong>
-                @if (card.helper?.name) {
-                    <small>{{card.helper?.name}}</small>
-                }
             </div>
             @if (card.helper) {
+                <p-selectButton
+                    ariaLabel="Coordinate system"
+                    [options]="tools.helpers.coordinateModes"
+                    [ngModel]="tools.helpers.coordinateMode"
+                    [allowEmpty]="false"
+                    [disabled]="!!tools.helpers.draftError"
+                    (ngModelChange)="tools.helpers.setCoordinateMode($event)"
+                />
                 <button
                     pButton
                     type="button"
@@ -50,7 +55,7 @@
                     pTooltip="Center object"
                     (click)="center(card)"
                 >
-                    <i class="pi pi-map-marker" aria-hidden="true"></i>
+                    <span class="material-symbols-outlined" aria-hidden="true">center_focus_strong</span>
                 </button>
             }
             <button
@@ -71,9 +76,7 @@
             @if (card.helper; as helper) {
                 <p class="helper-hint">{{tools.space === '2d' ? 'Altitude is stored; the 2D view ignores it.' : 'Altitude above the WGS84 ellipsoid.'}}</p>
                 <div class="helper-measurements" data-testid="drawing-object-metrics">
-                    @for (value of helper.measurementTags; track $index) {
-                        <p-tag [value]="value" />
-                    }
+                    <drawing-measurement-tags [tags]="helper.measurementTags" />
                 </div>
                 @for (warning of helper.measurementWarnings; track $index) {
                     <p class="helper-hint" role="status">{{warning}}</p>

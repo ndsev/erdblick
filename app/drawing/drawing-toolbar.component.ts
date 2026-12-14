@@ -203,7 +203,7 @@ export class DrawingToolbarComponent implements OnDestroy {
             this.tools.setEditingPopovers(!this.tools.state.editingPopovers.value);
             this.options?.hide();
         } catch (error) {
-            this.documents.notify('fields', String(error));
+            this.documents.notify('fields', error);
         }
     }
     /** Explicit raw editing uses the same quiescence and field validation as the tray. */
@@ -211,7 +211,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         try {
             await this.documents.open(this.documents.activeId);
         } catch (error) {
-            this.documents.notify('editor', String(error));
+            this.documents.notify('editor', error);
         }
     }
     /** Report domain failures while preserving the current object and input owner. */
@@ -220,7 +220,7 @@ export class DrawingToolbarComponent implements OnDestroy {
             if (!(await this.documents.leaveEditor(true))) return;
             await this.tools.configureMeasurements(value, unit);
         } catch (error) {
-            this.documents.notify('measurements', String(error));
+            this.documents.notify('measurements', error);
         }
     }
     /** Checkbox choices remain configured while the master display toggle is off. */
@@ -239,7 +239,7 @@ export class DrawingToolbarComponent implements OnDestroy {
             if (action === 'new') await this.tools.newDrawing();
             else await this.tools.clear();
         } catch (error) {
-            this.documents.notify('tool', String(error));
+            this.documents.notify('tool', error);
         }
     }
     /** Report failed tool transitions without an unhandled event promise. */
@@ -247,7 +247,7 @@ export class DrawingToolbarComponent implements OnDestroy {
         try {
             await this.tools.select(mode);
         } catch (error) {
-            this.documents.notify('tool', String(error));
+            this.documents.notify('tool', error);
         }
     }
     /** Snap is independent of the held Shift angle constraint. */
@@ -271,14 +271,14 @@ export class DrawingToolbarComponent implements OnDestroy {
     colorText(event: Event): void {
         const value = (event.target as HTMLInputElement).value;
         if (/^#[0-9a-f]{6}$/i.test(value)) this.tools.setColor(value);
-        else this.documents.notify('color', 'Enter a six-digit color such as #2266cc.');
+        else this.documents.notify('color', 'Enter a six-digit color such as #2266cc.', 'warning');
     }
     /** Read-only selection enters editing through the same helper path as Enter. */
     async editSelection(): Promise<void> {
         try {
             await this.tools.openSelectedHelpers();
         } catch (error) {
-            this.documents.notify('tool', String(error));
+            this.documents.notify('tool', error);
         }
     }
     /** Return focus from the options popover to its invoking control. */

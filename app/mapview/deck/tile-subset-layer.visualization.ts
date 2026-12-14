@@ -577,8 +577,8 @@ export class TileSubsetLayerVisualization {
         };
     }
 
-    /** Rebind to a recreated GPU scene without bypassing controller backpressure. */
-    reattach(sceneHandle: IRenderSceneHandle): void {
+    /** Invalidate pending render work on detach and replay through the controller on attach. */
+    reattach(sceneHandle: IRenderSceneHandle | null): void {
         if (this.sceneHandle !== sceneHandle) {
             this.sceneRevision += 1;
         }

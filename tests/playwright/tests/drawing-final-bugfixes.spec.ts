@@ -34,6 +34,31 @@ for(const removedIndex of [0,1])test(`continues placement and selection after re
     await page.screenshot({path:test.info().outputPath('focused-drawing.png')});
 });
 
+test('drops an empty first draft and lets the user discard a nonempty one when switching', async ({page}) => {
+    await navigateToStateSnapshotRoot(page);
+    await startDrawing(page);
+    const toolbar = page.getByTestId('drawing-toolbar');
+    const target = async () => (await action(page, 'list')).activeTarget;
+    await action(page, 'tool', {action: 'point', target: await target(), position: [11, 48, 0]});
+    await toolbar.getByRole('button', {name: 'Close drawing toolbar'}).click();
+    await expect(toolbar).toHaveCount(0);
+    await expect.poll(async () => (await action(page, 'list')).total).toBe(0);
+    await startDrawing(page);
+    const previous = (await target()).mapId;
+    for (const x of [11, 11.001])
+        await action(page, 'tool', {action: 'point', target: await target(), position: [x, 48, 0]});
+    await toolbar.getByTestId('drawing-options-toggle').click();
+    await page.getByRole('menuitem', {name: 'New drawing / measurement', exact: true}).click();
+    const dialog = page.getByRole('dialog', {name: 'Unsaved drawing'});
+    await dialog.getByRole('button', {name: 'Discard', exact: true}).click();
+    await expect.poll(async () => (await action(page, 'list')).activeId).not.toBe(previous);
+    await expect(toolbar).toBeVisible();
+    const list = await action(page, 'list');
+    expect(list.total).toBe(1);
+    expect(list.documents[0].saved).toBe(false);
+    expect(list.activeId).toBe(list.documents[0].mapId);
+});
+
 test('keeps fresh drawing on raw-editor discard and releases a saved document after close/discard',async({page})=>{
     await navigateToStateSnapshotRoot(page);await startDrawing(page);
     const canvas=page.locator('map-view canvas').first(),bounds=(await canvas.boundingBox())!;
@@ -47,7 +72,9 @@ test('keeps fresh drawing on raw-editor discard and releases a saved document af
     expect((await action(page,'editor',{action:'read',target:await target()})).editorDirty).toBe(false);
     await action(page,'editor',{action:'close',target:await target(),decision:'discard'});await expect(editor).toHaveCount(0);
     expect(await feature(page,mapId,row.id)).toEqual(before);
-    const bar=page.getByTestId('drawing-toolbar');await bar.getByRole('button',{name:'Close drawing toolbar'}).click();await expect(bar).toHaveCount(0);
+    const bar=page.getByTestId('drawing-toolbar');await bar.getByRole('button',{name:'Close drawing toolbar'}).click();
+    await page.getByRole('button',{name:'Keep drawing',exact:true}).click();
+    await expect(bar).toBeVisible();
     expect((await action(page,'list')).documents[0].saved).toBe(false);
     await action(page,'workspace',{action:'open',target:await target(),mapId});
     await action(page,'workspace',{action:'save',target:await target(),name:'Saved drawing'});
@@ -71,14 +98,17 @@ test('shows a fixed measurement menu and native tags, replacing helpers on the f
     const {mapId,revision}=await target(),row=(await action(page,'objects',{mapId})).rows[0];
     await action(page,'presentation',{action:'select',viewId:'0',mapId,objectId:row.id,revision});
     const helper=page.getByTestId('drawing-helper');await expect(helper).toHaveCount(1);
-    const totals = helper.locator('p-tag');
-    await expect(totals).toHaveText(['3D total 100.00 m', '2D total 0.00 m']);
+    const totals = helper.getByTestId('drawing-object-metrics').locator('p-tag');
+    await expect(helper.locator('header strong')).toHaveText('Polyline');
+    await expect(totals).toHaveText([/3D total\s*100.00 m/, /2D total\s*0.00 m/]);
+    const edge = helper.locator('[data-control-path="segment/0"] p-tag');
+    await expect(edge).toHaveText([/3D length\s*100.00 m/, /2D length\s*0.00 m/]);
     const bar=page.getByTestId('drawing-toolbar');await bar.getByTestId('drawing-measurements-settings').click();
     const options=page.getByTestId('drawing-measurements-panel');
     for(const text of ['Distances','Angles','Area','Perimeter','2D','3D','Height delta','Add total','Interval markers','Show surface triangles'])await expect(options.getByText(text,{exact:true})).toBeVisible();
     await expect(options.getByRole('checkbox',{name:'Show surface triangles',exact:true})).toBeEnabled();
     await options.getByRole('checkbox',{name:'2D',exact:true}).uncheck();
-    await expect(totals).toHaveText(['3D total 100.00 m']);
+    await expect(totals).toHaveText([/3D total\s*100.00 m/]);
     await options.getByRole('checkbox',{name:'Add total',exact:true}).uncheck();
     await expect(totals).toHaveCount(0);
     await options.getByRole('checkbox',{name:'Add total',exact:true}).check();
@@ -94,9 +124,15 @@ test('shows a fixed measurement menu and native tags, replacing helpers on the f
     await action(page,'presentation',{action:'select',viewId:'0',revision,target:{mapId,objectId:row.id,kind:'vertex',path:'/erdblick:drawing/points/0'}});
     await expect(helper).toHaveCount(1);const altitude=helper.getByRole('textbox',{name:'Altitude (m)',exact:true});
     await expect(altitude).toHaveCount(1);
-    await expect(totals).toHaveText(['3D total 100.00 m']);
+    await expect(totals).toHaveCount(0);
+    await expect(helper.locator('header strong')).toHaveText('Vertex 1');
+    await helper.getByText('NDS', {exact:true}).click();
+    await expect(helper.getByLabel('NDS X')).toHaveValue(String(Math.floor(11 * 2**32 / 360)));
+    await helper.getByLabel('NDS X').fill('123456789');
+    await helper.getByText('WGS', {exact:true}).click();
+    await expect(helper.getByLabel('Longitude (°)')).toHaveValue(String(123456789 * 360 / 2**32));
     await altitude.fill('125');
     await action(page,'tool',{action:'configure',measurements:{ground:true,physical:false}});
-    await expect(totals).toHaveText(['2D total 0.00 m']);
+    await expect(totals).toHaveCount(0);
     await expect(altitude).toHaveValue('125');
 });

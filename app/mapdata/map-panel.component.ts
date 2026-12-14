@@ -968,10 +968,10 @@ export class MapPanelComponent implements OnDestroy {
         }));
     }
 
-    /** Reuse drawing selection and autosave ownership; raw editing remains an explicit action. */
+    /** Reuse drawing selection and document ownership; raw editing remains an explicit action. */
     async editDrawing(mapId: string): Promise<void> {
         try { await this.drawingTools.openDocument(mapId); }
-        catch (error) { this.drawingDocuments.notify('edit', String(error)); }
+        catch (error) { this.drawingDocuments.notify('edit', error); }
     }
 
     /** Preserve the partial-coverage explanation on both presentations of the flag. */

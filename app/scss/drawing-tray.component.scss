@@ -64,11 +64,6 @@ drawing-tray {
     color: var(--p-text-muted-color);
     font-weight: 400;
   }
-  header button {
-    width: 32px;
-    height: 32px;
-    padding: 0.2rem;
-  }
   .tray-add {
     padding: 0.3rem;
   }
@@ -96,21 +91,9 @@ drawing-tray {
     gap: 0.1rem;
     border-bottom: 1px solid var(--p-content-border-color);
   }
-  .tray-row button {
-    background: transparent;
-    color: inherit;
-    border: 0;
-    border-radius: 4px;
-    min-width: 30px;
-    min-height: 30px;
-    padding: 0.3rem;
-    cursor: pointer;
-  }
-  .tray-row button:hover {
-    background: var(--p-content-hover-background);
-  }
   .tray-row .row-main {
     flex: 1;
+    color: inherit;
     display: flex;
     align-items: center;
     gap: 0.4rem;
@@ -124,19 +107,17 @@ drawing-tray {
     height: 30px;
     font-size: inherit;
   }
-  .tray-row .measurements-on {
-    color: var(--p-primary-color);
-  }
-  .tray-row .material-symbols-outlined {
+  .objects-tray .material-symbols-outlined {
+    flex-shrink: 0;
     font-size: 16px;
     vertical-align: middle;
   }
-  .row-main span {
+  .row-main .row-label {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .selected {
+  .tray-row.selected {
     background: var(--p-highlight-background);
     color: var(--p-highlight-color);
   }

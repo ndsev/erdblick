@@ -151,6 +151,11 @@ Json polygonGeometry(Json ring, bool preservePolar = false)
 }
 }
 
+std::string drawingAngleLabel(double degrees)
+{
+    return formatted(degrees, "°", 2);
+}
+
 std::string drawingMeasurementLabel(double value, std::string const& unit, bool area)
 {
     const bool metric = unit == "meters";

@@ -29,13 +29,16 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.edit(first,[{type:'insert',feature:authored('point',[[11,48,3]],{name:'One'})}]);
         expect((await m.call('state')).undo).toBe(true);
         await m.failure('workspace',{action:'save',target:stale},'stale_revision');
-        await m.workspace('close');expect((await m.call('state')).active).toBe(false);await m.workspace('open',{mapId:first});
+        await m.failure('workspace',{action:'close',target:await m.target()},'unsaved_document');
+        expect((await m.call('list')).activeId).toBe(first);
         for(const direction of ['undo','redo']){await m.call('history',{mapId:first,revision:(await m.target()).revision,direction});expect((await m.call('objects',{mapId:first})).total).toBe(direction==='undo'?0:1);}
         await m.workspace('rename',{name:'Renamed'});expect((await m.call('list')).documents[0].name).toBe('Renamed');
         await m.workspace('save');
         await m.workspace('close');expect((await m.call('state')).trayVisible).toBe(false);
         const second=(await m.workspace('new',{name:'Second'})).activeId;expect(second).not.toBe(first);
         await m.edit(second,[{type:'insert',feature:authored('point',[[12,49]])}]);
+        await m.failure('workspace',{action:'select',target:await m.target(),mapId:first},'unsaved_document');
+        await m.workspace('save');
         await m.workspace('select',{mapId:first});
         expect((await m.call('list')).documents.find((d:any)=>d.mapId===second)).toMatchObject({saved:true,dirty:false});
         expect((await m.call('state')).undo).toBe(false);

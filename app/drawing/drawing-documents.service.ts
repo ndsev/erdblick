@@ -64,6 +64,9 @@ export interface DrawingDocument {
     storageTimer?: ReturnType<typeof setTimeout>;
 }
 
+/** Intentional cancellation is not a failed save or import. */
+export class DrawingSwitchCancelled extends Error {}
+
 /** Owns file text, validation, browser saves, and the retained Editor sessions. */
 @Injectable({providedIn: 'root'})
 export class DrawingDocumentsService implements OnDestroy, AppActionContributor {
@@ -98,7 +101,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     exportCompleteGeometry = false;
     exporting = false;
     private exportAbort?: AbortController;
-    private readonly messages = new Map<string, {text: string; ref?: InfoMessageRef}>();
+    private readonly messages = new Map<string, {text: string; severity: string; ref?: InfoMessageRef}>();
     readonly messageActions: Record<string, (() => void | Promise<void>) | undefined> = {};
     readonly documents = new Map<string, DrawingDocument>();
     readonly changed = new Subject<void>();
@@ -110,6 +113,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     private switchTask: Promise<void> = Promise.resolve();
     private switchGeneration = 0;
     private switching = false;
+    get switchingDocument(): boolean { return this.switching; }
     private saveResult?: (saved: boolean) => void;
     private editorCheckpoint?: {
         mapId: string;
@@ -259,7 +263,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         this.changed.next();
     }
 
-    /** New and automation share save-before-switch, hidden recovery and failed-candidate cleanup. */
+    /** A failed or cancelled activation must remove the hidden destination draft. */
     async newDocument(name: string = UNTITLED_DRAWING, signal?: AbortSignal): Promise<DrawingDocument> {
         const next = await this.create('geojson', name, EMPTY_DRAWING, false, {
             openEditor: false,
@@ -303,7 +307,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             this.importVisible = false;
             this.importError = '';
         } catch (error) {
-            this.importError = this.message(error);
+            this.importError = error instanceof DrawingSwitchCancelled ? '' : this.message(error);
         }
         this.notify('import', this.importError);
         this.changed.next();
@@ -370,7 +374,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             });
         if (options.openEditor !== false) {
             try {
-                await this.open(mapId);
+                await this.open(mapId, true);
             } catch (error) {
                 await this.remove(mapId, false);
                 throw error;
@@ -388,7 +392,8 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             'format',
             reply.formatLimited
                 ? 'GeoJSON is too large to expand within the editor limit; its original text was kept.'
-                : ''
+                : '',
+            'warning'
         );
         return reply.text!;
     }
@@ -557,8 +562,13 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     /** Open one retained raw-editor transaction after the map input queue drains. */
-    async open(mapId: string): Promise<void> {
-        await this.selectDocument(mapId);
+    async open(mapId: string, fromImport = false): Promise<void> {
+        try {
+            await this.selectDocument(mapId);
+        } catch (error) {
+            if (!fromImport && error instanceof DrawingSwitchCancelled) return;
+            throw error;
+        }
         const doc = this.documents.get(mapId)!;
         if (this.editorCheckpoint?.mapId !== mapId) {
             await this.fieldEditor?.apply(mapId);
@@ -865,13 +875,13 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         if (bounds && south > north)
             this.notify(
                 doc.mapId + ':projection',
-                'This document lies beyond the Web Mercator viewing limit. Its source coordinates and measurements are preserved.'
+                'This document lies beyond the Web Mercator viewing limit. Its source coordinates and measurements are preserved.', 'warning'
             );
         if (!position) return;
         if (this.sources.sources.get(doc.mapId)?.summary.projectionLimited) {
             this.notify(
                 doc.mapId + ':projection',
-                'Centering the visible portion. Coordinates beyond the Web Mercator latitude limit and their measurements are preserved.'
+                'Centering the visible portion. Coordinates beyond the Web Mercator latitude limit and their measurements are preserved.', 'warning'
             );
         }
         this.views.moveToWgs84PositionTopic.next({targetView, x: position[0], y: position[1]});
@@ -1184,7 +1194,29 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         }
     }
 
-    /** Serialize save-before-switch, retiring stale activations without retaining extra histories. */
+    /** Partial controls alone are not a document. Never drop invalid or unaccepted raw edits. */
+    private emptyDraft(doc: DrawingDocument): boolean {
+        const source = this.sources.sources.get(doc.mapId);
+        return !doc.saved && !!doc.implicit && !doc.error && !doc.busy &&
+            !this.fieldEditor?.pending(doc.mapId) && source?.summary.rowCount === 0 &&
+            doc.draft === source.text && doc.draft.replace(/\s/g, '') === EMPTY_DRAWING.trim();
+    }
+
+    needsDecision(doc: DrawingDocument): boolean {
+        return this.dirty(doc) && !this.emptyDraft(doc);
+    }
+
+    /** Noninteractive commands cannot make a Save/Discard decision for a user. */
+    requireResolvedSwitch(destination?: string): void {
+        const current = this.activeDocument;
+        if (current && current.mapId !== destination && this.needsDecision(current))
+            throw new ViewerActionFailure({
+                code: 'not_available', reason: 'unsaved_document', outcome: 'not_applied',
+                message: 'Save or discard this drawing before switching documents.'
+            });
+    }
+
+    /** Serialize outgoing decisions before handing over the sole editing session. */
     async selectDocument(mapId: string, producer = false): Promise<void> {
         if (!this.documents.has(mapId)) throw new Error('Drawing not found.');
         if (this.editorCheckpoint && this.editorCheckpoint.mapId !== mapId) await this.leaveEditor();
@@ -1208,40 +1240,25 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
                     await this.fieldEditor?.apply(previous.mapId);
                     const resume = await previous.quiesceInput?.();
                     try {
-                        const pristine =
-                            previous.implicit &&
-                            !previous.saved &&
-                            !previous.pendingObject &&
-                            this.sources.sources.get(previous.mapId)?.summary.rowCount === 0 &&
-                            !previous.revision;
-                        if (pristine) await this.remove(previous.mapId, false);
-                        else {
-                            if (this.dirty(previous)) {
-                                const previousName = previous.name;
-                                if (!previous.saved && previous.name === UNTITLED_DRAWING) {
-                                    let serial = 1;
-                                    while (
-                                        [...this.documents.values()].some(
-                                            doc => doc.name === `Drawing ${serial}.geojson`
-                                        )
-                                    )
-                                        ++serial;
-                                    previous.name = `Drawing ${serial}.geojson`;
-                                }
-                                if (!(await this.save(previous))) {
-                                    previous.name = previousName;
-                                    throw new Error(
-                                        previous.storageError ||
-                                            previous.error ||
-                                            'Finish or clear incomplete work before switching documents.'
-                                    );
-                                }
-                                this.sources.rename(previous.mapId, previous.name);
+                        await previous.mutation;
+                        await previous.pending;
+                        if (this.emptyDraft(previous)) {
+                            if (!(await this.discard(previous)))
+                                throw new Error(previous.storageError || 'Could not remove the empty drawing.');
+                        } else {
+                            if (this.needsDecision(previous)) {
+                                const proceed = await new Promise<boolean>(resolve => {
+                                    this.saveResult = resolve;
+                                    this.requestClose();
+                                });
+                                if (!proceed) throw new DrawingSwitchCancelled();
                             }
                             if (generation !== this.switchGeneration)
                                 throw new Error('Document activation was superseded.');
-                            if (!producer) await previous.stopInput?.();
-                            this.detachSession(previous);
+                            if (this.documents.has(previous.mapId)) {
+                                if (!producer) await previous.stopInput?.();
+                                this.detachSession(previous);
+                            }
                         }
                     } catch (error) {
                         resume?.();
@@ -1531,7 +1548,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Closing may discard; hiding or collapsing the tray never destroys current work. */
     requestClose(): boolean {
         if (this.workspaceBusy) return false;
-        if (this.activeDocument?.saved && this.dirty(this.activeDocument)) {
+        if (this.activeDocument && this.needsDecision(this.activeDocument)) {
             this.saveTarget = this.captureTarget(this.activeId);
             this.dialog = 'close';
             this.changed.next();
@@ -1545,7 +1562,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Close a workspace through one domain boundary shared by UI and automation. */
     async releaseWorkspace(doc = this.activeDocument): Promise<void> {
         if (!doc || this.activeDocument !== doc) return;
-        if (doc.saved && this.dirty(doc)) throw new Error('Save or discard this drawing before closing it.');
+        if (this.needsDecision(doc)) throw new Error('Save or discard this drawing before closing it.');
         const closeInput = doc.closeInput;
         await doc.stopInput?.();
         await doc.mutation;
@@ -1553,7 +1570,9 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         this.fieldEditor?.cancel();
         this.selection.clear();
         this.trayVisible = false;
-        if (doc.saved) {
+        if (!doc.saved) {
+            if (!(await this.discard(doc))) return;
+        } else {
             if (!(await this.leaveEditor())) return;
             this.detachSession(doc);
             this.activate('');
@@ -1586,7 +1605,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             if (!(await this.discard(doc))) return false;
             doc.pendingObject = undefined;
             if (this.documents.has(doc.mapId)) this.persist(doc);
-            this.dialog = undefined;
+            this.finishSave();
             this.closeAfterSave = false;
             this.trayVisible = false;
             return true;
@@ -1597,9 +1616,11 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     }
 
     /** Scoped notifications recover when the owning condition clears. */
-    notify(scope: string, text: string): void {
+    notify(scope: string, problem: unknown, severity: 'error' | 'warning' = 'error'): void {
+        if (problem instanceof DrawingSwitchCancelled) return;
+        const text = this.message(problem).replace(/^Error: /, '');
         const previous = this.messages.get(scope);
-        if (previous?.text === text) return;
+        if (previous?.text === text && previous.severity === severity) return;
         previous?.ref?.dismiss();
         this.messages.delete(scope);
         const actionId = 'drawing:' + scope;
@@ -1622,7 +1643,8 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             }
             this.messages.set(scope, {
                 text,
-                ref: this.info?.showWarning(text, {
+                severity,
+                ref: this.info?.[severity === 'error' ? 'showError' : 'showWarning'](text, {
                     scope: actionId,
                     dedupeKey: actionId,
                     life: 'sticky',

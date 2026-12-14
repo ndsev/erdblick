@@ -111,9 +111,13 @@ import {MapViewState} from '../mapview/mapview.state';
                     </div>
                 </form>
             } @else {
-                <p>Save your changes, discard them, or continue drawing.</p>
+                @if (documents.activeDocument?.pendingObject) {
+                    <p>Keep drawing to finish the incomplete object, or discard your changes.</p>
+                } @else {
+                    <p>Save your changes, discard them, or continue drawing.</p>
+                }
                 <div class="drawing-dialog-actions">
-                    <p-button label="Save" [disabled]="!!documents.workspaceBusy" (onClick)="saveAndClose()" />
+                    <p-button label="Save" [disabled]="!!documents.workspaceBusy || !!documents.activeDocument?.pendingObject" (onClick)="saveAndClose()" />
                     <p-button
                         label="Discard"
                         severity="danger"
@@ -183,27 +187,29 @@ export class DrawingWorkspaceComponent implements OnDestroy {
                 if (close) await this.tools.close();
             }
         } catch (error) {
-            this.documents.notify('save', String(error));
+            this.documents.notify('save', error);
         }
     }
     /** Existing documents save in place; only unnamed work needs the naming form. */
     async saveAndClose(): Promise<void> {
-        this.documents.closeAfterSave = true;
+        const close = !this.documents.switchingDocument;
+        this.documents.closeAfterSave = close;
         try {
-            if (await this.documents.saveWorkspace()) {
+            if (await this.documents.saveWorkspace() && close) {
                 this.documents.closeAfterSave = false;
                 await this.tools.close();
             }
         } catch (error) {
-            this.documents.notify('save', String(error));
+            this.documents.notify('save', error);
         }
     }
     /** A failed discard leaves the modal and remaining work available for recovery. */
     async discard(): Promise<void> {
         try {
-            if (await this.documents.discardCurrent()) await this.tools.close();
+            const close = !this.documents.switchingDocument;
+            if (await this.documents.discardCurrent() && close) await this.tools.close();
         } catch (error) {
-            this.documents.notify('discard', String(error));
+            this.documents.notify('discard', error);
         }
     }
     /** Dismiss only this document's managed delete confirmation. */
@@ -286,7 +292,7 @@ export class DrawingWorkspaceComponent implements OnDestroy {
                 event.stopPropagation();
                 void this.documents
                     .history(key === 'y' || event.shiftKey ? 'redo' : 'undo')
-                    .catch(error => this.documents.notify('history', String(error)));
+                    .catch(error => this.documents.notify('history', error));
             }
             return;
         }
@@ -305,7 +311,7 @@ export class DrawingWorkspaceComponent implements OnDestroy {
             event.stopPropagation();
             void this.tools
                 .openSelectedHelpers()
-                .catch(error => this.documents.notify('edit', String(error)));
+                .catch(error => this.documents.notify('edit', error));
             return;
         }
         if (

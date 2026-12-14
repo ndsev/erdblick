@@ -340,7 +340,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
         {
             name: 'viewer_drawing_workspace',
             description:
-                'Operate on one local drawing. Opening a different drawing automatically saves the current one and releases its editing history. Supply activeTarget from viewer_drawing_list for activation; target identifies save/discard/rename/delete. No collections or split saves.',
+                'Operate on one local drawing. Save or discard changes before switching or closing. An empty new draft is removed. Supply activeTarget from viewer_drawing_list for activation; target identifies save/discard/rename/delete. No collections or split saves.',
             mutation: true,
             inputSchema: z.strictObject({
                 action: z.enum(['new', 'open', 'select', 'save', 'discard', 'close', 'delete', 'rename']),
@@ -382,6 +382,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
                 );
             let saved: boolean | undefined;
             if (input.action === 'new') {
+                owner.requireResolvedSwitch();
                 await owner.newDocument(input.name?.trim() || undefined, signal);
             } else if (input.action === 'open' || input.action === 'select') {
                 if (!input.mapId)
@@ -391,6 +392,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
                         'document_required'
                     );
                 doc(input.mapId);
+                owner.requireResolvedSwitch(input.mapId);
                 await owner.openTray(input.mapId);
             } else if (input.action === 'save') {
                 if (input.name?.trim()) owner.rename(target!, input.name);
@@ -422,7 +424,7 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
                         'not_available',
                         'inactive_document'
                     );
-                if (target!.saved && owner.dirty(target!))
+                if (owner.needsDecision(target!))
                     rejectAction(
                         'Save or discard changes before closing.',
                         'not_available',

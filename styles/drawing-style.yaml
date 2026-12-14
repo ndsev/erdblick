@@ -12,6 +12,7 @@ rules:
     color-expression: "attributes.user.color or drawingColor"
     width: 10
   - geometry: [line]
+    billboard: true
     filter: "not any(attributes.user.preview == true)"
     color-expression: "attributes.user.color or drawingColor"
     width: 3
@@ -19,6 +20,7 @@ rules:
     color-expression: "attributes.user.color or drawingColor"
     opacity: 0.2
   - geometry: [line]
+    billboard: true
     filter: "attributes.user.preview"
     color-expression: "attributes.user.color or drawingColor"
     opacity: 0.45
@@ -60,6 +62,10 @@ rules:
     first-of:
       - attribute-filter: "role == 'annotation-label'"
         label-collision-priority: 300
+      - filter: "attributes.drawing.geometryType == 'Polygon' or attributes.drawing.geometryType == 'MultiPolygon'"
+        attribute-filter: "role == 'summary-label'"
+        label-collision-priority: 200
+        label-pixel-offset: [0, 0]
       - attribute-filter: "role == 'summary-label'"
         label-collision-priority: 200
       - attribute-filter: "role == 'angle-label'"
@@ -74,6 +80,7 @@ rules:
     attribute-layer-type: DrawingDecorations
     attribute-type: Decoration
     geometry: [line]
+    billboard: true
     color-expression: "$feature.attributes.user.color or drawingColor"
     width: 1.5
     label-text-expression: text
