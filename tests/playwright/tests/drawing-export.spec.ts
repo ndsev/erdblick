@@ -11,7 +11,14 @@ async function importDrawing(page:Page,name:string,buffer:Buffer):Promise<void>{
     const menu=await openMainMenu(page,'File');
     await menu.getByRole('menuitem',{name:/Import GeoJSON \/ coordinates file$/}).click();
     await page.getByLabel('Choose drawing file').setInputFiles({name,mimeType:'application/geo+json',buffer});
-    await expect.poll(async()=>(await action(page,'list')).documents.some((doc:any)=>doc.name===name&&doc.saved)).toBe(true);
+}
+
+async function activeImport(page: Page, name: string): Promise<string> {
+    await expect.poll(async () => {
+        const {documents, activeId} = await action(page, 'list');
+        return documents.find((doc: {mapId: string}) => doc.mapId === activeId);
+    }).toMatchObject({name, saved: true});
+    return (await action(page, 'list')).activeId;
 }
 
 /** The automation export uses the same revision and UTF-16 chunk boundary contract as ordinary reads. */
@@ -30,7 +37,7 @@ test('exports compact or complete geometry without saving, then reimports and re
     const author={version:2,kind:'polyline',points:[[0,0,10],[.01,.01,20],[.02,0,5]],measurements:{distances:true,angles:true}};
     const original={type:'FeatureCollection',features:[{type:'Feature',geometry:null,properties:{name:'Survey 🗺️',color:'#20a6d2'},'erdblick:drawing':author}]};
     await importDrawing(page,'Survey.geojson',Buffer.from(JSON.stringify(original)));
-    const mapId=(await action(page,'list')).activeId;
+    const mapId=await activeImport(page,'Survey.geojson');
     const {rows,revision}=await action(page,'objects',{mapId});
     expect(rows[0].geometryType).toBe('LineString');expect(rows[0].vertexCount).toBeGreaterThan(3);
     await action(page,'edit',{mapId,revision,operations:[{type:'set',id:rows[0].id,path:'/properties/name',value:'Edited survey 🗺️'}]});
@@ -65,7 +72,10 @@ test('exports compact or complete geometry without saving, then reimports and re
     const compactDownload=page.waitForEvent('download');await dialog.getByTestId('drawing-export-confirm').click();
     expect(await readFile((await (await compactDownload).path())!,'utf8')).toBe(compact);
     await importDrawing(page,'Reopened.geojson',bytes);
-    const reopened=(await action(page,'list')).activeId;
+    // Export leaves the original dirty. Import cannot switch editors until we resolve it.
+    const departure = page.getByRole('dialog', {name: 'Unsaved drawing'});
+    await departure.getByRole('button', {name: 'Discard', exact: true}).click();
+    const reopened=await activeImport(page,'Reopened.geojson');
     expect(reopened).not.toBe(mapId);
     const restored=JSON.parse(await readDocument(page,reopened));
     expect(restored.features[0].geometry).toBeNull();expect(restored.features[0]['erdblick:drawing'].points).toEqual(author.points);
