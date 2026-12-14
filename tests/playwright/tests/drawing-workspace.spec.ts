@@ -623,6 +623,7 @@ test('snaps to visible line geometry without requests and updates the per-view s
     await expect
         .poll(() => page.evaluate(() => window.ebDebug.subsetRenderPresentation().highWaterRecords))
         .toBeGreaterThan(0);
+    await action(page, 'workspace', {action: 'save', name: 'Snap target'});
     const created = await action(page, 'workspace', {action: 'new'});
     await action(page, 'tool', {action: 'start', mode: 'point', viewId, snap: true});
     await expect
