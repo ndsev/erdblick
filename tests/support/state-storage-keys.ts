@@ -47,6 +47,7 @@ export const APPLICATION_STORAGE_KEYS = [
     "groupLocalRemoteSources",
     "hoverLabelFields",
     "hoverLabelsEnabled",
+    "hoverPointValues",
     "inspectionComparisonState",
     "inspectionTreeExpandByDefault",
     "inspectionTreeHiddenColumns",

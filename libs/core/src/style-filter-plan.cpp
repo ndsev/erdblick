@@ -740,6 +740,28 @@ StyleFilterPlan planStyleFilter(
         return plan;
     }
 
+    // A vertex can carry several readings, including zero and reserved codes.
+    // Send only names, values and units, never the source records or contributors.
+    std::set<std::string> seenFields;
+    if (auto schema = layerInfo.layerSchema()) {
+        for (auto const& series : schema->pointSeries()) {
+            for (auto const& field : series.fields_) {
+                if (!seenFields.insert(field.name_).second)
+                    continue;
+                auto name = nlohmann::json(field.name_).dump();
+                auto& expression = plan.pointValuesExpression;
+                if (expression.empty())
+                    expression = StyleFilterPlan::PointValuesPrefix;
+                else
+                    expression += ",";
+                expression += "_[" + name + "].*.arr(" + name +
+                    R"(,value == null and (status or "—") or value,unit or ""))";
+            }
+        }
+        if (!plan.pointValuesExpression.empty())
+            plan.pointValuesExpression += ")";
+    }
+
     for (auto const& rule : style.rules()) {
         if (!rule.supportsMode(highlightMode) || !rule.supportsLod(lod)) {
             continue;
@@ -955,6 +977,8 @@ NativeJsValue StyleFilterPlan::toJsValue() const
         {"channels", channelList},
         {"issues", issueList},
     });
+    if (!pointValuesExpression.empty())
+        result.set("pointValuesExpression", JsValue(pointValuesExpression));
     if (!selectedFeatureOptions.empty()) {
         auto switches = JsValue::Dict();
         for (auto const& [channelId, option] : selectedFeatureOptions)

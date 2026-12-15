@@ -31,6 +31,9 @@ struct StyleFilterPlanIssue
  */
 struct StyleFilterPlan
 {
+    /** One optional trailing projection for point markers. Keep the paint slots stable. */
+    static constexpr std::string_view PointValuesPrefix = "$attributes.*.$samples.arr(";
+    std::string pointValuesExpression;
     bool valid = true;
     std::vector<mapget::FeatureLayerFilterChannel> channels;
     std::vector<StyleFilterPlanIssue> issues;

@@ -373,6 +373,13 @@ import { MapStyleService } from "../mapstyle/mapstyle.service";
                                                 [(ngModel)]="inspectionState.hoverLabelsEnabled">
                                 </p-toggleswitch>
                             </div>
+                            <div class="button-container">
+                                <label for="hover-point-values">Show point values</label>
+                                <p-toggleswitch inputId="hover-point-values"
+                                                data-testid="hover-point-values"
+                                                [(ngModel)]="inspectionState.hoverPointValues">
+                                </p-toggleswitch>
+                            </div>
                             <p-divider></p-divider>
                             <section class="hover-label-options" aria-labelledby="hover-label-options-title">
                                 <h3 id="hover-label-options-title">Feature fields</h3>

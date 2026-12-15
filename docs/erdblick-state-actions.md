@@ -390,7 +390,7 @@ Release baseline: `6f5ba2fd6d6cb3810cd9bf4c305e0d5b229f4ef8`. The actual owner s
 | `app/editor/editor-workspace.state.ts` | `editorDocuments` (references only; no draft text) |
 | `app/diagnostics/diagnostics.state.ts` | `diagnosticsLogFilter`, `diagnosticsExportOptions` |
 | `app/mapdata/mapdata.state.ts` (transport) | `tilePullCompressionEnabled`, `connectionRetryEnabled`, `connectionRetryInitialDelayMs`, `connectionRetryBackoffMultiplier`, `connectionRetryMaxDelayMs` |
-| `app/inspection/inspection.state.ts` | `selected`, `inspectionsLimitState`, `drillPickRadius`, `inspectionTreeExpandByDefault`, `sourceDataInspectionDefaultColumns`, `inspectionTreeHiddenColumns`, `inspectionValueVaryColors`, `inspectionValueVaryOutlines`, `inspectionValueVaryStriping`, `hoverLabelsEnabled`, `hoverLabelFields`, `inspectionComparisonState` |
+| `app/inspection/inspection.state.ts` | `selected`, `inspectionsLimitState`, `drillPickRadius`, `inspectionTreeExpandByDefault`, `sourceDataInspectionDefaultColumns`, `inspectionTreeHiddenColumns`, `inspectionValueVaryColors`, `inspectionValueVaryOutlines`, `inspectionValueVaryStriping`, `hoverLabelsEnabled`, `hoverPointValues`, `hoverLabelFields`, `inspectionComparisonState` |
 | `app/geolocation/geolocation.state.ts` | `locationSearchResultLimit` |
 | `app/search/search.state.ts` | `featureSearchGrouping`, `featureSearchState` |
 | `app/omnibar/omnibar.state.ts` | `searchHistory` |

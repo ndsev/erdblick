@@ -43,6 +43,8 @@ export interface TileFeatureId {
  * Only mapTileKey and featureId belong to a persisted selection. */
 export interface HoveredFeature extends TileFeatureId {
     vertexPosition?: [number, number, number];
+    /** Flat name, value, unit triples from the picked point, in source order. */
+    pointValues?: readonly unknown[];
 }
 
 /** One ordered SIMFIL field shown in the map feature-hover popover. */

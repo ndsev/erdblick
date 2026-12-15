@@ -3,6 +3,7 @@
  * The plan preserves authored interaction channels and inspection restrictions;
  * selection and view owners decide when to open the corresponding subscriptions.
  */
+import {withPointValues} from "./geometry-display.model";
 import type { TileFeatureId } from "../inspection/inspection.model";
 import type { FilterChannelDefinition } from "../mapdata/filter-subscription.model";
 import {
@@ -58,6 +59,7 @@ export function stylePlanForCoverage(
     bindings: Readonly<Record<string, unknown>>,
     coverage: "viewport" | "selected-feature"
 ): StyleFilterPlan {
+    plan = withPointValues(plan);
     if (!plan.selectedFeatureOptions) {
         return coverage === "viewport" ? plan : {...plan, channels: []};
     }

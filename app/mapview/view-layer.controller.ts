@@ -566,6 +566,7 @@ export class ViewLayerController {
                 ? this.coverage.objectPartitionsForViewport(mapgetLayer, context)
                 : this.coverage.tilePartitionsForCoverage(visibleTileIds);
             const selectorGroups: GeometryDisplaySelector[][] = [];
+            let pointValuesExpression: string | undefined;
             for (let styleOrder = 0; styleOrder < orderedStyles.length; ++styleOrder) {
                 const style = orderedStyles[styleOrder];
                 if (!style.featureLayerStyle.hasLayerAffinity(mapgetLayer.layerId)) {
@@ -585,6 +586,7 @@ export class ViewLayerController {
                 ) as StyleFilterPlan;
                 if (!rawPlan.channels.length) continue;
                 const options = this.styleBindings(mapgetLayer, style);
+                pointValuesExpression ??= rawPlan.pointValuesExpression;
                 const plan = stylePlanForCoverage(rawPlan, options, "viewport");
                 // One preference controls both server and worker sampling. An authored
                 // quota must not silently discard more points than the user selected.
@@ -622,7 +624,7 @@ export class ViewLayerController {
                 });
             }
             if (vertices) {
-                const cached = this.stylePlans.vertexPlan(mapgetLayer, selectorGroups);
+                const cached = this.stylePlans.vertexPlan(mapgetLayer, selectorGroups, pointValuesExpression);
                 if (cached.plan.channels.length) {
                     const style = this.geometryDisplayStyle ??= createGeometryDisplayStyle();
                     desired.set(regularKey(mapgetLayer, style, cached.signature) + "/view", {

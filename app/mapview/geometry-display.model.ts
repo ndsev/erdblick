@@ -73,3 +73,13 @@ export function geometryDisplayPlan(
     }
     return {valid: true, channels, issues: []};
 }
+
+/** Append hover data only to vertex channels, after all authored paint slots. */
+export function withPointValues(plan: StyleFilterPlan, expression = plan.pointValuesExpression): StyleFilterPlan {
+    if (!expression) return plan;
+    return {...plan, channels: plan.channels.map(channel => {
+        if (channel.scope !== "shapepoint" && channel.scope !== "shapepoint-attribute") return channel;
+        if (channel.entryFields.at(-1) === expression) return channel;
+        return {...channel, entryFields: [...channel.entryFields, expression]};
+    })};
+}

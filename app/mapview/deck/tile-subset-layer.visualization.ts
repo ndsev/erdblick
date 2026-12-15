@@ -835,7 +835,7 @@ export class TileSubsetLayerVisualization {
         const resolve = (row?: TileSubsetPickResult) => {
             const identity = this.featureIdsForPickResult(row);
             return typeof identity === "string" && row?.vertexPosition
-                ? {vertexId: identity, position: row.vertexPosition}
+                ? {vertexId: identity, position: row.vertexPosition, pointValues: row.pointValues}
                 : identity;
         };
         if (!("blob" in source)) {

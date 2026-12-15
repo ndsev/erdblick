@@ -284,7 +284,9 @@ export function hoverTargetsEqual(previous: HoveredFeature[], next: HoveredFeatu
     const from = a?.vertexPosition, to = b?.vertexPosition;
     if (!from || !to) return from === to;
     return a.mapTileKey === b.mapTileKey && a.featureId === b.featureId &&
-        from.every((value, axis) => value === to[axis]);
+        from.every((value, axis) => value === to[axis]) &&
+        (a.pointValues === b.pointValues || (a.pointValues?.length === b.pointValues?.length &&
+            !!a.pointValues?.every((value, i) => value === b.pointValues?.[i])));
 }
 
 /** Compare unique feature-key lists without regard to order; callers supply set-like lists. */

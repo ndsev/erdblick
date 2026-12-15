@@ -9,7 +9,7 @@ import type {StyleFilterPlan} from "../mapdata/styled-mapget-layer.model";
 import type {ErdblickStyle, FeatureStyleOptionWithStringType} from "../mapstyle/mapstyle.model";
 import {sipHash64Hex} from "../utils/hash.util";
 import {resolveDeckInteractionEffect, type DeckInteractionEffect} from "./deck/deck-interaction-effect.util";
-import {geometryDisplayPlan, type GeometryDisplaySelector} from "./geometry-display.model";
+import {geometryDisplayPlan, withPointValues, type GeometryDisplaySelector} from "./geometry-display.model";
 
 type NativeStylePlanner = (style: FeatureLayerStyle, map: string, layer: string, mode: number, lod: number) => unknown;
 
@@ -21,6 +21,7 @@ export class ViewStylePlans {
     }>>();
     private readonly geometryPlans = new WeakMap<MapgetLayer, {
         groups: GeometryDisplaySelector[][];
+        expression?: string;
         plan: StyleFilterPlan;
         signature: string;
     }>();
@@ -133,11 +134,11 @@ export class ViewStylePlans {
     }
 
     /** Reuse the vertex-overlay plan until its contributing selector sets change. */
-    vertexPlan(layer: MapgetLayer, groups: GeometryDisplaySelector[][]) {
+    vertexPlan(layer: MapgetLayer, groups: GeometryDisplaySelector[][], expression?: string) {
         let cached = this.geometryPlans.get(layer);
-        if (!cached || cached.groups.length !== groups.length || cached.groups.some((group, i) => group !== groups[i])) {
-            const plan = geometryDisplayPlan(groups.flat());
-            cached = {groups, plan, signature: filterPlanSignature(plan)};
+        if (!cached || cached.expression !== expression || cached.groups.length !== groups.length || cached.groups.some((group, i) => group !== groups[i])) {
+            const plan = withPointValues(geometryDisplayPlan(groups.flat()), expression);
+            cached = {groups, expression, plan, signature: filterPlanSignature(plan)};
             this.geometryPlans.set(layer, cached);
         }
         return cached;

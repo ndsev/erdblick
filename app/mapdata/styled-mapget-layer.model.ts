@@ -28,6 +28,8 @@ export interface StyleFilterPlanIssue {
 }
 
 export interface StyleFilterPlan {
+    /** Schema-derived projection for original vertex readings. */
+    pointValuesExpression?: string;
     valid: boolean;
     channels: FilterChannelDefinition[];
     issues: StyleFilterPlanIssue[];

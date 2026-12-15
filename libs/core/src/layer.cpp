@@ -1,4 +1,5 @@
 #include "layer.h"
+#include "style-filter-plan.h"
 #include "mapget/model/pointcloud-geometry.h"
 
 #include <algorithm>
@@ -1320,6 +1321,13 @@ NativeJsValue TileSubsetLayer::resolvePick(
                 result.set("sampleLocator", JsValue::fromSampleLocator(*sample));
             auto const position = entry->position();
             result.set("vertexPosition", JsValue::List({JsValue(position.x), JsValue(position.y), JsValue(position.z)}));
+            auto const fields = channel->entryFields();
+            if (!fields.empty() && fields.back().starts_with(StyleFilterPlan::PointValuesPrefix)) {
+                if (auto values = entry->values(); values && values->size() == fields.size()) {
+                    if (auto samples = values->at(fields.size() - 1); samples && samples->size())
+                        result.set("pointValues", projectedValue(*samples, *model_->strings()));
+                }
+            }
             result.set("sourceId", JsValue(source->sourceId_));
         }
         break;

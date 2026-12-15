@@ -156,6 +156,7 @@ export interface GpuScenePickReference {
 /** A vertex carries its original coordinate even when the picked glyph is an offset label or tangent. */
 export interface GpuVertexPick {
   vertexId: string;
+  pointValues?: HoveredFeature["pointValues"];
   position: NonNullable<HoveredFeature["vertexPosition"]>;
 }
 
@@ -243,6 +244,7 @@ interface ScenePickRecord {
   mapTileKey: string;
   featureIds: readonly FeaturePickIdentity[];
   vertexPosition?: HoveredFeature["vertexPosition"];
+  pointValues?: HoveredFeature["pointValues"];
 
   /** Canonical target-map identities learned after an interacted foreign pick was located. */
   locatedTargets?: Map<string, TileFeatureId[]>;
@@ -1174,7 +1176,7 @@ export class GpuScene {
       return [];
     }
     return selected.featureIds.map(identity => typeof identity === "string"
-      ? {mapTileKey: selected.mapTileKey, featureId: identity, ...(selected.vertexPosition && {vertexPosition: selected.vertexPosition})}
+      ? {mapTileKey: selected.mapTileKey, featureId: identity, ...(selected.vertexPosition && {vertexPosition: selected.vertexPosition, pointValues: selected.pointValues})}
       : {mapTileKey: selected.mapTileKey, ...identity});
   }
 
@@ -1422,8 +1424,10 @@ export class GpuScene {
     resolved: ReturnType<GpuScenePickResolver>,
   ): ScenePickRecord | undefined {
     let vertexPosition: HoveredFeature["vertexPosition"];
+    let pointValues: HoveredFeature["pointValues"];
     if (typeof resolved === "object" && "vertexId" in resolved) {
       vertexPosition = resolved.position;
+      pointValues = resolved.pointValues;
       resolved = resolved.vertexId;
     }
     const featureIds = resolved;
@@ -1437,7 +1441,7 @@ export class GpuScene {
       contributionIdentity: installed.identity,
       mapTileKey: installed.mapTileKey,
       featureIds: [...new Map(identities.map(identity => [featurePickIdentityKey(identity), identity])).values()],
-      ...(vertexPosition && {vertexPosition}),
+      ...(vertexPosition && {vertexPosition, pointValues}),
     };
     this.picks.set(globalPickIndex, selected);
     installed.resolvedPickIndices.push(globalPickIndex);

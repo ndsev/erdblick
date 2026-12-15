@@ -134,6 +134,8 @@ export interface TileSubsetPickResult {
     scope?: string;
     featureId?: string;
     vertexPosition?: [number, number, number];
+    /** Flat name, value, unit triples from the picked point, in source order. */
+    pointValues?: readonly unknown[];
     geometryOrdinal?: number;
     pointIndex?: number;
     sampleLocator?: ShapePointSampleLocator;

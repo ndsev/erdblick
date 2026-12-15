@@ -215,6 +215,12 @@ export class InspectionState {
         schema: Boolish
     });
 
+    readonly hoverPointValuesState = this.persistence.registerState<boolean>({
+        name: "hoverPointValues",
+        defaultValue: true,
+        schema: Boolish
+    });
+
     readonly hoverLabelFieldsState = this.persistence.registerState<HoverLabelFieldConfig[]>({
         name: "hoverLabelFields",
         defaultValue: DEFAULT_HOVER_LABEL_FIELDS.map((field) => ({ ...field })),
@@ -353,6 +359,14 @@ export class InspectionState {
 
     set inspectionValueVaryStriping(val: boolean) {
         this.inspectionValueVaryStripingState.next(!!val);
+    }
+
+    get hoverPointValues() {
+        return this.hoverPointValuesState.getValue();
+    }
+
+    set hoverPointValues(value: boolean) {
+        this.hoverPointValuesState.next(value);
     }
 
     get hoverLabelsEnabled() {

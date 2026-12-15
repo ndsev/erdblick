@@ -22,6 +22,8 @@ function createHarness(
     const hoverLabelFieldsState = new BehaviorSubject(initialFields);
     const hoverLabelsEnabledState = new BehaviorSubject(initialEnabled);
     const state = {
+        hoverPointValuesState: new BehaviorSubject(true),
+        get hoverPointValues() { return this.hoverPointValuesState.getValue(); },
         hoverLabelFieldsState,
         hoverLabelsEnabledState,
         get hoverLabelFields() {
@@ -77,6 +79,22 @@ function createHarness(
 }
 
 describe("HoverDetailService", () => {
+    it("shows picked samples including zero and repeated readings without a new filter", () => {
+        const {service, state, filterRefs} = createHarness([]);
+        const target = {
+            mapTileKey: "tile", featureId: "Lane.2", vertexPosition: [11, 48, 0] as [number, number, number],
+            pointValues: ["curvature", 0, "1/m", "slope", -5, "%", "slope", "unknown", ""]
+        };
+        expect(service.detailsFor(0, [target])[0].fields.map(f => [f.key, f.value])).toEqual([
+            ["Longitude", "11°"], ["Latitude", "48°"], ["Height", "0 m"],
+            ["curvature", "0 1/m"], ["slope", "-5 %"], ["slope", "unknown"]
+        ]);
+        state.hoverPointValuesState.next(false);
+        expect(service.detailsFor(0, [target])).toEqual([]);
+        expect(filterRefs).toHaveLength(0);
+        service.ngOnDestroy();
+    });
+
     it("decodes local descriptions when ordinary hover labels and their projection are disabled", () => {
         const {service, filterRefs, mapInfo} = createHarness([], false);
         const layer = new MapgetLayer('source', 'pool', 'Map', 'Road', {} as never, 'virtual');
