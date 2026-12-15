@@ -1415,10 +1415,7 @@ nlohmann::json drawingMarkerDecorations(Json const& paths, Json const& author, J
                     {"position", array(position)},
                     {"role", display.value("marker", "point")},
                     {"fontSize", author.value("fontSize", 13.0)},
-                    {"text",
-                     std::fmod(index, 5.0) == 0 ?
-                         drawingMeasurementLabel(chainage, display.value("unit", author.value("unit", "meters"))) :
-                         ""}};
+                    {"text", ""}};
                 if (display.value("marker", "point") == "tick") {
                     auto before = atChainage(path, std::max(0.0, chainage - .1), ordinary);
                     auto after = atChainage(path, std::min(path.length, chainage + .1), ordinary);

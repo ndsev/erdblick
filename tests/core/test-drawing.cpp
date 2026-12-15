@@ -1335,6 +1335,31 @@ TEST_CASE("Drawing bounds include ordinary long segments and explicit dateline s
     CHECK(bounds[2].get<double>() - bounds[0].get<double>() == 360);
 }
 
+TEST_CASE("Interval dots and ticks leave measurement labels unchanged", "[drawing][drawing-shape]")
+{
+    auto line = authored("polyline", {{11, 48}, {11.01, 48}, {11.01, 48.01}});
+    line["measurements"] = {{"distances", true}, {"angles", true}, {"intervalMeters", 100}};
+    const auto labels = evaluateDrawingShape(line).at("decorations");
+    REQUIRE_FALSE(labels.empty());
+    for (auto role : {"point", "tick"}) {
+        line["measurements"]["ticks"] = true;
+        line["measurements"]["marker"] = role;
+        const auto shape = evaluateDrawingShape(line);
+        Json other = Json::array();
+        size_t markers = 0;
+        for (auto const& item : shape.at("decorations")) {
+            if (item.at("role") == role) {
+                ++markers;
+                CHECK(item.at("text") == "");
+            } else {
+                other.push_back(item);
+            }
+        }
+        CHECK(markers >= 10);
+        CHECK(other == labels);
+    }
+}
+
 TEST_CASE(
     "Visible markers span the far end and ticks are physical perpendicular strokes",
     "[drawing][drawing-shape]")
@@ -1358,7 +1383,7 @@ TEST_CASE(
             marker["line"][0][0].get<double>() ==
             Catch::Approx(marker["line"][1][0].get<double>()).margin(1e-9));
         CHECK(marker["line"][0][1].get<double>() > marker["line"][1][1].get<double>());
-        CHECK(marker["text"].get<std::string>().find("│") == std::string::npos);
+        CHECK(marker["text"] == "");
     }
     auto distant = drawingMarkerDecorations(
         shape["markerPaths"],
@@ -2062,7 +2087,8 @@ TEST_CASE("Kilometer labels convert display quantities without rescaling geometr
     const auto text = kilometers["decorations"].dump();
     CHECK(text.find("3D 1.0000 km") != std::string::npos);
     CHECK(text.find("Δh +1.0000 km") != std::string::npos);
-    CHECK(text.find("0.5000 km") != std::string::npos);
+    CHECK(text.find("0.5000 km") == std::string::npos);
+    CHECK(meters["decorations"].size() == kilometers["decorations"].size());
 }
 
 TEST_CASE("Live preview uses the shared interval settings in both projections", "[drawing]")
