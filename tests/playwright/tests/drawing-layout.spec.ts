@@ -1,11 +1,40 @@
 import {drawingAction, resizeDrawingTray, revealDrawingTools, setMapScalePreference, startDrawing} from '../utils/drawing-helpers';
 import {expect,test} from '../fixtures/test';
-import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot,openMainMenu,openPreferencesDialog,waitForAppReady} from '../utils/ui-helpers';
+import {addComparisonView,closeLayerDialog,navigateToStateSnapshotRoot,openMainMenu,openOmnibar,openPreferencesDialog,waitForAppReady} from '../utils/ui-helpers';
 
 for(const darkMode of ['off','on'] as const){
     test.describe(`drawing keyboard and layout with dark mode ${darkMode}`,()=>{
         // An 800x450 CSS viewport at DPR 2 exercises the effective layout of a 1600x900 display at 200%.
         test.use({actionTimeout:15000,darkMode,stateSnapshot:'location_navigation',stateSnapshotOnce:true,viewport:{width:800,height:450},deviceScaleFactor:2});
+        test('creates and reopens a named drawing from an empty omnibar', async ({page}, testInfo) => {
+            await navigateToStateSnapshotRoot(page);
+            const actions = page.getByTestId('omnibar-action');
+            const tray = page.getByTestId('drawing-objects-tray');
+            await openOmnibar(page, '');
+            const create = actions.and(page.locator('[data-action-id="drawing:new"]'));
+            await expect(create).toHaveAccessibleName(/^New Drawing\b/);
+            await expect(create.locator('.action-icon .material-symbols-outlined')).toHaveCSS('color', 'rgb(255, 255, 255)');
+            await expect(create.locator('.action-icon')).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+            await create.click();
+            await expect(tray).toBeVisible();
+
+            const {activeTarget} = await drawingAction(page, 'list');
+            const name = 'Survey <West> & East';
+            const saved = await drawingAction(page, 'workspace', {action: 'save', name, target: activeTarget});
+            await drawingAction(page, 'workspace', {action: 'close', target: saved.activeTarget});
+            await expect(tray).toBeHidden();
+
+            await openOmnibar(page, '');
+            const open = actions.and(page.locator('[data-action-id="drawing:open:' + activeTarget.mapId + '"]'));
+            await expect(open).toHaveAccessibleName('Open Drawing ' + name);
+            await expect(open.getByTestId('omnibar-bubble')).toHaveText(name);
+            await open.scrollIntoViewIfNeeded();
+            await page.getByTestId('omnibar-menu-panel').screenshot({path: testInfo.outputPath('drawing-actions.png')});
+            await open.press('Enter');
+            await expect(tray).toBeVisible();
+            expect((await drawingAction(page, 'list')).activeId).toBe(activeTarget.mapId);
+        });
+
         test('keeps one toolbar tab stop, fits options, and stays at the rightmost map edge across split views',async({page},testInfo)=>{
             await page.route(/\/sources(?:\?.*)?$/,async route=>route.fulfill({response:await route.fetch(),json:[]}));
             await navigateToStateSnapshotRoot(page);

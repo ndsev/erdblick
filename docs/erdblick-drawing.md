@@ -2,6 +2,8 @@
 
 Use **File → New drawing / measurement** to start an independent document, or **Import GeoJSON / coordinates file** to import either format through one chooser. Dropping files uses the same import path. Drawings are browser-local GeoJSON datasources; their data is not uploaded to mapget or MapViewer.
 
+You can also open **Search** and choose **New Drawing** or **Open Drawing** without typing. Each **Open Drawing** entry shows the document name.
+
 The Maps accordion groups datasources under **Local** and **Remote**. A local map has an Edit drawing button and a separate permanent-delete button. Edit drawing opens Select mode and the Objects tray; it does not open the raw Editor. The tray header names the active document. Use **Edit GeoJson** in Maps or in the toolbar menu to edit its GeoJSON. Maps and the Editor identify the editing target, and the tray highlights the selected object. Hover does not change that target. Picking a local object selects its document and opens the Objects tray with the object highlighted. Local drawing clicks, including Ctrl-click, do not open inspection; editing starts immediately. Remote map features retain ordinary inspection.
 
 ## Draw, finish, save or discard

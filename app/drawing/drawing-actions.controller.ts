@@ -440,28 +440,34 @@ export function registerDrawingActions(owner: DrawingDocumentsService, actions: 
                 ...(saved === undefined ? {} : {saved})
             };
         },
-        () => [
-            {
-                id: 'drawing:new',
-                name: 'viewer_drawing_workspace',
-                label: 'New drawing / measurement',
+        () => {
+            const target = owner.captureTarget() ?? null;
+            const command = {
                 icon: 'draw',
                 iconType: 'material',
-                color: '#44a58e',
+                color: 'turquoise',
                 enabled: true,
-                input: {action: 'new' as const, target: owner.captureTarget() ?? null}
-            },
-            ...[...owner.documents.values()].map(d => ({
-                id: 'drawing:open:' + d.mapId,
-                name: 'viewer_drawing_workspace',
-                label: 'Open drawing: ' + d.name,
-                icon: 'draw',
-                iconType: 'material' as const,
-                color: '#44a58e',
-                enabled: true,
-                input: {action: 'open' as const, mapId: d.mapId, target: owner.captureTarget() ?? null}
-            }))
-        ]
+                acceptsEmptyInput: true,
+                saveToHistory: false
+            } as const;
+            return [
+                {
+                    ...command,
+                    id: 'drawing:new',
+                    name: 'New Drawing',
+                    label: 'Draw or measure on the map',
+                    input: {action: 'new' as const, target}
+                },
+                ...Array.from(owner.documents.values(), doc => ({
+                    ...command,
+                    id: 'drawing:open:' + doc.mapId,
+                    name: 'Open Drawing',
+                    label: '',
+                    bubbles: [{value: doc.name}],
+                    input: {action: 'open' as const, mapId: doc.mapId, target}
+                }))
+            ];
+        }
     );
     actions.registerAction(
         {
