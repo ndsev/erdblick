@@ -55,6 +55,7 @@ The table below lists all query parameters used by erdblick when encoding or res
 | `h`, `p`, `r` | Per view | Camera orientation in radians (heading, pitch, roll), encoded in the same way as `lon`/`lat`/`alt`. |
 | `px`, `py`, `pz` | Per view | Optional local map-centre offset in metres accepted for backward-compatible/exact input. Active target navigation may transiently use a nonzero offset, but ordinary settled state is re-expressed as an equivalent ground-centred camera with zero offset. Legacy links that omit these fields also use zero. |
 | `m2d` | Per view | 2D projection mode flag for each view. |
+| `scale` | Per view | Show the ground-distance scale bar (`1`, default) or hide it (`0`). |
 | `f` | Global | Index of the focused view (0-based), which receives keyboard focus and search-driven camera moves. |
 | `sync` | Global | Enabled view synchronisation flags. Contains a subset of `pos`, `mov`, `proj`, and `lay`. |
 | `bg` | Per view | Background imagery, opacity and solid colour, encoded as `<layerId>~<opacity>[~rrggbb]`. An empty layer id disables imagery. Omitting the colour uses the default `050505`. |

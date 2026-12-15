@@ -1,12 +1,8 @@
 # Erdblick Style System
 
-Erdblick stylesheets are YAML presentation programs. Schema version 2 is
-planned into mapget `/filter` channels and rendered from immutable
-`PartitionSubsetLayer` values.
-
-Styles authored for MapViewer 2026.3.1 use a breaking older contract. See the
-[Style 2.0 Migration Guide](erdblick-style-2.0-migration-guide.md) before
-updating those files.
+A style sheet selects features and decides how to draw them. For example,
+one rule can color every lane by its speed limit. Start with a preset in
+**Maps** (`M`), or open the style editor to change the rules.
 
 ![A lane speed palette and its result on NDS.Island-6](screenshots/style-lane-speeds.png)
 
@@ -73,6 +69,25 @@ options for the current preset.
 ![Cinematic SF lanes and their expanded preset options](screenshots/style-lane-presets.png)
 
 ![NDS.Live Lane Cinematic and Lane Topology presets in split view](screenshots/31a-live-lanes-cinematic-topology.png)
+
+### NDS.Live Dynamic Attributes
+
+In **Maps** (`M`), choose the **Dynamic Attributes** preset on an NDS.Live
+map to see traffic on each available **Road**, **Lane** and **Display2D**
+layer. To show something else on one layer, expand it and choose a preset
+in the **NDS.Live/Dynamic Attributes** style.
+
+| Layer preset | What to look for |
+|---|---|
+| **Traffic** | A wide band shows traffic flow, from green for free flow to red for a queue. Narrower bands show incidents and closures. Amber points mark warnings and turquoise points mark signals. |
+| **Weather** | Three bands follow the line. Looking in digitization order, read weather on the left, road surface in the middle and visibility on the right. |
+| **TMC** | The label gives the Traffic Message Channel location code. Teal marks an entry link, orange an exit link and blue an external link. |
+| **ODD** | Check the operational design domain. Teal marks stretches where driving automation is allowed, pink where it is prohibited. An uncolored stretch has no reported clearance. |
+
+Expand the style options to add **Speed limits** or **Advisory speeds**.
+Turn on **Labels** for speeds in km/h, incident reasons and delays, or sign
+meanings. If a stretch stays blank, inspect its attributes to check which
+observations the source supplies and where they apply.
 
 ### NDS.Live Display
 
@@ -564,27 +579,76 @@ One rule cannot define both branch kinds.
 
 ## Presentation fields
 
-Presentation fields control the appearance of geometry selected by a rule.
-The table links to the field descriptions and examples below. Expression
-fields are SIMFIL expressions evaluated for the feature, attribute, or
-relation selected by the rule's scope.
+<!-- mcp:
+title: "Style presentation expressions"
+keywords: ["-expression", "width-expression", "opacity-expression", "dashed-expression", "fallback", "SIMFIL", "style fields"]
+-->
+### Fixed values and expressions
+
+Most drawing fields accept either a fixed value or a SIMFIL expression.
+Append `-expression` to the field name to evaluate it for each feature,
+attribute, relation, vertex or reading in the [rule's scope](#scopes).
+For example, `width: 4` gives every line the same width, while
+`width-expression` lets the data determine the width of each line.
+
+This rule draws a blocked passage as a wide solid line and other traffic
+events as thin dashed lines. The label shows the reason for the event.
+
+```yaml
+name: Traffic events
+version: 2
+rules:
+  - type: Road
+    scope: attribute
+    attribute-layer-type: RoadLocationTrafficLayer
+    attribute-type: TRAFFIC_EVENT
+    attribute-validity-geom: required
+    geometry: line
+    color: "#bc3652"
+    width-expression: "attributeValue.trafficEvent.blockedPassage and 7 or 3"
+    dashed-expression: "not attributeValue.trafficEvent.blockedPassage"
+    label-text-expression: "attributeValue.trafficEvent.reason as string"
+    label-background: true
+```
+
+Return one value of the field's usual type: a number for `width`, a Boolean
+for `dashed`, a string such as `'forward'` for `arrow`. A vector field
+such as `label-pixel-offset` expects **one array** with two numbers.
+When several readings belong to one vertex, use
+[`shapepoint-attribute`](#drawing-and-picking-individual-readings) to draw them individually.
+
+Give a field a literal fallback when the data may be missing. For example,
+`width: 2` alongside `width-expression: lineWidth` draws a two-pixel line
+when `lineWidth` is missing. A child rule can replace an inherited expression
+with a fixed value. For geometry color, choose **one** of `color`,
+`color-expression` and `color-scale`.
+
+The table gives the base names. The same suffix works across the drawing
+fields, including the individual `label-*` and `point-tangent-*` settings.
 
 | Fields | Purpose |
 | --- | --- |
-| [`color`, `color-expression`, `color-scale`](#color-modes) | Fixed colors, expression-derived colors, or categorical/numeric palettes. |
+| [`color`](#color-modes) | Geometry color or a palette via `color-scale`. |
 | [`opacity`](#opacity) | Geometry transparency. |
-| [`width`, `width-scale`](#width-scales) | Line thickness and point diameter. |
-| [`polygon-height`, `polygon-height-expression`](#polygon-height) | Extruded polygon or mesh height in metres. |
+| [`width`](#width-scales) | Line thickness or point diameter, optionally mapped via `width-scale`. |
+| [`polygon-height`](#polygon-height) | Extruded polygon or mesh height in metres. |
 | [`surface-shading`](#surface-shading) | Matte lighting on surface triangles in 3D. |
 | [`label-*`](#labels) | Label text, font, layout, backgrounds, and collision handling. |
 | [`offset`, `offset-increment`, `lateral-offset`, `vertical-offset`, `lateral-offset-unit`](#offsets) | Physical or screen-space displacement. |
-| [`z-index`, `z-index-expression`](#drawing-order) | Drawing order for coplanar geometry. |
-| [`glow`](#glow) | An exterior shadow or halo. |
+| [`z-index`](#drawing-order) | Drawing order for coplanar geometry. |
 | [`flat`, `billboard`, `depth-test`](#orientation-and-depth) | Flattening, camera-facing presentation, and depth occlusion. |
 | [`dashed`, `dash-length`, `dash-gap`, `dash-unit`](#dashed-lines) | Repeating line strokes and gaps. |
-| [`arrow`, `arrow-expression`](#arrows) | Forward, backward, or double line arrows. |
-| [`icon-url`, `icon-url-expression`](#icons) | Image markers. |
-| [`min-lod-expression`](#per-entry-visibility) | Per-entry visibility as the view zooms out. |
+| [`arrow`](#arrows) | Forward, backward, or double line arrows. |
+| [`icon-url`](#icons), `point-shape` | Image markers, circles or square outlines. |
+| [`point-tangent-*`](#drawing-a-stroke-relative-to-the-geometry) | Direction, length and thickness of a stroke at a vertex. |
+| [`selectable`](#picking-identity) | Whether the geometry responds to picking. |
+| [`relation-line-height-offset`](#relation-rules) | Height of a relation line. |
+
+Rule selectors such as `type`, `geometry` and `scope` stay fixed. Use
+`filter`, `attribute-filter` or `point-filter` for conditions. A scale has
+its own `expression` key, while [`glow`](#glow) takes literal settings.
+[`min-lod-expression`](#per-entry-visibility) and
+[`z-index-group-expression`](#drawing-order) are expression-only fields.
 
 ### Color modes
 
@@ -780,8 +844,9 @@ undefined label result uses the literal `label-text` fallback when supplied,
 otherwise no label is emitted. Numeric zero and boolean false remain valid labels.
 Use `select(values, 0)` to choose one matching name; `any(values)` returns a boolean.
 
-Use `label-text` for fixed text or `label-text-expression` for text derived
-from each entry. The remaining `label-*` fields control its appearance.
+Every label field below also accepts an expression. For example, use
+`label-angle-expression` for a bearing or `label-background-expression`
+to draw a background only on selected entries.
 
 `label-collision: true` lets Deck hide lower-priority labels that overlap
 within the shared scene-label collision group of a view, including different style buckets and drawing labels. `label-collision-priority` is an integer from
@@ -800,9 +865,9 @@ Label presentation maps directly to Deck's `TextLayer` vocabulary, with a
 
 | Style field | Deck `TextLayer` property |
 |---|---|
-| `label-text`, `label-text-expression` | `getText` |
-| `label-color`, `label-color-expression` | `getColor` |
-| `label-size`, `label-size-expression` | `getSize`; an expression supplies the per-object size with the static value as fallback. |
+| `label-text` | `getText` |
+| `label-color`, `label-opacity` | `getColor` and its alpha channel |
+| `label-size` | `getSize` |
 | `label-angle` | `getAngle` |
 | `label-text-anchor` | `getTextAnchor` (`start`, `middle`, `end`) |
 | `label-alignment-baseline` | `getAlignmentBaseline` (`top`, `center`, `bottom`) |

@@ -1,36 +1,25 @@
 # UI Basics
 
-Erdblick centers its UI around a deck.gl map canvas, a top menu bar, a left-hand Maps & Layers panel, and a dock with Search, Inspection (including SourceData), and Editors tabs. This guide explains the controls most users touch first.
-
-!!! note "Focus on the layout before advanced features"
-    If you are new to the viewer, get comfortable with the shell, map navigation, and Maps & Layers first. Search, inspection, SourceData, and diagnostics all build on those basics.
-
-![Munich in 3D with annotated workspace controls](screenshots/workspace-munich.png)
-
-Use **Maps and Layers (1)** to choose what to display, **Search (2)** to find
-places or features, and the **2D/3D controls (3)** to change the projection.
-
 ## Layout at a Glance
 
-1. **Maps button** – the floating `stacks` button opens or closes the **Maps & Layers** panel.
-2. **Main bar** – the top menu bar contains the search panel plus the main entry points for editing, view management, tools, and help.
-3. **Map view** – one or two active views, depending on whether split view is enabled.
-4. **Maps & Layers panel** – shows maps, feature layers, metadata actions, per-layer style options, and per-view layer controls.
-5. **Dock** – hosts Search, Inspection, and Editors tabs. Panels can stay docked or be undocked into separate dialogs.
-6. **Diagnostics indicator** – summarizes tile progress, backend connectivity, and error presence.
-7. **Coordinate readout** – shows cursor coordinates and tile IDs and lets you place a shared marker.
+![Munich in 3D with the drawing toolbar marked 4 at the top right](screenshots/workspace-munich-drawing.png)
+
+1. **Maps and layers** (`M`): choose which maps and layers to show and adjust their styles.
+2. **Search** (`Ctrl+K`): find a place or feature, or jump to coordinates.
+3. **2D / 3D**: switch between a plan view and a perspective view.
+4. **[Drawing and measuring tools](#drawing-tools)**: mark a point, measure a route or outline an area.
+
+The status indicator at the top right shows tile progress, connection status
+and errors. At the bottom, the coordinate bar shows the position of the
+pointer and the tile ID. Use the menu beside it to change coordinate formats
+or tile levels.
 
 The vertical attribution text at the map edge combines notices from loaded map
 data and the background imagery visible in all views. Hover it for the full text
 or click it to open **Copyright and Legal Information**, grouped by source.
 
-The workspace can keep the Search area, a modal tool, and several inspections
-visible at the same time:
-
-
-Individual workspace surfaces can be resized without leaving the desktop
-viewport:
-
+Search results, inspections and editors open in the dock. You can undock
+and resize a panel to compare several inspections side by side.
 
 <!-- mcp:
 title: "Map camera navigation and projection"
@@ -65,6 +54,7 @@ In [split view](erdblick-split.md), navigation targets the currently focused pan
 
 The main bar provides these top-level entries:
 
+- **File** – start a drawing or import a GeoJSON or coordinate file.
 - **Edit** – open the **Styles Configurator**, **Datasources**, or **Settings** dialog.
 - **View** – open or close split view and control **Sync Views** for position, movement, projection, and layers.
 - **Tools** – open **Cache Reset**, **Performance Statistics**, **Export Diagnostics**, or **Logs**.
@@ -104,6 +94,25 @@ buttons are disabled. A reset affects only the connected mapget process and
 does not clear caches inside a datasource or refresh other browser sessions.
 
 ![Authorized cache-reset dialog with map ownership](screenshots/26-cache-reset-authorized.png)
+
+## Drawing tools
+
+Use the toolbar beside the status indicators to measure directly on the
+map. If space is tight, open **Drawing tools** in the top bar.
+
+1. Choose **Polyline** and turn on the **Measurements** ruler.
+2. Click the start of a route and each bend. **Snap to geometry** is on by
+   default. Switch off the magnet to place points freely. Press `Backspace`
+   to undo the last point.
+3. Click the end of the route and choose **Finish drawing**. The **Objects**
+   tray lists the line and any other shapes in this drawing.
+
+Use the chevron beside the drawing's name to fold the object list.
+Choose **Save document** to keep the drawing under **Maps > Local** or
+**Drawing options > Export GeoJSON** to download a file.
+You can also drop a GeoJSON file onto the map. See
+[Drawing and Measuring](erdblick-drawing.md) for areas, height
+differences, precise coordinates and export.
 
 <!-- mcp:
 title: "Map layers tile levels and grid"
@@ -149,7 +158,7 @@ buttons and the full **AUTO** label. The three-dot menu sits just before the
 preset. As the panel widens, its actions appear to the left of the menu.
 The menu disappears once every action fits.
 
-Expand a layer to see its stylesheets. Sheets with presets come
+Expand a feature layer to see its stylesheets. Sheets with presets come
 first, followed by those with other controls and then those with no options.
 Options start expanded. Use the button beside a title to fold them.
 For a sheet with no options, this button is disabled. The brush still
@@ -161,8 +170,12 @@ Hover a row to highlight its tools. Green indicates an active setting.
 
 Remote maps offer **Limit data to coverage**, **Show coverage**, and a
 searchable **Service metadata** menu. This list omits the `Metadata-` prefix
-from layer IDs. Local drawings offer document actions instead. Their shortcuts
-stay visible whenever they fit.
+from layer IDs.
+
+Local drawings start collapsed. Expand a drawing to see **Drawing style**
+and its color, outline and fill options. Use **Export GeoJSON** on the
+drawing's row to download it. In a narrow panel, the three-dot menu holds
+the same actions.
 
 **Auto** follows camera height and chooses from the levels the source advertises.
 Switch Auto off to keep the current level. The plus and minus controls step between
@@ -318,8 +331,10 @@ other editors have unsaved work. Export downloads the draft without applying it.
 - persistent Search panels for results, visualization, and diagnostics
 - search history and inline validation
 
-The [Search Guide](erdblick-search.md) covers targets, persistent Search panels,
-result visualization, diagnostics and query assistance.
+For a place name, start typing and choose a location from the suggestions.
+If you see only feature and jump actions, check **Enable location search**
+in [Preferences](#preferences-and-resets). See the **Search Guide** for
+query examples and ways to display the results.
 
 <!-- mcp:
 title: "Viewer preferences and resets"
@@ -331,12 +346,13 @@ hint: "Discover app.preferences channels for supported rendering, navigation, in
 Open **Edit -> Preferences** to access the main viewer preferences:
 
 - **Always show compact tray for drawing tools** under **General** keeps the [docked drawing toolbar](erdblick-drawing.md#toolbar-and-objects-tray) behind the **Drawing tools** button. By default the toolbar collapses only when it runs out of space.
+- **Map scale** under **General** shows the ground distance at the scale bar beside the 2D/3D switch. Each view starts with its own scale bar enabled. In a tilted view, distances farther up the screen can differ. Use the [drawing tools](#drawing-tools) to measure a particular stretch.
 - **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in **Map display settings** edits the same browser preference.
 - **Max Tiles to Load** under **General** limits how much data the current view may page in
 - **Max Inspections** controls how many locked inspection panels can stay open
 - **Location Matches** controls how many place-name search results the palette requests and displays; the default is 10 and the supported range is 1 to 50. Its input, slider, and Apply control are disabled while location search is off.
 - **Enable location search** under **Inspect & Search** is on by default. Turning it off cancels location-provider queries, hides location entries (including history suggestions), and disables the boundary and match controls while retaining their values.
-- **Use location boundaries** starts disabled until the fixed terms are accepted. Turning it off removes area highlights and makes location selection navigate to the supplied centrepoint. Enabling it again opens the terms dialog with both location toggles and a single **Apply** button. Applying with boundaries selected accepts the terms. Disclaimer and attribution links sit beside both location toggles; see [Place-Name Location Search](erdblick-search.md#place-name-location-search).
+- **Use location boundaries** highlights the selected area. With boundaries off, the map centers on the location instead. To enable boundaries, review the terms and choose **Apply** with the option selected. The disclaimer and attribution links are beside the location settings.
 - **Show coordinates** controls whether the coordinate readout is present and, when configured by the deployment, requests acceptance of its legal terms; it does not hide the marker controls
 - **Hover Labels** controls which feature fields appear above the coordinate readout; each value can use a short display key, which defaults to the final segment of its field expression, and its joined key/value pill follows the inspection value-bubble color, outline, and striping preferences
 - **Tile pull compression** toggles compressed tile downloads

@@ -449,20 +449,21 @@ history. Completion owners include the editor identity as well as the YAML path.
 ### Drawing documents and view scale
 
 `DrawingDocumentsService` contributes `viewer_drawing_list`, `objects`, `branch`, `read`,
-`edit`, `workspace`, `history` and `transfer` (each with the `viewer_drawing_`
-prefix). `DrawingToolsService` contributes `viewer_drawing_tool` and
+`edit`, `workspace`, `history`, `editor` and `transfer` (each with the `viewer_drawing_`
+prefix). `DrawingToolsService` contributes `viewer_drawing_state`, `viewer_drawing_tool` and
 `viewer_drawing_presentation`. Browser, relay and document adapters dispatch the
 same domain handlers. Registration is side-effect free; headless catalog creation
 supplies `EditorService` without starting a drawing worker. Reads and transfers
-are bounded; native revisions gate edits. Workspace commands capture workspace
-identity, membership and accepted/raw member revisions. Native prepare/commit
+are bounded; native revisions gate edits. Workspace commands capture the
+document ID, accepted revision and draft revision. Native prepare/commit
 keeps cancelled or stale edits unpublished. Transfers use UTF-8 byte budgets and
 Unicode-safe UTF-16 offsets; branch leaves retain exact numeric text. See
-[drawing actions](erdblick-drawing.md#actions-and-integration).
+[drawing actions](erdblick-drawing-dev.md#actions-and-integration).
 
-`view.mapScale` is a per-view boolean control, persisted in local state and URL
-`scale`, with no cross-view synchronization. Drawing toolbar placement and tray
-size are local-only. `EditorService` retains CodeMirror state/history for drawing
+`view.mapScale` defaults to true. Each view persists its own setting in local
+state and the URL parameter `scale`. The browser remembers geometry snapping,
+toolbar placement, tray size and whether the object list is folded.
+`EditorService` retains CodeMirror state/history for drawing
 sessions even before an Editor view mounts; attaching/detaching the view preserves
 that same history.
 
