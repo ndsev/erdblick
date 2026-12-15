@@ -91,9 +91,17 @@ def handle_tile_request(tile: mapget.TileFeatureLayer) -> None:
     for i in range(0, 5):
         add_base_example_feature(tile, i)
 
-# Instantiate a data source with a minimal mandatory set
-# of meta-information.
-ds = mapget.DataSourceServer(
+
+def serve(info: dict) -> None:
+    """Keep the server local so its tile callback cannot retain it through module globals."""
+    server = mapget.DataSourceServer(info)
+    server.on_tile_feature_request(handle_tile_request)
+    # Port zero lets the server choose a free port.
+    server.go(port=int(sys.argv[1]) if len(sys.argv) > 1 else 0)
+    server.wait_for_signal()
+
+
+serve(
     {
         "layers": {
             "WayLayer": {
@@ -172,20 +180,3 @@ ds = mapget.DataSourceServer(
         "mapId": "TestMap",
     }
 )
-
-# Set the callback which is invoked when a tile is requested.
-ds.on_tile_feature_request(handle_tile_request)
-
-# Parse port as optional first argument
-port = 0  # Pick random free port
-if len(sys.argv) > 1:
-    port = int(sys.argv[1])
-
-# Run the data source - you may also set port=0 to select a
-# port automatically.
-ds.go(port=port)
-
-# Wait until Ctrl-C is hit. Navigate e.g. to
-#  http://localhost:54544/tile?layer=WayLayer&tileId=2&responseType=json
-# to test the running data source.
-ds.wait_for_signal()

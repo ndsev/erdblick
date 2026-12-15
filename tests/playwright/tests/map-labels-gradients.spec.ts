@@ -91,12 +91,21 @@ test('automatic numeric ranges are reversible and retain search results', async 
     };
     expect(count).toBeGreaterThan(0);
     expect(state.settings.searchStyleRules[0].color.rangeMode).toBe('full');
-    await page.getByRole('tab', {name: /^Visualization/}).click();
-    const panel = page.getByTestId(/^feature-search-style-panel-/).first();
-    await panel.locator('.p-accordionheader').press('Enter');
+    const tabs = page.getByTestId('feature-search-panel');
+    const panel = tabs.getByTestId(/^feature-search-style-panel-/).first();
     const color = panel.locator('search-style-color');
     const range = color.getByRole('combobox', {name: 'Gradient value range', exact: true});
-    await expect(range).toContainText('Full value range');
+    // A rerun can return to Results while the expanded rule remains mounted in a hidden tab.
+    const showGradientRange = async (label: string) => {
+        await expect(tabs.getByRole('tab', {name: 'Results ' + count, exact: true})).toBeVisible();
+        await tabs.getByRole('tab', {name: /^Visualization/}).click();
+        const header = panel.locator('.p-accordionheader');
+        await expect(header).toBeVisible();
+        if (await header.getAttribute('aria-expanded') === 'false') await header.press('Enter');
+        await expect(range).toBeVisible();
+        await expect(range).toContainText(label);
+    };
+    await showGradientRange('Full value range');
     await range.click();
     await page.getByRole('option', {name: 'Present value range', exact: true}).click();
     await expect.poll(async () => (await read()).settings.searchStyleRules[0].color.rangeMode).toBe('present');
@@ -119,7 +128,7 @@ test('automatic numeric ranges are reversible and retain search results', async 
     activeGenerations = new Set(filterGenerations);
     expect(count).toBeGreaterThan(0);
     expect(state.settings.searchStyleRules[0].color.rangeMode).toBe('present');
-    if (!(await color.isVisible())) await panel.locator('.p-accordionheader').press('Enter');
+    await showGradientRange('Present value range');
     await expect(color.locator('.search-style-color-gradient-tags')).toContainText('53');
     await expect(color.locator('.search-style-color-gradient-tags')).toContainText('54');
     await range.click();
