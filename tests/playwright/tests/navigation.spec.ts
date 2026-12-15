@@ -109,6 +109,36 @@ test.describe('3D navigation', () => {
         expect(passiveListenerErrors).toEqual([]);
     });
 
+    test('wheel reversals keep the visible pivot at the cursor between bursts', async ({page}) => {
+        await navigateToRoot(page);
+        const container = page.getByTestId('mapViewContainer-0');
+        const canvas = container.locator('canvas').first();
+        const bounds = (await canvas.boundingBox())!;
+        const overlay = container.getByTestId('navigation-target-overlay');
+        const x = Math.round(bounds.width * .46), y = Math.round(bounds.height * .6);
+        await page.mouse.move(bounds.x + x, bounds.y + y);
+        await expect(overlay).toHaveAttribute('data-navigation-state', 'hover', {timeout: 10000});
+        const samples = await overlay.evaluateHandle(element => {
+            const states: string[] = [];
+            const observer = new MutationObserver(() => states.push(element.getAttribute('data-navigation-state')!));
+            observer.observe(element, {attributes: true, attributeFilter: ['data-navigation-state']});
+            return {states, observer};
+        });
+        for (const delta of [-120, 120]) {
+            const before = await camera(page);
+            await page.mouse.wheel(0, delta);
+            await expect.poll(async () => (await camera(page)).position.join(',')).not.toBe(before.position.join(','));
+            await expect(overlay).toHaveAttribute('data-navigation-state', 'hover', {timeout: 10000});
+            await expect(overlay).toBeVisible();
+            expect(Math.abs(Number(await overlay.locator('circle').getAttribute('cx')) - x)).toBeLessThan(3);
+            expect(Math.abs(Number(await overlay.locator('circle').getAttribute('cy')) - y)).toBeLessThan(3);
+        }
+        const states = await samples.evaluate(({states, observer}) => { observer.disconnect(); return states; });
+        await samples.dispose();
+        expect(states).toContain('active');
+        expect(states).not.toContain('clear');
+    });
+
     test('pan is world-planar and pointer rotation keeps the acquired cursor target', async ({page}) => {
         await navigateToRoot(page);
         const container = page.getByTestId('mapViewContainer-0');

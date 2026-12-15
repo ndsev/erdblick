@@ -65,6 +65,7 @@ function fixture() {
         pickObjectsAsync: vi.fn(async () => []),
         setProps: vi.fn(),
         getCanvas: () => document.createElement('canvas'),
+        isInitialized: true,
         getViewports: vi.fn<() => Viewport[]>(() => [viewport])
     };
     const picker = new DeckPicking(

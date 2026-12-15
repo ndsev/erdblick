@@ -615,6 +615,7 @@ describe("Deck rendered-feature picking", () => {
         view.inspectionState = { state: { drillPickRadius: 6 } };
         view.deck = {
             props: { layers: [baseLayer] },
+            isInitialized: true,
             getViewports: () => [viewport],
             pickObject
         };

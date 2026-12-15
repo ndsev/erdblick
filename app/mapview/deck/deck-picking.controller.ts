@@ -35,7 +35,7 @@ import { isNavigationAnchorUsable } from "./navigation/web-mercator-feature-navi
 /** Only the Deck operations used for readbacks and cursor updates. */
 export type DeckPickingSurface = Pick<DeckGlDeck<DeckMercatorView | DeckFirstPersonView>,
     "pickObject" | "pickObjectAsync" | "pickObjectsAsync" |
-    "pickMultipleObjects" | "getCanvas" | "getViewports" | "setProps"> & {readonly props: {readonly layers?: unknown}};
+    "pickMultipleObjects" | "getCanvas" | "getViewports" | "isInitialized" | "setProps"> & {readonly props: {readonly layers?: unknown}};
 
 type GeometryPickScene = Pick<GpuScene, "resolvePick" | "pickOrder" | "rememberLocatedPick" | "showOccludedVertices" |
     "snapGeometry" | "snapGeometryOwner" | "cloudSampleStores" | "cloudSample">;
@@ -92,6 +92,10 @@ export class DeckPicking {
     private isCameraInteracting = false;
     private destroyed = false;
     private toolCursor?: string;
+    // Deck releases the target between short wheel bursts. Hold the physical
+    // hit at this cursor across those gaps, independently of hover identity.
+    private wheelAnchor?: {x: number; y: number; target: NavigationVisualTarget};
+    private sceneNeedsDepth = false;
 
     /** The renderer supplies only readback resources and receives typed interaction results. */
     constructor(
@@ -130,10 +134,17 @@ export class DeckPicking {
     }
 
     /** Starts accepting samples only while the pointer belongs to this canvas. */
+    get pointerInside(): boolean { return this.deckCanvasPointerInside; }
+
     pointerEnter(): void { this.deckCanvasPointerInside = true; }
 
     /** Invalidates samples before the gesture recognizer starts a camera interaction. */
     pointerDown(): void {
+        this.releaseWheelAnchor();
+        this.invalidateReadback();
+    }
+
+    private invalidateReadback(): void {
         this.hoverPickGeneration += 1;
         this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
@@ -155,6 +166,7 @@ export class DeckPicking {
     /** Keeps only the newest pointer position while suppressing picks during a drag. */
     pointerMove(position: {x: number; y: number}, buttons: number): void {
         if (this.destroyed || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return;
+        if (!this.atWheelPosition(position.x, position.y)) this.releaseWheelAnchor();
         this.latestHoverPosition = position;
         if (buttons !== 0 || this.isCameraInteracting) {
             this.pendingHoverAnchorPosition = null;
@@ -167,8 +179,11 @@ export class DeckPicking {
 
     /** A camera change invalidates readbacks and resamples the latest stationary pointer. */
     cameraChanged(): void {
-        this.pointerDown();
-        this.publishNavigationTarget(null);
+        this.invalidateReadback();
+        if (this.wheelAnchor && !this.isCameraInteracting && !this.wheelPositionVisible(this.surface.viewport())) {
+            this.releaseWheelAnchor();
+        }
+        if (!this.wheelAnchor) this.publishNavigationTarget(null);
         if (this.deckCanvasPointerInside && !this.isCameraInteracting && this.latestHoverPosition) {
             this.queueHoverPicks(this.latestHoverPosition);
         }
@@ -176,9 +191,10 @@ export class DeckPicking {
 
     /** Resample a stationary pointer when committed geometry replaces a tool preview. */
     sceneChanged(): void {
-        if (this.destroyed || this.toolCursor || !this.deckCanvasPointerInside ||
-            this.isCameraInteracting || !this.latestHoverPosition) return;
-        this.pointerDown();
+        if (this.destroyed || this.toolCursor || !this.deckCanvasPointerInside || !this.latestHoverPosition) return;
+        this.sceneNeedsDepth = true;
+        if (this.isCameraInteracting) return;
+        this.invalidateReadback();
         this.queueHoverPicks(this.latestHoverPosition);
     }
 
@@ -308,6 +324,52 @@ export class DeckPicking {
             : null;
     }
 
+    releaseWheelAnchor(): void {
+        this.wheelAnchor = undefined;
+    }
+
+    private atWheelPosition(x: number, y: number): boolean {
+        // Pointer offsets can be fractional where wheel positions are rounded.
+        return !!this.wheelAnchor && Math.abs(x - this.wheelAnchor.x) < 1 && Math.abs(y - this.wheelAnchor.y) < 1;
+    }
+
+    private wheelPositionVisible(viewport: WebMercatorViewport | null): boolean {
+        const anchor = this.wheelAnchor;
+        if (!anchor || !viewport || !isNavigationAnchorUsable(viewport, anchor.target.position, true)) return false;
+        const [x, y] = viewport.project(anchor.target.position);
+        const tolerance = this.options().radius + 1;
+        return Math.abs(x - anchor.x) <= tolerance && Math.abs(y - anchor.y) <= tolerance;
+    }
+
+    /** Do not drop a valid surface for an identity-only sample or a tile-loading gap. */
+    private publishHoverSurface(target: NavigationVisualTarget | null): void {
+        if (this.wheelAnchor) {
+            if (!target || target.origin !== "feature") return;
+            this.wheelAnchor.target = target;
+        }
+        this.publishNavigationTarget(target);
+    }
+
+    /** A wheel reversal at the same pixel must not pick through the previous surface. */
+    controllerTarget(
+        context: Readonly<InteractionTargetContext<WebMercatorViewport>>,
+        screenPosition: [number, number]
+    ): NavigationVisualTarget | null {
+        const [x, y] = screenPosition;
+        const wheel = context.source === "wheel" && context.operation === "zoom";
+        if (wheel && this.wheelAnchor && this.atWheelPosition(x, y) && this.wheelPositionVisible(context.viewport)) {
+            return this.wheelAnchor.target;
+        }
+        this.releaseWheelAnchor();
+        const target = this.pickControllerNavigationTarget(context, screenPosition)
+            ?? this.groundNavigationTarget({x, y}, context.viewport);
+        if (wheel && target) {
+            this.wheelAnchor = {x, y, target};
+            this.sceneNeedsDepth = false;
+        }
+        return target;
+    }
+
     /** Resolves one exact eligible physical surface for a controller acquisition. */
     pickControllerNavigationTarget(
         context: Readonly<InteractionTargetContext<WebMercatorViewport>>,
@@ -389,18 +451,20 @@ export class DeckPicking {
     /** Source point/line attraction, exact cloud samples, then one physical surface readback.
      * Caller policy decides which identities/controls qualify; no drawing or inspection state lives here. */
     async pickGeometry(screen: [number, number], options: GeometryPickOptions): Promise<GeometryPickResult> {
-        const deck = this.deck, scene = this.gpuScene, viewport = deck?.getViewports()[0];
+        const deck = this.deck, scene = this.gpuScene;
+        if (!deck?.isInitialized) return {};
+        const viewport = deck.getViewports()[0];
         // GLTF nodes expose only a physical surface. Drilling their local indices
         // can redraw the entire model at every depth without finding any vertices.
         const meshIds: string[] = [];
         const layerIds = this.eligiblePickLayerIds("geometryPickEligible", undefined, meshIds);
-        if (!deck || !scene || !viewport || !(layerIds.length || meshIds.length)) return {};
+        if (!scene || !viewport || !(layerIds.length || meshIds.length)) return {};
         // Use the rendered camera; pixel projection and origin also detect resize and offset
         // changes during lookup.
         const viewportKey = (view?: Viewport) => view && `${view.x},${view.y}:${view.pixelProjectionMatrix.join(',')}`;
         const matrix = viewportKey(viewport);
         const candidates: {hit: PickingInfo; index: number; key: string; owner: object}[] = [];
-        const current = () => deck === this.deck && scene === this.gpuScene && options.current() &&
+        const current = () => deck === this.deck && deck.isInitialized && scene === this.gpuScene && options.current() &&
             matrix === viewportKey(deck.getViewports()[0]) &&
             candidates.every(({index, owner}) => scene.snapGeometryOwner(index) === owner);
         const display = (p: GeometryPosition): GeometryPosition => options.flattenZ ? [p[0], p[1], 0] : p;
@@ -736,6 +800,7 @@ export class DeckPicking {
 
     /** Clears hover work and highlights that belong to the previously installed deck view. */
     clearHoverPickingState(updateInspection = true): void {
+        this.releaseWheelAnchor();
         this.hoverPickGeneration += 1;
         this.hoverNeedsSurfaceDepth = false;
         this.pendingHoverAnchorPosition = null;
@@ -845,16 +910,17 @@ export class DeckPicking {
             this.publishHoveredFeatures(
                 remainsInSettledStack ? settledFeatureIds : topFeatureIds
             );
-            if (!this.allowPitchAndBearing) {
+            if (!this.allowPitchAndBearing || (this.wheelAnchor && !this.sceneNeedsDepth)) {
                 return;
             }
+            this.sceneNeedsDepth = false;
             const target = topPick
                 ? navigationTargetFromPickingInfo(topPick)
                 : this.groundNavigationTarget(position);
             // Identity-only picks usually lack physical height; defer their depth
             // sample until the pointer becomes idle.
             this.hoverNeedsSurfaceDepth = Boolean(topPick && !target);
-            this.publishNavigationTarget(target);
+            this.publishHoverSurface(target);
         } catch (error) {
             if (deck === this.deck && generation === this.hoverPickGeneration) {
                 console.error("Hover anchor picking failed.", error);
@@ -934,7 +1000,7 @@ export class DeckPicking {
                     this.deckCanvasPointerInside && !this.isCameraInteracting &&
                     this.isHoverSampleLocal(position, radius)) {
                     const target = surface && navigationTargetFromPickingInfo(surface);
-                    this.publishNavigationTarget(target ?? this.groundNavigationTarget(position));
+                    this.publishHoverSurface(target ?? this.groundNavigationTarget(position));
                 }
             }
         } catch (error) {

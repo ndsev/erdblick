@@ -5,6 +5,25 @@ import { DeckMapView } from "../../../../app/mapview/deck/deck-view.controller";
 import {altitudeToZoom, zoomToAltitude} from "../../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter";
 
 describe("DeckMapView", () => {
+    it("never queries a missing view manager and drops a drawing sample if Deck finalizes", async () => {
+        const deck = {isInitialized: false, getViewports: vi.fn(() => {
+            if (!deck.isInitialized) throw new Error("Deck has no view manager");
+            return [{viewProjectionMatrix: [1, 0, 0, 1]}];
+        })};
+        const view = Object.assign(Object.create(DeckMapView.prototype), {
+            deck, mapViewState: {drawingInput: {configuration: () => ({active: true, epoch: 1})}},
+            drawingAcquisition: {request: (read: () => Promise<unknown>) => read()},
+            acquireDrawingPosition: async () => { deck.isInitialized = false; return [1, 2, 3]; }
+        });
+        expect(await view.drawingPosition(2, 3)).toBeUndefined();
+        expect(view.drawingHandle(1, 1)).toBeUndefined();
+        expect(deck.getViewports).not.toHaveBeenCalled();
+        deck.isInitialized = true;
+        const apply = vi.fn();
+        expect(await view.drawingPosition(2, 3, false, undefined, apply)).toBeUndefined();
+        expect(apply).not.toHaveBeenCalled();
+    });
+
 
     it("roundtrips negative location zoom through persisted altitude", () => {
         for (const zoom of [-8, -2, -0.541, 0, 12]) {

@@ -481,20 +481,20 @@ export abstract class DeckMapView implements IRenderView {
         const canvas = this.canvasLayout.createDeckCanvas(container);
         this.mapViewState.drawingViewGeometry.set(this.viewId, {
             resolve: async position => {
-                const viewport=this.deck?.getViewports()[0];if(!viewport)return undefined;
+                const viewport=this.drawingViewport();if(!viewport)return undefined;
                 const p=viewport.project(this.drawingDisplayPosition(position) as number[]);
                 if(!p.every(Number.isFinite)||p[0]<0||p[0]>viewport.width||p[1]<0||p[1]>viewport.height)return undefined;
                 return this.drawingPosition(p[0],p[1],true);
             },
             project: position => {
-                const viewport = this.deck?.getViewports()[0], bounds = canvas.getBoundingClientRect();
+                const viewport = this.drawingViewport(), bounds = canvas.getBoundingClientRect();
                 if (!viewport) return undefined;
                 const p = viewport.project(this.drawingDisplayPosition(position) as number[]);
                 return p.every(Number.isFinite) && p[0]>=0 && p[0]<=viewport.width && p[1]>=0 && p[1]<=viewport.height
                     ? [bounds.left+p[0],bounds.top+p[1]] : undefined;
             },
             metersPerPixel: position => {
-                const viewport = this.deck?.getViewports()[0]; if (!viewport) return undefined;
+                const viewport = this.drawingViewport(); if (!viewport) return undefined;
                 const p = viewport.project(this.drawingDisplayPosition(position) as number[]);
                 const q = viewport.unproject([p[0]+1,p[1]],{targetZ:position[2]??0});
                 return q.every(Number.isFinite) ? coreLib.drawingPointDistance(position[0],position[1],position[2]??0,q[0],q[1],q[2]??0) : undefined;
@@ -578,7 +578,7 @@ export abstract class DeckMapView implements IRenderView {
             onAfterRender: () => {
                 this.locationOverlay.onAfterRender();
                 if (this.contactShadingEnabled && this.contactShading) {
-                    const viewport = this.deck?.getViewports()[0];
+                    const viewport = this.drawingViewport();
                     if (viewport) {
                         this.contactShading.render(viewport);
                     }
@@ -1419,6 +1419,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Clears all transient navigation-pivot phases and removes their shared overlay. */
     private clearNavigationPivots(): void {
+        this.picking.releaseWheelAnchor();
         this.targetNavigationAdapter.reset(false);
         this.hoverTarget = null;
         this.activeTarget = null;
@@ -1432,18 +1433,14 @@ export abstract class DeckMapView implements IRenderView {
         this.updateNavigationPivotOverlay();
     }
 
-    /** Resolves one fresh physical or forward-ground target at controller acquisition time. */
+    /** Resolve at the pointer or the center for pointerless commands. */
     private resolveControllerNavigationTarget(
         context: Readonly<InteractionTargetContext<WebMercatorViewport>>
     ): NavigationVisualTarget | null {
         const screenPosition: [number, number] = context.screenPosition
             ? [...context.screenPosition]
             : [context.viewport.width / 2, context.viewport.height / 2];
-        return this.picking.pickControllerNavigationTarget(context, screenPosition)
-            ?? this.picking.groundNavigationTarget(
-                { x: screenPosition[0], y: screenPosition[1] },
-                context.viewport
-            );
+        return this.picking.controllerTarget(context, screenPosition);
     }
 
     /** Tracks the frozen gesture pivot and retains successful targets for pointerless commands. */
@@ -1454,7 +1451,7 @@ export abstract class DeckMapView implements IRenderView {
         const acquired: NavigationVisualTarget = {...target, position: [...target.position]};
         this.activeTarget = active ? acquired : null;
         this.retainedTarget = acquired;
-        this.hoverTarget = active ? null : acquired;
+        this.hoverTarget = !active && this.picking.pointerInside ? acquired : null;
         this.updateNavigationPivotOverlay();
     }
 
@@ -1591,10 +1588,10 @@ export abstract class DeckMapView implements IRenderView {
             || sanitized.bearing !== this.viewState.bearing
             || sanitized.position.some((value, index) =>
                 value !== this.viewState.position[index]);
+        this.viewState = sanitized;
         if (cameraChanged) {
             this.picking.cameraChanged();
         }
-        this.viewState = sanitized;
         if (cameraChanged && this.activeTarget) {
             this.updateNavigationPivotOverlay();
         }
@@ -1891,9 +1888,15 @@ export abstract class DeckMapView implements IRenderView {
         this.mapScale.set({width: 100 * meters / length, meters});
     }
 
+    // Canvas listeners can outlive the view manager during startup or disposal.
+    // Deck asserts on getViewports() in either state.
+    private drawingViewport() {
+        return this.deck?.isInitialized ? this.deck.getViewports()[0] : undefined;
+    }
+
     /** Drawing and hit testing use the same visible controls and projected grip anchors. */
     private visibleDrawingHandles() {
-        const viewport = this.deck?.getViewports()[0];
+        const viewport = this.drawingViewport();
         const config = this.mapViewState.drawingInput?.configuration(this.viewId);
         const data: DrawingHandle[] = [];
         const grips: {handle: DrawingHandle; position: DrawingPosition}[] = [];
@@ -1912,7 +1915,7 @@ export abstract class DeckMapView implements IRenderView {
     }
 
     private drawingHandle(x: number, y: number): DrawingHandle | undefined {
-        const viewport = this.deck?.getViewports()[0];
+        const viewport = this.drawingViewport();
         if (!viewport) return;
         const {data, grips} = this.visibleDrawingHandles();
         let best: DrawingHandle | undefined, distance = 10;
@@ -1933,10 +1936,14 @@ export abstract class DeckMapView implements IRenderView {
     private drawingAcquisitionError(error:unknown):void{this.mapViewState.drawingInput?.diagnostic?.(String(error));}
     /** Hover coalesces; clicks and releases retain their own coordinates and source query. */
     private drawingPosition(x:number,y:number,accepted=false,handle?:DrawingHandle,apply?:(point:DrawingPosition|undefined)=>void):Promise<DrawingPosition|undefined>{
-        const epoch=this.drawingAcquisitionEpoch,inputEpoch=this.mapViewState.drawingInput?.configuration(this.viewId)?.epoch;
-        const camera=this.deck?.getViewports()[0]?.viewProjectionMatrix.join(',');
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        if (!config?.active) return Promise.resolve(undefined);
+        const epoch = this.drawingAcquisitionEpoch, inputEpoch = config.epoch;
+        const deck = this.deck;
+        const camera = this.drawingViewport()?.viewProjectionMatrix.join(',');
+        if (!camera) return Promise.resolve(undefined);
         const current=()=>epoch===this.drawingAcquisitionEpoch&&inputEpoch===this.mapViewState.drawingInput?.configuration(this.viewId)?.epoch&&
-            camera===this.deck?.getViewports()[0]?.viewProjectionMatrix.join(',');
+            deck === this.deck && camera === this.drawingViewport()?.viewProjectionMatrix.join(',');
         return this.drawingAcquisition.request(async()=>{
             if(!current())return undefined;
             const position=await this.acquireDrawingPosition(x,y,handle,current);
@@ -1947,7 +1954,8 @@ export abstract class DeckMapView implements IRenderView {
     private async acquireDrawingPosition(x:number,y:number,handle:DrawingHandle|undefined,current:()=>boolean):Promise<DrawingPosition|undefined>{
         const config=this.mapViewState.drawingInput?.configuration(this.viewId),deck=this.deck;
         if(!config?.active||!deck)return undefined;
-        const viewport=deck.getViewports()[0];if(!viewport)return undefined;
+        const viewport = this.drawingViewport();
+        if (!viewport) return undefined;
         const hint=(message:string)=>this.mapViewState.drawingInput?.placementHint?.(message);
         if(config.heightDrag&&this.drawingHeightStart){
             const result=drawingHeightPosition(viewport,[x,y],this.drawingHeightStart,config.heightDrag);
