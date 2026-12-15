@@ -164,7 +164,10 @@ test.describe('UI quick-fix regressions', () => {
         await expectAlignedPresets();
         const badge = await bounds(layerRow.locator('.layer-level-controls'));
         const preset = await bounds(layerRow.locator('.row-preset'));
-        expect(preset.x - badge.x - badge.width).toBeLessThan(8);
+        const focusButton = layerRow.getByRole('button', {name: 'Focus on WayLayer'});
+        const focus = await bounds(focusButton);
+        expect(focus.x - badge.x - badge.width).toBeCloseTo(4, 0);
+        expect(preset.x - focus.x - focus.width).toBeCloseTo(4, 0);
         await mapRow.hover();
         await mapActions.click();
         const limit = page.getByRole('menuitemcheckbox', {name: 'Limit data to coverage'});
@@ -258,9 +261,18 @@ test.describe('UI quick-fix regressions', () => {
         await layerRow.getByRole('checkbox').check();
         await expect(layerPreset).toHaveText('Hidden');
 
-        await resizeMapsPanel(page, 500);
+        await resizeMapsPanel(page, 450);
+        const focusMap = mapRow.locator('.focus-map');
+        await expect(focusMap).toBeVisible();
+        const dots = await bounds(mapActions);
+        expect(dots.x).toBeGreaterThan((await bounds(focusMap)).x);
+        expect((await bounds(mapRow.locator('.row-preset'))).x - dots.x - dots.width).toBeCloseTo(4, 0);
+
+        await resizeMapsPanel(page, 490);
         const shortcuts = mapRow.locator('.row-quick-actions');
         await expect(shortcuts).toBeVisible();
+        await expect(mapActions).toBeHidden();
+        expect((await bounds(shortcuts)).width).toBeCloseTo((await bounds(layerRow.locator('.row-quick-actions'))).width, 0);
         await tree.screenshot({path: testInfo.outputPath('middle-controls.png')});
 
         await resizeMapsPanel(page, 850);
@@ -272,7 +284,9 @@ test.describe('UI quick-fix regressions', () => {
         expect((await bounds(up)).y).toBeCloseTo((await bounds(down)).y, 0);
         const levelEditor = await bounds(layerRow.locator('.layer-level-controls'));
         const row = await bounds(layerRow);
-        expect(row.x + row.width - levelEditor.x - levelEditor.width).toBeLessThan(8);
+        const wideFocus = await bounds(focusButton);
+        expect(row.x + row.width - wideFocus.x - wideFocus.width).toBeLessThan(8);
+        expect(wideFocus.x - levelEditor.x - levelEditor.width).toBeCloseTo(4, 0);
         await tree.screenshot({path: testInfo.outputPath('expanded-level.png')});
         await expect(auto).toHaveAttribute('aria-pressed', String(oldAuto !== 'true'));
         await mapSwitch.hover();

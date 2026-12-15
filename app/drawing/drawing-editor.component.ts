@@ -79,7 +79,7 @@ import {DrawingDocument, DrawingDocumentsService} from './drawing-documents.serv
                         icon="pi pi-file-export"
                         severity="secondary"
                         [text]="true"
-                        [disabled]="busy || !!d.error"
+                        [disabled]="!documents.canExport(d)"
                         (click)="documents.beginExport(d)"
                     />
                 </div>

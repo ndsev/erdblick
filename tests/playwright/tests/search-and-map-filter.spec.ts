@@ -14,6 +14,7 @@ async function expectFilterAtBottom(panel: Locator, filter: Locator) {
     expect(filterBounds.x).toBeCloseTo(panelBounds.x, 0);
     const addView = filter.getByRole('button', {name: 'Add View'});
     const right = (await addView.boundingBox())!;
+    expect(right.width).toBeLessThan(130);
     expect(right.height).toBeCloseTo(filterBounds.height, 0);
     expect(right.x + right.width).toBeCloseTo(filterBounds.x + filterBounds.width, 0);
     expect(filterBounds.x).toBeGreaterThanOrEqual(panelBounds.x);
@@ -55,16 +56,29 @@ for (const layout of [
             await expect(tree.getByText('Filter map 24', {exact: true})).toHaveCount(1);
             await expectFilterAtBottom(panel, filter);
 
+            const addView = filter.getByTestId('add-view-button');
+            const icon = addView.locator('.material-symbols-outlined');
+            await input.hover();
+            const idleButton = await addView.boundingBox();
+            const idleIcon = await icon.boundingBox();
+            await addView.hover();
+            expect(await addView.boundingBox()).toEqual(idleButton);
+            expect(await icon.boundingBox()).toEqual(idleIcon);
+
             await tree.hover({position: {x: 100, y: 30}});
             await page.mouse.wheel(0, 500);
-            await expect.poll(() => panel.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+            await expect.poll(() => panel.getByTestId('map-tabs').evaluate(element => element.scrollTop)).toBeGreaterThan(0);
             await expectFilterAtBottom(panel, filter);
 
             await input.fill('Filter map 24');
             await expect(tree.getByText('Filter map 24', {exact: true})).toBeVisible();
             await expect(tree.getByText('Filter map 01', {exact: true})).toHaveCount(0);
             await expectFilterAtBottom(panel, filter);
-            await page.getByTestId('map-filter-clear').click();
+            const clear = page.getByTestId('map-filter-clear');
+            const cross = (await clear.locator('i').boundingBox())!;
+            const field = (await input.boundingBox())!;
+            expect(Math.abs(cross.y + cross.height / 2 - field.y - field.height / 2)).toBeLessThan(1);
+            await clear.click();
             await expect(tree.getByText('Filter map 01', {exact: true})).toHaveCount(1);
             await input.fill('no matching map');
             await expect(page.getByTestId('map-filter-empty')).toBeVisible();

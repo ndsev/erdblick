@@ -1,3 +1,12 @@
+.maps-views {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--maps-bar-height);
+  container-type: size;
+}
+
 .map-tab {
   .grid-controls {
     gap: 1em;
@@ -50,27 +59,49 @@
     }
   }
 
-  .single-map-header,
-  .p-accordionheader {
-    background: var(--maps-toolbar-background) !important;
-    padding: 0.4rem 0.5rem !important;
-    column-gap: 0.75rem;
+  // Keep the headers and bodies in one scroll context. A panel wrapper
+  // with a box would release its sticky header at the end of its own tree.
+  display: contents;
 
-    .maps-header {
+  .maps-header {
+    position: sticky;
+    // In a split layout each view has a slot at either edge. Leave enough
+    // space for the tree even when restoring many views on a short screen.
+    --slot: min(var(--maps-bar-height), max(0px, (100cqh - 2 * var(--maps-bar-height)) / var(--view-count)));
+    top: calc(var(--view-index) * var(--slot));
+    bottom: calc((var(--view-count) - var(--view-index) - 1) * var(--slot));
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    height: var(--maps-bar-height);
+    padding-inline: 0.5rem;
+    background: var(--maps-toolbar-background);
+    gap: 0.5rem;
+
+    .maps-view-title, .maps-view-toggle, .maps-config {
       display: flex;
-      flex-direction: row;
       align-items: center;
-      justify-content: space-between;
-      width: 100%;
+      gap: 0.25em;
+    }
 
-      & > div {
-        display: flex;
-        flex-direction: row;
-        gap: 0.25em;
-        align-items: center
-      }
+    .maps-view-title, .maps-view-toggle {
+      color: inherit;
+      background: none;
+      border: none;
+      cursor: pointer;
+      height: 100%;
+      padding: 0;
+      font: inherit;
+    }
+
+    .maps-view-toggle { padding-inline: 0.25rem; }
+    .maps-view-title {
+      flex: 1;
+      font-weight: bold;
 
       .p-tag {
+        font-weight: inherit;
         width: 5.5em;
         justify-content: flex-start;
 
@@ -120,9 +151,11 @@
     }
   }
 
-  .p-accordioncontent-content {
-    padding: 0 !important;
-    font-size: 0.9em
+  .map-view-content { font-size: 0.9em; }
+
+  // Let a short last tree scroll up under the pinned titles.
+  &:last-child:not(:only-child) .map-view-content:not(:empty) {
+    min-height: calc(100cqh - var(--view-count) * var(--maps-bar-height));
   }
 
   .maps-container {
@@ -349,6 +382,12 @@
     button:last-child { border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0; }
   }
 
+  // Dim the whole group together, including the text in the preset and
+  // level fields. Keyboard focus restores contrast just like pointer hover.
+  .p-tree-node-content:not(:hover, :focus-within) :is(.row-controls, .style-preset-row .row-preset, .style-option-edit-button) {
+    opacity: 0.62;
+  }
+
   // Keep the flag state legible without colouring a whole column of idle tools.
   .p-tree-node-content :is(.row-controls, .style-preset-row) {
     :is(.p-button, .p-inputnumber-button) {
@@ -383,7 +422,7 @@
   }
 
   // Leave presets at the right edge. Reveal groups in order of use. Keep the
-  // overflow trigger on the left until the last of a row's actions fits.
+  // overflow trigger next to the preset until the last action fits.
   @container map-tree (width < 26rem) {
     .map-controls .row-quick-actions { display: none; }
   }
@@ -392,7 +431,7 @@
   }
   // The final action can replace the menu in its existing slot.
   @container map-tree (width < 30rem) {
-    .map-controls :is(.coverage-flags, .service-metadata, .edit-drawing, .p-button-danger) { display: none; }
+    .map-controls :is(.coverage-flags, .service-metadata, .edit-drawing, .export-drawing, .p-button-danger) { display: none; }
   }
   @container map-tree (min-width: 30rem) {
     .map-controls .row-actions-trigger { display: none; }
@@ -433,6 +472,8 @@
       }
       .p-inputnumber-input {
         grid-area: level;
+        // Match three map buttons, the space between groups and the flag divider.
+        width: calc(var(--row-control-height) + 0.25rem + 1px);
         border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius);
       }
       .p-inputnumber-button {

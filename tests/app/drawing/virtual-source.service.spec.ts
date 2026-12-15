@@ -60,7 +60,6 @@ function fixture() {
                 new TextEncoder().encode(JSON.stringify({removedMapIds: [mapId], addedSources: []}))
             )
         ),
-        updateDrawingColorCapability: vi.fn(),
         renameVirtualSource: vi.fn(),
         revealVirtualSource: vi.fn()
     };
@@ -387,6 +386,20 @@ describe('Compact drawing persistence and export', () => {
             }
         }
     );
+
+    it('exports the chosen map without switching the drawing under edit', async () => {
+        const f = documentFixture();
+        const survey = await f.docs.create('geojson', 'Survey', expandedDrawing(), true);
+        const active = await f.docs.create('geojson', 'Site', expandedDrawing(), true);
+        const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+        const exportSource = vi.spyOn(f.service, 'exportSource');
+        f.docs.beginExport(survey);
+        expect(f.docs.exportName).toBe('Survey.geojson');
+        await f.docs.confirmExport();
+        expect(exportSource).toHaveBeenCalledWith(survey.mapId, false);
+        expect(download).toHaveBeenCalledOnce();
+        expect(f.docs.activeId).toBe(active.mapId);
+    });
 
     it('resets the export option, rejects stale targets and suppresses cancelled downloads', async () => {
         const f = documentFixture(),
@@ -758,7 +771,6 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(f.tools.workspaceOpen).toBe(true);
         await f.docs.releaseWorkspace();
         expect(f.tools.workspaceOpen).toBe(false);
-        expect(f.docs.trayVisible).toBe(false);
         await f.tools.select('annotation');
         f.input.click(f.view, [1, 2]);
         expect(f.tools.annotationPrompt).toBe(true);
@@ -771,21 +783,26 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(f.tools.workspaceOpen).toBe(false);
     });
 
-    it('keeps hidden trays hidden across tool changes and leaves clean saved sources idle on reload', async () => {
+    it('keeps the tray header across tool changes and leaves clean saved sources idle on reload', async () => {
         const f = toolFixture();
+        const {AppActionRegistry} = await import('../../../app/action/action-registry.service');
+        const registry = new AppActionRegistry(f.persistence);
+        registry.registerContributors([f.tools]);
         await f.tools.select('point');
         const doc = f.docs.activeDocument!;
         f.input.click(f.view, [1, 2]);
         await f.tools.pause();
-        f.tools.setTray(false);
+        await registry.execute('viewer_drawing_presentation', {action: 'collapse'});
         await f.tools.select('polygon');
-        expect(f.docs.trayVisible).toBe(false);
+        expect(() => registry.execute('viewer_drawing_presentation', {action: 'hide'})).toThrow(/action schema/);
+        expect(await registry.execute('viewer_drawing_state', {})).toMatchObject({
+            visible: true, trayVisible: true, trayCollapsed: true
+        });
         expect(await f.docs.save(doc)).toBe(true);
         const restored = toolFixture();
         await restored.docs.restore();
         expect(restored.docs.activeId).toBe('');
         expect(restored.tools.workspaceOpen).toBe(false);
-        expect(restored.docs.trayVisible).toBe(false);
         const before = restored.docs.captureTarget(doc.mapId);
         await restored.tools.select('point');
         restored.input.click(restored.view, [2, 3]);
@@ -1183,7 +1200,7 @@ describe('Drawing input ownership and implicit sources', () => {
         expect(f.tools.active).toBe(true);
         expect(f.tools.editing?.object.id).toBe(row.id);
         expect(f.tools.handles).toHaveLength(1);
-        expect(f.docs.trayVisible).toBe(true);
+        expect(f.tools.workspaceOpen).toBe(true);
         expect(f.owners.drawing.trayCollapsed.value).toBe(false);
         expect(f.docs.selectedObjectId).toBe(row.id);
         expect(f.docs.trayReveal).toEqual({mapId: doc.mapId, objectId: row.id});
@@ -1601,11 +1618,11 @@ describe('Drawing browser persistence', () => {
         first.docs.flushPersistence();
         expect(first.docs.unloadUnsafe).toBe(false);
         first.docs.ngOnDestroy();
-        const second = documentFixture();
+        const second = toolFixture();
         await second.docs.restore();
         const restored = second.docs.documents.get(original.mapId)!;
         expect(restored.draft).toBe('unfinished draft');
-        expect(second.docs.trayVisible).toBe(true);
+        expect(second.tools.workspaceOpen).toBe(true);
         expect(second.docs.activeId).toBe(original.mapId);
         expect(restored.baseline).toBe(geo('0 0 baseline\n'));
         expect(restored.error).not.toBe('');
@@ -3086,14 +3103,13 @@ describe('Shared drawing helpers and native control rows', () => {
         await f.tools.editTarget(doc.mapId, '3', {active: false});
         const handle = f.tools.handles[0];
         expect(handle.path).toBe('/geometry/coordinates/0/0');
-        f.docs.trayVisible = false;
         f.owners.drawing.trayCollapsed.next(true);
         f.input.down(f.view, handle.position, false, handle);
         f.input.move(f.view, [0.03, 0.03]);
         f.input.up(f.view, [0.03, 0.03]);
         await vi.waitFor(() => expect(f.docs.selectedPath).toBe(handle.path));
-        await vi.waitFor(() => expect(f.docs.trayVisible).toBe(true));
-        expect(f.owners.drawing.trayCollapsed.value).toBe(false);
+        await vi.waitFor(() => expect(f.owners.drawing.trayCollapsed.value).toBe(false));
+        expect(f.tools.workspaceOpen).toBe(true);
         expect(doc.draft).toBe(before);
         expect(f.tools.active).toBe(true);
         expect(f.tools.helpers.hasOpen).toBe(true);
@@ -3596,7 +3612,7 @@ describe('Shared shape editing feedback', () => {
         expect(f.docs.documents.size).toBe(count);
         expect(f.tools.interaction).toBe('select');
         expect(f.tools.active).toBe(false);
-        expect(f.docs.trayVisible).toBe(true);
+        expect(f.tools.workspaceOpen).toBe(true);
     });
 });
 

@@ -88,7 +88,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     workspaceBusy: 'saving' | 'discarding' | undefined;
     /** The tools own input lifetime, including sessions that never bound a placement tool. */
     workspaceSession?: {enter(): void; leave(switching: boolean): Promise<void>};
-    trayVisible = false;
     trayReveal?: {mapId: string; objectId: string};
     dialog: 'save' | 'close' | undefined;
     closeAfterSave = false;
@@ -165,10 +164,7 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
             this.trayReveal = undefined;
         if (this.editingId !== mapId) this.selection.clear();
         this.editingId = mapId;
-        if (mapId) {
-            this.trayVisible = true;
-            this.workspaceSession?.enter();
-        }
+        if (mapId) this.workspaceSession?.enter();
         if (objectId) this.selection.update({mapId, objectId, path, kind: path ? 'vertex' : 'object'});
         else this.selection.clear();
         this.changed.next();
@@ -961,8 +957,14 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
         }
     }
 
+    /** Maps can export a different document from the one open in the toolbar. */
+    canExport(doc: DrawingDocument | undefined): doc is DrawingDocument {
+        return !!doc && this.documents.get(doc.mapId) === doc && !doc.busy && !doc.saving && !doc.error && !this.exporting;
+    }
+
     /** Capture the chosen document; the complete-geometry option belongs to this dialog only. */
-    beginExport(doc: DrawingDocument): void {
+    beginExport(doc: DrawingDocument | undefined): void {
+        if (!this.canExport(doc)) return;
         this.cancelExport();
         this.exportTarget = this.captureTarget(doc.mapId);
         this.exportName = this.geoJsonName(doc.name);
@@ -1357,7 +1359,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     /** Open exactly one document; saved sources elsewhere in Maps remain independent. */
     async openTray(mapId: string): Promise<void> {
         await this.selectDocument(mapId);
-        this.trayVisible = true;
         this.changed.next();
     }
 
@@ -1585,7 +1586,6 @@ export class DrawingDocumentsService implements OnDestroy, AppActionContributor 
     private async releaseSession(switching: boolean): Promise<void> {
         this.fieldEditor?.cancel();
         await this.workspaceSession?.leave(switching);
-        if (!switching) this.trayVisible = false;
         this.activate('');
     }
 

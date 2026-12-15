@@ -92,13 +92,14 @@ describe('Drawing state isolation', () => {
     });
 });
 
-it('remembers the single snap preference locally and excludes it from shared state',()=>{
+it('snaps by default and remembers an explicit opt-out only on this device',()=>{
     const persistence=testPersistence(),{drawing,url}=stateOwners(persistence);
-    drawing.snapGeometry.next(true);
+    expect(drawing.snapGeometry.value).toBe(true);
+    drawing.snapGeometry.next(false);
     const stored=drawing.snapGeometry.serialize(false)!;
     const restored=testPersistence(),other=stateOwners(restored);
     other.drawing.snapGeometry.deserialize(stored['drawingSnapGeometry']!);
-    expect(other.drawing.snapGeometry.value).toBe(true);
+    expect(other.drawing.snapGeometry.value).toBe(false);
     expect(JSON.stringify(persistence.exportSnapshot())).not.toContain('drawingSnapGeometry');
     expect(JSON.stringify(url.serialize({}))).not.toContain('drawingSnapGeometry');
     expect(drawing.snapGeometry.configDefault).toBe(false);

@@ -378,6 +378,64 @@ TEST_CASE(
     }
 }
 
+TEST_CASE("Local maps emit original vertex picks and independent polygon paints", "[drawing][vertices]")
+{
+    DrawingSource source("local-vertices");
+    source.replace(R"({"type":"Feature","properties":{},"geometry":{
+        "type":"GeometryCollection","geometries":[
+            {"type":"LineString","coordinates":[[0,0],[1,1]]},
+            {"type":"Polygon","coordinates":[[[0,0],[3,0],[0,3],[0,0]],
+                [[0.2,0.2],[0.2,0.4],[0.4,0.2],[0.2,0.2]]]}]}})");
+    auto const original = source.source();
+    SharedUint8Array schema;
+    source.schema(schema);
+    auto metadata = Json::parse(source.describe())["metadata"];
+    TileLayerParser parser;
+    parser.installMapSchema(schema, metadata["schemaId"]);
+    parser.setDataSourceInfo(SharedUint8Array(Json::array({metadata}).dump()));
+    auto filtered = [&](char const* scope, unsigned mask, Json bindings)
+    {
+        SharedUint8Array subset, dictionary;
+        Json channel = {{"channelId", "view-geometry-0:0"}, {"scope", scope},
+                        {"geometryTypes", mask}, {"featureTypes", {"DrawingFeature"}}};
+        source.filter(Json{{"filterId", "local"}, {"generation", 1},
+                           {"channels", Json::array({channel})},
+                           {"drawingViewport", {{"camPosLon", 0}, {"camPosLat", 0}}},
+                           {"bindings", std::move(bindings)}}.dump(), subset);
+        source.dictionary(dictionary);
+        parser.addFieldDict(dictionary);
+        return parser.readTileSubsetLayer(subset);
+    };
+    auto vertex = filtered("shapepoint", 2, Json::object());
+    REQUIRE(vertex.numEntries() == 2);
+    auto pick = vertex.resolvePick(0, 1, 0);
+    CHECK(pick["scope"] == "shapepoint");
+    CHECK(pick["pointIndex"] == 1);
+    CHECK(pick["geometryOrdinal"] == 0);
+    for (bool fill : {true, false}) {
+        for (bool outlines : {true, false}) {
+            Json bindings{{"drawingPolygonFill", fill}, {"drawingPolygonOutlines", outlines}};
+            // The unrelated line survives even when both polygon paints are hidden.
+            CHECK(filtered("shapepoint", 2, bindings).numEntries() == 2);
+            auto subset = filtered("feature", 6, bindings).toJson();
+            // The first LineString belongs to the path. Additional lines are
+            // the shell and hole, with no synthetic bridge between rings.
+            auto first = subset.find("LineString");
+            REQUIRE(first != std::string::npos);
+            auto const next = subset.find("LineString", first + 1);
+            CHECK((next != std::string::npos) == outlines);
+            CHECK((subset.find("Polygon") != std::string::npos) == fill);
+        }
+    }
+    CHECK(source.source() == original);
+    source.replace(R"({"type":"Feature","properties":{},"geometry":null,
+        "erdblick:drawing":{"version":2,"kind":"polyline","points":[[0,0],[1,1]]}})");
+    CHECK(filtered("shapepoint", 2, Json::object()).numEntries() == 2);
+    source.replace(R"({"type":"Feature","properties":{},"geometry":null,
+        "erdblick:drawing":{"version":2,"kind":"point","points":[[0,0]]}})");
+    CHECK(filtered("shapepoint", 1, Json::object()).numEntries() == 1);
+}
+
 TEST_CASE("Local filter grouping uses mapget model semantics", "[drawing]")
 {
     DrawingSource source("drawing-groups-test");

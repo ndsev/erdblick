@@ -153,17 +153,18 @@ export class DrawingHelpersController {
     }
 
     /** Enter and first selection open the same single anchored helper. */
-    openSelection(focus = true): void {
+    openSelection(focus = true, explicit = false): void {
         this.synchronize();
         const target = this.documents.selection.primary;
         if (!target) return;
-        this.open(target);
+        this.open(target, explicit);
         if (focus && this.isOpen(target)) this.focusRequested.next(helperKey(target));
     }
 
     /** Opening is a bounded read; a new target retires the previous helper. */
-    open(target: DrawingTarget): void {
-        if (!this.popoversEnabled()) return;
+    open(target: DrawingTarget, explicit = false): void {
+        // The row command is one-shot. Subsequent selections still use the preference.
+        if (!explicit && !this.popoversEnabled()) return;
         target = helperTarget(target);
         const key = drawingTargetKey(target);
         if (this.helper?.key === key) return;

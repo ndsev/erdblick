@@ -400,7 +400,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         this.editing.object.revision
                 )
                     void this.refreshEditing();
-                if (!docs.trayVisible) this.highlight('');
+                if (!this.workspaceOpen) this.highlight('');
                 void this.refreshMeasurementSelection();
             })
         );
@@ -724,7 +724,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.state.editingPopovers.next(enabled);
     }
     /** Enter activates the selected target without rewriting its source or losing its semantic address. */
-    async openSelectedHelpers(): Promise<void> {
+    async openSelectedHelpers(explicitPopover = false): Promise<void> {
         const target = this.docs.selection.primary;
         if (!target) return;
         if (
@@ -740,7 +740,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             this.enterWorkspace();
         }
         if (this.active) {
-            this.helpers.openSelection();
+            this.helpers.openSelection(true, explicitPopover);
             this.changed.next();
         }
     }
@@ -954,7 +954,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
             {
                 name: 'viewer_drawing_presentation',
                 description:
-                    'Select and edit one native typed target with one anchored helper. Dismiss/reopen its helper, fit/highlight an object, show/collapse/hide the tray or apply/reset pending fields. Omitted viewId uses the focused view. Selection and geometry writes remain revision checked.',
+                    'Select and edit one native typed target with one anchored helper. Dismiss/reopen its helper, fit/highlight an object, show or collapse the object list, or apply/reset pending fields. Omitted viewId uses the focused view. Selection and geometry writes remain revision checked.',
                 mutation: true,
                 inputSchema: z.strictObject({
                     action: z.enum([
@@ -968,7 +968,6 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                         'fit',
                         'show',
                         'collapse',
-                        'hide',
                         'apply',
                         'reset'
                     ]),
@@ -1034,12 +1033,13 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                     if (input.action === 'fit') await this.fitObject(input.mapId, input.objectId, viewId);
                     else this.highlight(input.mapId, input.objectId);
                 } else if (input.action === 'unhighlight') this.highlight('');
-                else if (['show', 'hide', 'collapse'].includes(input.action)) {
+                else if (input.action === 'show' || input.action === 'collapse') {
                     if (input.mapId) {
                         this.docs.requireResolvedSwitch(input.mapId);
                         await this.docs.openTray(input.mapId);
                     }
-                    this.setTray(input.action !== 'hide', input.action === 'hide' ? undefined : input.action === 'collapse');
+                    this.state.trayCollapsed.next(input.action === 'collapse');
+                    if (input.action === 'collapse') this.highlight('');
                 }
                 if (input.action !== 'read') this.changed.next();
                 const selection = this.docs.selection.primary;
@@ -1306,7 +1306,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 !!this.docs.activeDocument?.saving ||
                 !!this.docs.workspaceBusy,
             error: this.error || this.docs.activeDocument?.error || '',
-            trayVisible: this.docs.trayVisible,
+            trayVisible: this.workspaceOpen,
             trayCollapsed: this.state.trayCollapsed.value,
             snapTarget: this.snapTarget
         };
@@ -1323,20 +1323,11 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         );
     }
 
-    /** Enter once, so changing tools cannot undo an explicit tray hide. */
+    /** The tray header, including the document close button, stays available for the whole session. */
     private enterWorkspace(): void {
         if (this.workspaceOpen) return;
         this.workspaceOpen = true;
-        this.docs.trayVisible = true;
         this.changed.next();
-    }
-
-    /** Header folding and visibility are independent. Automation can request both explicitly. */
-    setTray(visible: boolean, collapsed?: boolean): void {
-        this.docs.trayVisible = this.workspaceOpen && visible;
-        if (collapsed !== undefined) this.state.trayCollapsed.next(collapsed);
-        if (!visible || collapsed) this.highlight('');
-        this.docs.changed.next();
     }
 
     /** Resume incomplete input in the focused view. */
@@ -1359,10 +1350,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
                 .catch(error => {
                     if (epoch === this.inputEpoch && !this.destroyed) {
                         this.active = false;
-                        if (!alreadyOpen && !this.docs.activeId) {
-                            this.workspaceOpen = false;
-                            this.docs.trayVisible = false;
-                        }
+                        if (!alreadyOpen && !this.docs.activeId) this.workspaceOpen = false;
                         this.fail(error);
                     }
                 });
@@ -2771,10 +2759,7 @@ export class DrawingToolsService implements OnDestroy, AppActionContributor {
         this.objectIdentity = crypto.randomUUID();
         this.resetPlacement();
         this.shift = false;
-        if (!switching) {
-            this.workspaceOpen = false;
-            this.docs.trayVisible = false;
-        }
+        if (!switching) this.workspaceOpen = false;
         this.clearing = false;
         this.errors.input = '';
         this.errors.document = '';

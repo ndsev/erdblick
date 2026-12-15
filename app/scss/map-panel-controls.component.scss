@@ -12,6 +12,7 @@
 }
 
 .map-layer-dialog {
+  --maps-bar-height: 2.5rem;
   --maps-panel-top: 2.55rem;
   --maps-toolbar-background: color-mix(in srgb, var(--p-primary-color) 8%, var(--p-content-background));
   .close-maps-button {
@@ -43,11 +44,10 @@
 
   .p-dialog-content {
     box-sizing: border-box;
-    overflow-x: hidden;
     padding: 0;
     display: flex;
     flex-direction: column;
-    p-accordion { padding: 0; }
+    overflow: hidden;
 
     .omnibar-wrapper {
       position: relative;
@@ -90,11 +90,8 @@
   }
 
   .map-filter {
-    position: sticky;
-    bottom: 0;
-    z-index: 3;
     display: flex;
-    flex: 0 0 auto;
+    flex: 0 0 var(--maps-bar-height);
     margin-top: auto;
     background: var(--maps-toolbar-background);
     border-end-start-radius: inherit;
@@ -107,28 +104,45 @@
       gap: 4px;
       min-width: 0;
       flex: 1;
-      padding: 0.5em;
+      padding-inline: 0.5em;
 
       .filter-input {
         min-width: 0;
         width: 100%;
         height: 2em;
+        padding-inline-end: 2em;
         border: solid 1px var(--p-content-border-color);
         border-radius: 6px;
         direction: ltr;
       }
 
-      .clear-icon {
+      .clear-map-filter {
+        position: absolute;
+        inset-inline-end: 0.5em;
+        inset-block: 0;
+        margin-block: auto;
+        display: grid;
+        place-items: center;
+        width: 2em;
+        height: 2em;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        font: inherit;
+        color: var(--p-iconfield-icon-color);
         cursor: pointer;
+        &:hover { color: var(--p-text-color); }
       }
     }
 
     .add-view-button {
-      flex: 0 0 40%;
-      border: 0;
+      flex: 0 0 auto;
+      // PrimeNG restores a border on hover. Keep the footer split fixed.
+      &, &:enabled:hover, &:enabled:active { border: 0; }
       border-radius: 0;
       white-space: nowrap;
-      padding: 0.25em;
+      padding-inline: 0.75rem;
+      font-size: 0.9rem;
       gap: 0.4em;
       .material-symbols-outlined { font-size: 1.15em; }
     }

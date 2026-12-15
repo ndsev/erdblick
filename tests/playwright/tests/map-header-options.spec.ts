@@ -35,6 +35,7 @@ test('four independent Maps buttons and one dropdown edit the same view settings
     await waitForAppReady(page);
     await openLayerDialog(page);
     const header = page.getByTestId('map-tab-0').locator('.single-map-header');
+    await expect(header.getByText('Maps', {exact: true})).toHaveCSS('font-weight', '700');
     const group = header.getByRole('group', {name: 'Map display controls'});
     const chevron = group.getByRole('button', {name: 'Map display settings'});
     const menu = page.getByRole('dialog', {name: 'Map display settings'});

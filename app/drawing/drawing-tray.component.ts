@@ -1,7 +1,7 @@
 import {drawingSurface} from './drawing-focus.util';
 import {AppResizeController} from '../layout/app-resize.controller';
 import type {AppDialogResizeHandle} from '../layout/app-dialog-resize.util';
-import {ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, ViewChild} from '@angular/core';
+import {ChangeDetectorRef, Component, ElementRef, Input, OnDestroy, Output, EventEmitter, ViewChild} from '@angular/core';
 import {Subscription} from 'rxjs';
 import {DrawingDocumentsService} from './drawing-documents.service';
 import {DrawingToolsService} from './drawing-tools.service';
@@ -88,6 +88,16 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                     (click)="save()"
                 >
                     <span aria-hidden="true" class="material-symbols-outlined">save</span>
+                </button>
+                <button
+                    type="button"
+                    data-testid="drawing-exit"
+                    aria-label="Close drawing document"
+                    pTooltip="Close drawing document"
+                    [disabled]="closeDisabled"
+                    (click)="closeRequested.emit()"
+                >
+                    <span aria-hidden="true" class="material-symbols-outlined">close</span>
                 </button>
             </header>
             @if (!collapsed) {
@@ -191,6 +201,15 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                                         <button
                                             type="button"
                                             [disabled]="busy(item.mapId)"
+                                            aria-label="Open editing popover"
+                                            title="Open editing popover"
+                                            (click)="choose(item, true)"
+                                        >
+                                            <span aria-hidden="true" class="material-symbols-outlined">edit_note</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            [disabled]="busy(item.mapId)"
                                             aria-label="Delete object"
                                             (click)="remove(item)"
                                         >
@@ -201,7 +220,7 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
                             }
                         </div>
                         @if (!objectCount) {
-                            <p class="tray-add">Choose a drawing tool to begin.</p>
+                            <p class="tray-add" role="status">{{emptyHint}}</p>
                         }
                     </div>
                 </div>
@@ -252,6 +271,8 @@ import {drawingMeasurementFamily, effectiveDrawingMeasurements} from './drawing-
 })
 export class DrawingTrayComponent implements OnDestroy {
     @Input() collapsed = false;
+    @Input() closeDisabled = false;
+    @Output() readonly closeRequested = new EventEmitter<void>();
     @Input() minimumWidth = 0;
     @Input() availableWidth = 1600;
     @Input() availableHeight = 1200;
@@ -271,6 +292,14 @@ export class DrawingTrayComponent implements OnDestroy {
 
     get documentName(): string {
         return this.documents.activeDocument?.name ?? UNTITLED_DRAWING;
+    }
+
+    get emptyHint(): string {
+        if (this.tools.interaction !== 'draw') return 'Choose a drawing tool to begin.';
+        if (this.tools.mode === 'pen') return 'Drag on the map to draw.';
+        if (this.tools.mode === 'annotation') return 'Click the map to place an annotation.';
+        if (this.tools.mode === 'point') return 'Click the map to place a point.';
+        return this.tools.points.length ? 'Click the map to add the next point.' : 'Click the map to place the first point.';
     }
 
     renameDocument(): void {
@@ -547,7 +576,7 @@ export class DrawingTrayComponent implements OnDestroy {
         this.tools.highlight(item.mapId, item.row?.visible === false ? undefined : item.row?.id);
     }
     /** Deliberately change the editing target through the one document owner. */
-    async choose(item: TrayRow): Promise<boolean> {
+    async choose(item: TrayRow, explicitPopover = false): Promise<boolean> {
         this.focusedKey = item.key;
         try {
             if (!(await this.documents.leaveEditor(true))) return false;
@@ -557,7 +586,7 @@ export class DrawingTrayComponent implements OnDestroy {
                 kind: 'object',
                 path: ''
             });
-            await this.tools.openSelectedHelpers();
+            await this.tools.openSelectedHelpers(explicitPopover);
             return true;
         } catch (error) {
             this.documents.notify('tray', error);

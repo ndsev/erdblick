@@ -64,7 +64,7 @@ async function saveAndCloseToolbar(page: Page, name: string): Promise<void> {
     await page.getByTestId('drawing-objects-tray').getByRole('button',{name:'Save document',exact:true}).click();
     await saveDialog(page, name);
     await page.getByTestId('drawing-exit').click();
-    await expect(page.getByTestId('drawing-toolbar').getByTestId('drawing-exit')).toBeDisabled();
+    await expect(page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit')).toHaveCount(0);
 }
 async function storedDocuments(page: Page): Promise<any[]> {
     return page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('drawingDocumentData:'))
@@ -361,7 +361,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.35);
     await expectDrawingPoints(page, 2);
     await saveAndCloseToolbar(page, 'Measurement.geojson');
-    await expect(widget.getByTestId('drawing-exit')).toBeDisabled();
+    await expect(page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit')).toHaveCount(0);
     await page.getByTestId('maps-toggle').click();
     const tree = page.getByTestId('map-tree-0');
     await expect(tree.getByTestId('origin:local')).toBeVisible();
@@ -371,12 +371,24 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await resizeMapsPanel(page, 400);
     await page.getByTestId('map-filter-input').hover();
     const row = drawingMapRow(page, 'Measurement.geojson');
+    await expect(row.locator('xpath=ancestor::*[@role="treeitem"][1]')).toHaveAttribute('aria-expanded', 'false');
     const trigger = row.getByRole('button', {name: /^Map actions for /});
     await trigger.click();
     const actions = page.locator('.map-row-menu:visible');
     await expect(actions.getByRole('menuitem', {name: 'Edit drawing'})).toBeVisible();
     await expect(actions.getByRole('menuitem', {name: 'Edit GeoJson'})).toBeVisible();
     await expect(actions.getByText(/coverage|service metadata/i)).toHaveCount(0);
+    await actions.getByRole('menuitem', {name: 'Export GeoJSON'}).click();
+    await expect(page.locator('#drawing-export-name')).toHaveValue('Measurement.geojson');
+    await expect(page.locator('editor-surface[data-editor-kind="drawing"]')).toHaveCount(0);
+    const fromMap = page.waitForEvent('download');
+    await page.getByTestId('drawing-export-confirm').click();
+    const mapDownload = await fromMap;
+    expect(mapDownload.suggestedFilename()).toBe('Measurement.geojson');
+    const exported = JSON.parse(await readFile((await mapDownload.path())!, 'utf8'));
+    expect(exported.type).toBe('FeatureCollection');
+    expect(exported.features).toHaveLength(1);
+    await trigger.click();
     const before = await page.evaluate(() => window.ebDebug!.getCamera(0));
     await actions.getByRole('menuitem', {name: 'Focus on map'}).click();
     await expect.poll(() => page.evaluate(() => window.ebDebug!.getCamera(0))).not.toBe(before);
@@ -384,6 +396,7 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await expect(trigger).toBeHidden();
     await expect(row.getByRole('button', {name: /^Focus on /})).toBeEnabled();
     await expect(row.getByRole('button', {name: 'Edit GeoJson'})).toBeVisible();
+    await expect(row.getByRole('button', {name: 'Export GeoJSON'})).toBeEnabled();
     await expect(row.locator('.coverage-flags, [aria-label^="Service metadata"]')).toHaveCount(0);
     for (const control of await row.locator('.row-controls button:visible').all()) {
         const box = (await control.boundingBox())!;
@@ -411,6 +424,10 @@ test('groups local and remote maps, hides the Drawing node and retains an editab
     await expect(tree.getByTestId('origin:local')).toBeVisible();
     await chooseDrawingMapAction(page, 'Measurement.geojson', 'Edit drawing');
     if(await tree.isVisible())await page.getByTestId('maps-toggle').click();
+    await (await revealDrawingTools(page)).getByTestId('drawing-options-toggle').click();
+    await page.getByTestId('drawing-options').getByRole('menuitem', {name: 'Export GeoJSON'}).click();
+    await expect(page.locator('#drawing-export-name')).toHaveValue('Measurement.geojson');
+    await page.getByTestId('drawing-export-form').getByRole('button', {name: 'Cancel'}).click();
     await openDrawingEditor(page);
     const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
     await expect(editor.getByRole('table')).toHaveCount(0);
@@ -527,7 +544,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await expect(toolbar.getByTestId('drawing-tool-select')).toHaveAttribute('aria-pressed', 'true');
     expect(await page.evaluate(() => window.ebDebug!.getCamera(0))).toBe(cameraBeforePen);
     await saveAndCloseToolbar(page, 'All tools.geojson');
-    await expect(toolbar.getByTestId('drawing-exit')).toBeDisabled();
+    await expect(page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit')).toHaveCount(0);
     const results = await storedDocuments(page);
     expect(results).toHaveLength(1);
     expect(JSON.parse(results[0].source).features).toHaveLength(7);
@@ -606,7 +623,57 @@ test('keeps the compact toolbar reachable after dragging, reload and a narrow vi
     await expect(toolbar.getByRole('button', {name: 'Finish drawing', exact: true})).toBeVisible();
     await page.mouse.move(0, 0);
     await page.screenshot({path: testInfo.outputPath('drawing-toolbar-narrow.png')});
-    await toolbar.getByTestId('drawing-exit').click();
-    await expect(toolbar.getByTestId('drawing-exit')).toBeDisabled();
+    await page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit').click();
+    await expect(page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit')).toHaveCount(0);
     await expect(page.getByRole('dialog', {name: 'Unsaved drawing'})).toHaveCount(0);
+});
+
+test('renders original local vertices independently of polygon outline and fill', async ({page}) => {
+    const requests = await localOnly(page);
+    await fileMenu(page, 'Import GeoJSON / coordinates file');
+    const feature = {type: 'Feature', properties: {color: '#ef2391'}, geometry: {
+        type: 'Polygon', coordinates: [[[0,0],[0.5,0],[0,0.5],[0,0]]]
+    }};
+    await page.getByLabel('Choose drawing file').setInputFiles({
+        name: 'Triangle.geojson', mimeType: 'application/geo+json', buffer: Buffer.from(JSON.stringify(feature))
+    });
+    const editor = page.locator('editor-surface[data-editor-kind="drawing"]');
+    await editor.getByTestId('surface-close-button').click();
+    const scene = () => page.evaluate(() => window.ebDebug!.subsetRenderPresentation());
+    await expect.poll(async () => (await scene()).materials).toBeGreaterThan(0);
+    if (!await page.getByTestId('map-tree-0').isVisible()) await page.getByTestId('maps-toggle').click();
+    const item = drawingMapRow(page, 'Triangle.geojson').locator('xpath=ancestor::*[@role="treeitem"][1]');
+    await expect(item).toHaveAttribute('aria-expanded', 'false');
+    await expect(item.locator('.style-preset-row')).toBeHidden();
+    await item.locator(':scope > .p-tree-node-content .p-tree-node-toggle-button').click();
+    const sheet = item.locator('.style-preset-row').filter({hasText: 'Drawing style'});
+    const toggle = sheet.getByRole('button', {name: 'Options for Drawing', exact: true});
+    const color = item.getByRole('textbox', {name: 'Default', exact: true});
+    await expect(color).toBeVisible();
+    await expect(sheet.getByRole('button', {name: 'Edit style sheet Drawing', exact: true})).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await toggle.click();
+    await expect(color).toHaveCount(0);
+    await toggle.click();
+    await expect(color).toBeVisible();
+    const option = (name: string) => item.locator('[data-testid$="-' + name + '"] input');
+    const outline = option('drawingPolygonOutlines'), fill = option('drawingPolygonFill');
+    await expect(outline).toBeChecked();
+    await expect(fill).toBeChecked();
+    await outline.uncheck();
+    // An empty local subset can still be registered. Count painted materials.
+    await expect.poll(async () => (await scene()).materials).toBe(1);
+    await fill.uncheck();
+    await expect.poll(async () => (await scene()).materials, {timeout: 10000}).toBe(0);
+    await page.getByTestId('map-display-options-button-0').click();
+    const vertices = page.getByRole('switch', {name: 'Vertices', exact: true});
+    await vertices.click();
+    await expect.poll(async () => (await scene()).materials, {timeout: 10000}).toBeGreaterThan(0);
+    await vertices.click();
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await scene()).materials, {timeout: 10000}).toBe(0);
+    await outline.check();
+    await expect.poll(async () => (await scene()).materials, {timeout: 10000}).toBeGreaterThan(0);
+    expect((await scene()).fatalPresentationFailures).toBe(0);
+    expect(requests).toEqual([]);
 });

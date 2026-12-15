@@ -890,7 +890,8 @@ test('prompts before leaving the previous drawing, keeps a flat tray and centers
         revision: rows.revision,
         operations: [{type: 'set', id: rows.rows[0].id, path: '/properties/color', value: '#2266cc'}]
     });
-    await expect(fallback).toHaveCount(0);
+    await expect(fallback).toBeVisible();
+    await expect(fallback).toHaveValue('#20a6d2');
 });
 
 test('reads independent ground and physical measurements in two views without changing XYZ source', async ({

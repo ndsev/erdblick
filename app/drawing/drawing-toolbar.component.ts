@@ -129,9 +129,6 @@ export class DrawingToolbarComponent implements AfterViewInit, AfterViewChecked,
         if (!this.tools.workspaceOpen) return undefined;
         return this.tools.interaction === 'draw' ? placementTool(this.tools.mode).id : 'select';
     }
-    get trayLabel(): string {
-        return (this.documents.trayVisible ? 'Hide' : 'Show') + ' Objects tray';
-    }
     get pinLabel(): string {
         return (this.position ? 'Dock' : 'Undock') + ' drawing toolbar';
     }
@@ -175,7 +172,8 @@ export class DrawingToolbarComponent implements AfterViewInit, AfterViewChecked,
         const same = this.panel === panel;
         this.panel = panel;
         this.popupTrigger = event.currentTarget as HTMLElement;
-        if (panel === 'menu')
+        if (panel === 'menu') {
+            const drawing = this.documents.activeDocument;
             this.menuItems = [
                 {
                     label: 'New drawing / measurement',
@@ -194,10 +192,19 @@ export class DrawingToolbarComponent implements AfterViewInit, AfterViewChecked,
                     }
                 },
                 {
+                    label: 'Export GeoJSON',
+                    disabled: this.busy || !this.documents.canExport(drawing),
+                    command: () => {
+                        this.dismiss();
+                        this.documents.beginExport(drawing);
+                    }
+                },
+                {
                     label: (this.tools.state.editingPopovers.value ? 'Hide' : 'Show') + ' editing popovers',
                     command: () => this.toggleEditingPopovers()
                 }
             ];
+        }
         if (same) this.options?.toggle(event, this.popupTrigger);
         else this.options?.show(event, this.popupTrigger);
         this.scheduleLayout();

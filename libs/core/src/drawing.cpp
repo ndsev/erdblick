@@ -548,6 +548,22 @@ bool compactDrawingFeature(Json& feature)
     return changed;
 }
 
+/** Compact drawings store authored controls instead of a GeoJSON geometry.
+ * Keep curves and ellipses independent of their presentation sampling density. */
+Json drawingControlGeometry(Json const& author)
+{
+    auto const& points = author.at("points");
+    if (author["kind"] == "polygon") {
+        auto ring = points;
+        if (!ring.empty() && ring.front() != ring.back())
+            ring.push_back(ring.front());
+        return {{"type", "Polygon"}, {"coordinates", Json::array({ring})}};
+    }
+    if (author["kind"] == "polyline")
+        return {{"type", "LineString"}, {"coordinates", points}};
+    return {{"type", "MultiPoint"}, {"coordinates", points}};
+}
+
 /** Preserve explicit raw geometry corrections, materializing only compact authored boundaries. */
 void convertDrawingFeature(Json& feature)
 {
@@ -680,19 +696,23 @@ mapget::FeatureLayerFilterRequest filterRequest(Json const& value)
         auto const scope = raw.value("scope", "feature");
         if (scope == "relation" || raw.contains("relation"))
             invalid("Style", "relation channels are unavailable for virtual drawing sources");
-        if (scope != "feature" && scope != "attribute" && scope != "auto")
+        using Scope = mapget::FeatureLayerFilterScope;
+        if (scope == "feature")
+            channel.scope_ = Scope::Feature;
+        else if (scope == "attribute")
+            channel.scope_ = Scope::Attribute;
+        else if (scope == "shapepoint")
+            channel.scope_ = Scope::ShapePoint;
+        else if (scope == "auto")
+            channel.scope_ = Scope::Auto;
+        else
             invalid("Style", "invalid filter scope");
-        channel.scope_ = scope == "attribute" ?
-            mapget::FeatureLayerFilterScope::Attribute :
-            scope == "auto" ?
-            mapget::FeatureLayerFilterScope::Auto :
-            mapget::FeatureLayerFilterScope::Feature;
         channel.rewrite_ = raw.value("rewrite", false);
         channel.featureTypes_ = raw.value("featureTypes", std::vector<std::string>{});
         channel.featureFields_ = raw.value("featureFields", std::vector<std::string>{});
         // Keep local height provenance alongside rendered geometry. Append the
         // projection so style expression slots retain their existing indices.
-        if (scope != "attribute" && !raw.contains("group"))
+        if ((scope == "feature" || scope == "auto") && !raw.contains("group"))
             for (auto field : {"attributes.drawing.heightState", "attributes.drawing.snapVertices"})
                 if (std::ranges::find(channel.featureFields_, field) ==
                     channel.featureFields_.end())
@@ -1181,7 +1201,7 @@ nlohmann::json const& DrawingSource::groundShape(Row const& row) const
 }
 
 mapget::PartitionFeatureLayer::Ptr
-DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) const
+DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport, bool sourceVertices) const
 {
     auto layer = std::make_shared<mapget::PartitionFeatureLayer>(
         mapget::PartitionId::object(0),
@@ -1196,6 +1216,9 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
     bool anchored = viewport.contains("camPosLon") && viewport.contains("camPosLat");
     if (anchored)
         anchor = {viewport.at("camPosLon"), viewport.at("camPosLat"), 0};
+    // Options affect the view model only. The canonical model used for inspection
+    // and vertex picks must never acquire duplicate rings or a different ordinal.
+    const bool fill = sourceVertices || !viewport.is_object() || viewport.value("drawingPolygonFill", true);
     Json features = Json::array();
     for (auto const& row : rows) {
         if (!anchored)
@@ -1208,31 +1231,48 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
                         anchored = true;
                     }
                 });
-        // Web Mercator presentation is separate from accepted polar geometry. Omit any
-        // affected polygon as a whole; never invent a filled closure across a clipped edge.
+        // A 3D surface already supplies its own triangulated fill. Planar
+        // polygons use the original rings, including any holes, for both paints.
+        const bool surface = !sourceVertices && !row.surface().is_null();
+        const bool outlines = !sourceVertices && viewport.is_object() ?
+            viewport.value("drawingPolygonOutlines", surface) : surface;
         Json displayParts = Json::array();
-        std::function<void(Json const&)> visible = [&](Json const& g)
-        {
-            if (g.is_null())
-                return;
-            auto type = g.at("type").get<std::string>();
-            bool limited = false;
-            eachPosition(
-                g,
-                [&](Json const& p) { limited |= std::abs(p[1].get<double>()) > MercatorLatitude; });
-            if (!limited) {
-                displayParts.push_back(g);
-                return;
-            }
-            if (type == "LineString") {
-                visibleLineParts(g["coordinates"], displayParts);
-            }
-        };
         if (row.value.value("visible", true)) {
-            if (row.surface().is_null())
-                eachGeometryPart(row.geometry(), visible);
-            else
-                eachGeometryPart(drawingSurfaceOutline(row.geometry()), visible);
+            // The display path is geodesically resampled. Only source positions
+            // have stable point indices, including for multi-part GeoJSON.
+            Json controls;
+            auto const* geometry = &row.geometry();
+            if (sourceVertices && row.derived->authored && row.feature.contains("erdblick:drawing")) {
+                controls = drawingControlGeometry(row.feature.at("erdblick:drawing"));
+                geometry = &controls;
+            }
+            else if (sourceVertices && row.feature.contains("geometry"))
+                geometry = &row.feature.at("geometry");
+            eachGeometryPart(*geometry, [&](Json const& g)
+            {
+                auto const type = g.at("type").get<std::string>();
+                bool limited = false;
+                eachPosition(
+                    g,
+                    [&](Json const& p) { limited |= std::abs(p[1].get<double>()) > MercatorLatitude; });
+                if (type == "Polygon") {
+                    // Never invent a filled closure across a clipped edge.
+                    if (fill && !surface && !limited)
+                        displayParts.push_back(g);
+                    if (outlines && (surface || !limited)) {
+                        for (auto const& ring : g.at("coordinates")) {
+                            if (limited)
+                                visibleLineParts(ring, displayParts);
+                            else
+                                displayParts.push_back({{"type", "LineString"}, {"coordinates", ring}});
+                        }
+                    }
+                }
+                else if (!limited)
+                    displayParts.push_back(g);
+                else if (type == "LineString")
+                    visibleLineParts(g.at("coordinates"), displayParts);
+            });
         }
         Json display = displayParts.empty() ?
             Json(nullptr) :
@@ -1256,9 +1296,9 @@ DrawingSource::materialize(std::vector<Row> const& rows, Json const& viewport) c
         auto const& author = row.recognized && row.feature.contains("erdblick:drawing") ?
             row.feature.at("erdblick:drawing") : emptyAuthor;
         auto policy = author.empty() ? row.decorationSettings : measurementPolicy(author, viewport);
-        if (row.value.value("visible", true) && !row.surface().is_null()) {
+        if (!sourceVertices && row.value.value("visible", true) && !row.surface().is_null()) {
             auto const& points = row.derived->mesh;
-            if (!points.empty()) {
+            if (fill && !points.empty()) {
                 auto geometry =
                     layer->at(i)->geom()->newGeometry(mapget::GeomType::Mesh, points.size());
                 for (auto const& point : points)
@@ -2319,9 +2359,17 @@ void DrawingSource::filter(std::string const& request, SharedUint8Array& out) co
         exact.requestOrdinal_ = roots.size();
         roots.push_back(std::move(exact));
     }
-    auto viewModel = json.contains("drawingViewport") ?
-        materialize(rows_, json["drawingViewport"]) :
-        model_;
+    auto viewport = json.value("drawingViewport", Json::object());
+    if (json.contains("bindings")) {
+        for (auto const* key : {"drawingPolygonOutlines", "drawingPolygonFill"})
+            if (auto option = json["bindings"].find(key); option != json["bindings"].end())
+                viewport[key] = option->get<bool>();
+    }
+    const bool sourceVertices = std::ranges::all_of(native.channels_, [](auto const& channel) {
+        return channel.scope_ == mapget::FeatureLayerFilterScope::ShapePoint;
+    });
+    auto viewModel = viewport.empty() && !sourceVertices ? model_ :
+        materialize(rows_, viewport, sourceVertices);
     auto result = native.filterSource(*viewModel, true, roots);
     if (!result)
         throw std::runtime_error(result.error().message);

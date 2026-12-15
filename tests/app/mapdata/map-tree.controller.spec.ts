@@ -718,7 +718,8 @@ describe('Local and Remote presentation groups', () => {
             layers: {Drawing: featureLayer('Drawing')}});
         local.visible = [true, false];
         const drawing = local.layers.get('Drawing')!;
-        drawing.children = [new StyleOptionNode(local.id, drawing.id, styleOption('drawingColor', 'Drawing color'), 'drawing', 'drawing')];
+        const preset = new LayerPresetNode(local.id, drawing.id, [], ['drawing']);
+        drawing.children = [preset, new StyleOptionNode(local.id, drawing.id, styleOption('drawingColor', 'Drawing color'), 'drawing', 'drawing')];
         const remote = new MapTreeNode({...source('RemoteMap'), layers: {Drawing: featureLayer('Drawing')}});
         remote.visible = [false, true];
         const preview = new MapTreeNode({...source('cursor'), origin: 'virtual', transient: true});
@@ -727,7 +728,12 @@ describe('Local and Remote presentation groups', () => {
         expect(grouped.map(node => node.label)).toEqual(['Local', 'Remote']);
         expect(grouped.map(node => node.mapIds)).toEqual([['drawing-local'], ['RemoteMap']]);
         expect(grouped[0].visible).toEqual([true, false]);
-        expect(grouped[0].children![0].children!.map(node => node.id)).toEqual(['drawingColor']);
+        expect(grouped[0].children![0].children!.map(node => node.id)).toEqual(['layer-preset', 'drawingColor']);
+        preset.collapsedStyles[0] = new Set(['drawing']);
+        const rows = (view: number, query = '') => filterMapTreeNodes([local], query, view)[0].children!.map(node => node.id);
+        expect(rows(0)).toEqual(['layer-preset']);
+        expect(rows(1)).toEqual(['layer-preset', 'drawingColor']);
+        expect(rows(0, 'color')).toEqual(['layer-preset', 'drawingColor']);
         expect(grouped[1].children![0].children!.map(node => node.id)).toEqual(['Drawing']);
         expect(local.children).toEqual([drawing]); // Native/control tree is unchanged.
         expect(filterMapTreeNodes(nodes, '', 0, false).map(node => node.id)).toEqual(['RemoteMap', 'drawing-local']);

@@ -50,6 +50,8 @@ declare global {
             ) => Promise<Record<string, unknown>>;
             /** Application state used to drive the same selection path as picking and search. */
             stateService: ErdblickDebugApi['stateService'];
+            /** Per-view camera offsets and projection mode used by drawing tests. */
+            viewSettings: ErdblickDebugApi['viewSettings'];
             /** Dispatches a declared owner action through the same boundary as MCP and the omnibar. */
             executeAction: ErdblickDebugApi['executeAction'];
             /**

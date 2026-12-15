@@ -19,7 +19,7 @@ import {MapViewState} from '../mapview/mapview.state';
         >
             <p>Choose GeoJSON (.geojson, .json) or UTF-8 coordinates (.txt, .csv, .coordinates).</p>
             <p>Coordinate rows: longitude latitude [height in cm] description. Coordinates are converted to GeoJSON for editing, browser storage, and export.</p>
-            <p>Files and edits are kept in this browser and restored on reload. Use Export in the Editor to download a separate copy.</p>
+            <p>Files and edits are kept in this browser and restored on reload. Use Export GeoJSON in the drawing menu or Export in the editor to download a separate copy.</p>
             <input
                 type="file"
                 multiple

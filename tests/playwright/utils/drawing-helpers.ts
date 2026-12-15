@@ -110,7 +110,7 @@ export async function drawingAction(page:Page,name:string,input:Record<string,un
             try{return {value:await window.ebDebug!.executeAction('viewer_drawing_'+name,input)};}
             catch(error){return {error:String(error)};}
         },{name,input});
-        if(!['objects','read'].includes(name)||input.revision!==undefined||!result.error?.includes('Document changed during read'))break;
+        if(!['objects','read'].includes(name)||input['revision']!==undefined||!result.error?.includes('Document changed during read'))break;
         await page.waitForTimeout(25);
     }
     if(result.error)throw new Error(result.error);return result.value;

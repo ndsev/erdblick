@@ -18,6 +18,43 @@ import {
  */
 
 test.describe('Multi-view synchronisation', () => {
+    test('view headers stay reachable at both edges and only their chevrons collapse', async ({page, request}) => {
+        await setupTwoViewsWithPositionSync(page, request);
+        const views = page.getByTestId('map-tabs');
+        const left = views.getByTestId('map-tab-0');
+        const right = views.getByTestId('map-tab-1');
+        // Ensure both trees are taller than the pane, regardless of the test catalog.
+        await views.locator('.map-view-content').evaluateAll(nodes => nodes.forEach(node => {
+            (node as HTMLElement).style.minHeight = '130vh';
+        }));
+        await views.evaluate(el => el.scrollTop = 0);
+        const first = left.locator('.maps-header');
+        const second = right.locator('.maps-header');
+        const pane = (await views.boundingBox())!;
+        const h = (await first.boundingBox())!.height;
+        expect((await page.getByTestId('map-filter').boundingBox())!.height).toBeCloseTo(h, 0);
+        await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(pane.y + pane.height - h, 0);
+        for (const header of [first, second]) {
+            const title = header.locator('.maps-view-title');
+            await expect(title.getByText('Maps', {exact: true})).toHaveCSS('font-weight', '700');
+            await expect(title.getByText(/^(Left|Right)$/)).toHaveCSS('font-weight', '700');
+        }
+        await right.locator('.maps-view-title').click();
+        await expect.poll(async () => (await right.locator('.map-view-content').boundingBox())!.y)
+            .toBeCloseTo(pane.y + 2 * h, 0);
+        await views.evaluate(el => el.scrollTop = el.scrollHeight);
+        expect((await first.boundingBox())!.y).toBeCloseTo(pane.y, 0);
+        expect((await second.boundingBox())!.y).toBeCloseTo(pane.y + h, 0);
+        await left.locator('.maps-view-title').click();
+        await expect.poll(() => views.evaluate(el => el.scrollTop)).toBe(0);
+        for (const section of [left, right]) {
+            await expect(section.locator('.maps-view-toggle')).toHaveAttribute('aria-expanded', 'true');
+        }
+        await right.locator('.maps-view-toggle').click();
+        await expect(right.locator('.maps-view-toggle')).toHaveAttribute('aria-expanded', 'false');
+        await expect(left.locator('.maps-view-toggle')).toHaveAttribute('aria-expanded', 'true');
+    });
+
     test('second view can be added and synchronised', async ({ page, request }) => {
         await setupTwoViewsWithPositionSync(page, request);
         // Both views should be represented as tabs in the layer dialog.

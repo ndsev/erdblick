@@ -134,7 +134,7 @@ private:
     /** Build and commit a candidate, with optional known row identities for structured edits. */
     std::string install(std::string const& text, std::vector<uint64_t> const& identities = {}, bool preservePreviousIds = false);
     /** Materialize sanitized geometry and ordinary property trees in a fresh destination model. */
-    mapget::PartitionFeatureLayer::Ptr materialize(std::vector<Row> const& rows, nlohmann::json const& viewport = nullptr) const;
+    mapget::PartitionFeatureLayer::Ptr materialize(std::vector<Row> const& rows, nlohmann::json const& viewport = nullptr, bool sourceVertices = false) const;
     mapget::DataSourceInfo metadata_;
     std::shared_ptr<mapget::StringPool> strings_;
     mapget::PartitionFeatureLayer::Ptr model_;

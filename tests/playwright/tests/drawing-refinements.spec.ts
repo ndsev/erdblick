@@ -9,7 +9,9 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     await navigateToStateSnapshotRoot(page);await startDrawing(page);
     const toolbar=page.getByTestId('drawing-toolbar'),canvas=page.locator('canvas').first(),bounds=(await canvas.boundingBox())!;
     await toolbar.getByTestId('drawing-tool-polygon').click();
-    const snap=toolbar.getByRole('button',{name:'Snap to geometry',exact:true});await snap.click();await expect(snap).toHaveAttribute('aria-pressed','true');
+    const snap=toolbar.getByRole('button',{name:'Snap to geometry',exact:true});
+    await expect(snap).toHaveAttribute('aria-pressed','true');
+    await snap.click();await expect(snap).toHaveAttribute('aria-pressed','false');
     await page.mouse.click(bounds.x+200,bounds.y+bounds.height*.6);
     await toolbar.getByTestId('drawing-tool-select').click();await expectDrawingPoints(page, 1);
     await page.mouse.click(bounds.x+300,bounds.y+bounds.height*.6);await expectDrawingPoints(page, 1);
@@ -50,7 +52,7 @@ test('remembers the magnet, resumes incomplete controls through the tool, and fo
     await expect(editor.getByRole('alert')).toContainText('last valid revision');
     await format.click();
     await expect(code).toHaveText('{"unfinished":');
-    await expect(snap).toHaveAttribute('aria-pressed','true');
+    await expect(snap).toHaveAttribute('aria-pressed','false');
 });
 
 test('declutters actual annotation and measurement rendering while retaining values across zoom',async({page, browserName},testInfo)=>{

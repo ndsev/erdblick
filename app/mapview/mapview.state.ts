@@ -341,7 +341,7 @@ export class MapViewState {
         {name: "digitizationDirection", defaultValue: false, schema: Boolish, urlParamName: "dd"}, () => this.viewIds
     );
     readonly viewScaleState = this.persistence.registerPerViewState<boolean>({
-        name: 'mapScale', defaultValue: false, schema: Boolish, urlParamName: 'scale'
+        name: 'mapScale', defaultValue: true, schema: Boolish, urlParamName: 'scale'
     }, () => this.viewIds);
 
     readonly viewTileBordersState = this.persistence.registerPerViewState<boolean>(

@@ -51,20 +51,22 @@ for(const darkMode of ['off','on'] as const){
             expect(await toolbar.locator('.tool-strip button,.tool-strip input').evaluateAll(elements=>elements.filter(element=>(element as HTMLElement).tabIndex===0).length)).toBe(1);
             await page.keyboard.press('End');
             await expect(toolbar.getByRole('button',{name:'Undock drawing toolbar'})).toBeFocused();
-            for (const name of ['Hide Objects tray', 'Exit drawing mode', 'Finish drawing', 'Drawing options']) {
+            for (const name of ['Finish drawing', 'Drawing options']) {
                 await page.keyboard.press('ArrowUp');
                 await expect(toolbar.getByRole('button', {name, exact:true})).toBeFocused();
             }
             await page.keyboard.press('Enter');
             const options=page.getByTestId('drawing-options');await expect(options).toBeInViewport({ratio:1});
-            await expect(options.getByRole('menuitem')).toHaveCount(3);
+            await expect(options.getByRole('menuitem')).toHaveCount(4);
+            await expect(options.getByRole('menuitem',{name:'Export GeoJSON'})).toBeInViewport();
             await expect(options.getByRole('menu')).toBeFocused();
             await expect(options.getByRole('menuitem',{name:/snapp/i})).toHaveCount(0);
             await page.keyboard.press('Escape');await expect(options).toBeHidden();
             await expect(toolbar.getByRole('button',{name:'Drawing options'})).toBeFocused();
             const snap=toolbar.getByRole('button',{name:'Snap to geometry',exact:true});
-            await snap.focus();await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','true');
+            await snap.focus();await expect(snap).toHaveAttribute('aria-pressed','true');
             await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','false');
+            await snap.press('Space');await expect(snap).toHaveAttribute('aria-pressed','true');
             await expect(toolbar.getByRole('toolbar')).toHaveAccessibleDescription(toolStatus!);
             await page.keyboard.press('Escape');
             await expect(launcher).toBeFocused();
@@ -176,17 +178,16 @@ test.describe('persistent drawing toolbar', () => {
     test('keeps saved data idle and starts one independent document from the strip', async ({page}) => {
         await navigateToStateSnapshotRoot(page);
         const bar = await revealDrawingTools(page);
-        const exit = bar.getByTestId('drawing-exit');
-        await expect(exit).toBeDisabled();
+        const exit = page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit');
+        await expect(exit).toHaveCount(0);
         await expect(bar.locator('[data-testid^="drawing-tool-"][aria-pressed=true]')).toHaveCount(0);
         await bar.getByTestId('drawing-tool-select').click();
         await expect(exit).toBeEnabled();
         const tray = page.getByTestId('drawing-objects-tray');
+        await expect(bar.getByRole('button',{name:/^(Hide|Show) Objects tray$/})).toHaveCount(0);
         await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
-        await bar.getByRole('button',{name:'Hide Objects tray'}).click();
-        await expect(tray).toHaveCount(0);
-        await bar.getByRole('button',{name:'Show Objects tray'}).click();
         await expect(tray).toHaveClass(/collapsed/);
+        await expect(exit).toBeVisible();
         await tray.getByRole('button',{name:'Toggle Objects tray'}).click();
         expect((await drawingAction(page, 'list')).total).toBe(0);
         await exit.click();
@@ -205,7 +206,7 @@ test.describe('persistent drawing toolbar', () => {
         const read = () => drawingAction(page, 'objects', {mapId:original.mapId});
         const before = await read();
         expect((await list()).activeTarget).toBeNull();
-        await expect(exit).toBeDisabled();
+        await expect(exit).toHaveCount(0);
         await point.click();
         await expect(point).toHaveAttribute('aria-pressed', 'true');
         await page.mouse.click(300, 460);
@@ -240,12 +241,12 @@ test.describe('persistent drawing toolbar', () => {
         await expect(polygon).toHaveAttribute('aria-pressed','true');
         await page.mouse.click(220,450);
         await expect.poll(state).toMatchObject({pointCount:1,mode:'polygon'});
-        await bar.getByTestId('drawing-exit').click();
+        await page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit').click();
         await expect(page.getByTestId('drawing-objects-tray')).toHaveCount(0);
         await bar.getByTestId('drawing-tool-annotation').click();
         await page.mouse.click(220,450);
         await page.getByRole('textbox',{name:'Annotation text'}).fill('Never added');
-        await bar.getByTestId('drawing-exit').click();
+        await page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit').click();
         await expect(page.getByTestId('drawing-annotation-popover')).toHaveCount(0);
         await page.keyboard.press('Escape');
         expect(await state()).toMatchObject({annotationPrompt:false,visible:false,activeTarget:null});
@@ -262,7 +263,7 @@ test.describe('persistent drawing toolbar', () => {
         await page.mouse.click(280, 450);
         const text = page.getByRole('textbox',{name:'Annotation text'});
         await text.fill('Unsubmitted');
-        const exit = bar.getByTestId('drawing-exit');
+        const exit = page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit');
         await exit.click();
         const prompt = page.getByRole('dialog',{name:'Unsaved drawing'});
         await expect(prompt.getByRole('button',{name:'Save',exact:true})).toBeDisabled();

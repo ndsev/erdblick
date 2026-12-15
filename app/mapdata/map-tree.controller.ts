@@ -271,8 +271,8 @@ export class MapTreeNode {
     updateVisibilityFromChildren(numViews: number) {
         this.visible = Array.from({length: numViews}, (_, index) =>
             this.onlyFeatureLayers.some(layer => layer.viewConfig[index]?.visible));
-        // Start active maps open. Subsequent visibility changes preserve the user's expansion.
-        this.expanded ??= this.visible.some(Boolean);
+        // A drawing exposes its style settings directly. Keep those closed until requested.
+        this.expanded ??= this.info.origin !== "virtual" && this.visible.some(Boolean);
     }
 
     /** Iterates every feature layer below this map node. */
@@ -394,10 +394,10 @@ function mapTreeNodeChildren(
         return rows;
     }
     if (node instanceof MapTreeNode) {
-        // The internal Drawing partition remains in the canonical tree for styling/visibility.
-        // Local maps expose its controls directly, without an artificial layer row.
+        // Skip the synthetic Drawing layer row, but keep the same sheet headers,
+        // controls and per-view expansion state as any other feature layer.
         return node.children.flatMap<MapTreeSourceNode>(layer => node.info.origin === "virtual" && layer.id === "Drawing"
-            ? layerStyleOptions(layer) : [layer]);
+            ? mapTreeNodeChildren(layer, viewIndex, query) ?? [] : [layer]);
     }
     if (node instanceof GroupTreeNode) {
         return node.children.filter(child => !(child instanceof MapTreeNode && child.info.transient));
@@ -683,12 +683,8 @@ export class MapLayerTree {
                 // A sheet still has an editor and a heading when it declares no options (e.g. POI).
                 const sheets = styleSheets.filter(style =>
                     style.visible && style.featureLayerStyle?.hasLayerAffinity(layer.id));
-                // The built-in fallback colour only affects objects that lack a colour.
-                const usesOwnColors = map.info.origin === "virtual" && layer.id === "Drawing"
-                    && map.info.drawingMissingColorCount === 0;
                 const options = sheets.flatMap(style => style.options
-                    .filter(option => !option.internal && !(usesOwnColors && option.id === "drawingColor"
-                        && !style.imported && !style.modified && /(?:^|\/)drawing-style\.yaml(?:[?#]|$)/.test(style.url)))
+                    .filter(option => !option.internal)
                     .map(option => new StyleOptionNode(layer.mapId, layer.id, option, style.id, style.shortId)));
                 const presets = this.mapPresetService.presetsForLayer(layer.id, options);
                 // Keep the layer's presets first. A shared overlay with only internal

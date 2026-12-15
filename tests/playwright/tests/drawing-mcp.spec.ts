@@ -232,7 +232,11 @@ for(const transport of ['remote','document'] as DrawingTransport[])test.describe
         await m.call('presentation',{action:'select',viewId,revision,target:targets[0]});
         for(const action of ['highlight','fit'])await m.call('presentation',{action,viewId,mapId,objectId:rows[0].id,revision});
         await m.call('presentation',{action:'unhighlight',viewId});
-        for(const action of ['collapse','show','hide']){await m.call('presentation',{action,viewId});const state=await m.call('state');expect(state.trayVisible).toBe(action!=='hide');expect(state.trayCollapsed).toBe(action==='collapse');}
+        for(const action of ['collapse','show']){
+            await m.call('presentation',{action,viewId});
+            expect(await m.call('state')).toMatchObject({trayVisible:true,trayCollapsed:action==='collapse'});
+            await expect(page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit')).toBeVisible();
+        }
         for(const action of ['apply','reset'])await m.call('presentation',{action,viewId,mapId,revision});
         await m.call('presentation',{action:'clear',viewId});expect((await m.call('presentation',{action:'read',viewId})).selection).toBeNull();
         await m.failure('presentation',{action:'select',viewId,revision:revision-1,target:targets[0]},'stale_revision');

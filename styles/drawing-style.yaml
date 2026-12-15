@@ -2,7 +2,10 @@ name: Drawing
 version: 2
 layer: '^Drawing$'
 options:
-  - {id: drawingColor, label: Default, type: color, default: '#20a6d2'}
+  - {id: drawingColor, label: Default, description: "Color for objects without their own color.", type: color, default: '#20a6d2'}
+  # The virtual source applies these to the display geometry before filtering.
+  - {id: drawingPolygonOutlines, label: Polygon outlines, type: bool, default: true}
+  - {id: drawingPolygonFill, label: Polygon fill, type: bool, default: true}
 interaction-effects:
   hover: {tint: yellow, tint-mix: 0.65, edge-width: 2}
   selection: {tint: white, tint-mix: 0.7, edge-width: 3}

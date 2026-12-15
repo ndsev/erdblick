@@ -53,7 +53,7 @@ test('renames the tray title inline and prefills the first save without publishi
     const strip = toolbar.getByRole('toolbar');
     await expect(strip.getByRole('button', {name: /\bundo\b/i})).toHaveCount(0);
     await expect(tray.getByRole('button', {name: 'Undo drawing edit'})).toBeEnabled();
-    const actions = ['Undock drawing toolbar', 'Hide Objects tray', 'Exit drawing mode', 'Discard current object', 'Finish drawing'];
+    const actions = ['Undock drawing toolbar', 'Discard current object', 'Finish drawing'];
     for (const [index, label] of actions.entries())
         await expect(strip.locator('button').nth(-index - 1)).toHaveAccessibleName(label);
     await strip.getByRole('button', {name: 'Finish drawing'}).click();
@@ -137,10 +137,12 @@ test('remembers measurements, keeps choices when hidden, and names the document 
     await expect(tray.locator('.tray-target')).toHaveCount(0);
     await toolbar.getByTestId('drawing-options-toggle').click();
     const menu = page.getByTestId('drawing-options');
-    await expect(menu.getByRole('menuitem')).toHaveCount(3);
+    await expect(menu.getByRole('menuitem')).toHaveCount(4);
     await page.keyboard.press('Escape');
-    await toolbar.getByRole('button',{name:'Hide Objects tray',exact:true}).click();
-    await expect(tray).toHaveCount(0);await expect(toolbar).not.toContainText('Measured survey');
+    await tray.getByRole('button',{name:'Toggle Objects tray',exact:true}).click();
+    await expect(tray.getByTestId('drawing-document-title')).toHaveText('Measured survey');
+    await expect(tray.getByTestId('drawing-exit')).toBeVisible();
+    await expect(toolbar).not.toContainText('Measured survey');
     await page.mouse.move(0,0);await page.screenshot({path:testInfo.outputPath('measurement-toolbar.png'),fullPage:true});
     await page.reload();await waitForAppReady(page);
     const configuration=await action(page,'tool',{action:'configure'});

@@ -34,6 +34,13 @@ test('remembers the editing popover preference across reload and new drawings wh
     await page.mouse.click(f.a.x,f.a.y);await f.canvas.focus();await page.keyboard.press('Enter');
     await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
     expect(await action(page,'state')).toMatchObject({active:true,interaction:'edit',editingPopovers:false});
+    const tray = page.getByTestId('drawing-objects-tray');
+    await tray.getByRole('button', {name:'Open editing popover'}).click();
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(1);
+    expect((await action(page,'state')).editingPopovers).toBe(false);
+    await f.canvas.focus();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('drawing-helper')).toHaveCount(0);
     const before=(await feature(page,f.mapId,f.objectId))['erdblick:drawing'].points[0];
     await page.mouse.move(f.a.x,f.a.y);await page.mouse.down();
     await page.mouse.move(f.a.x-45,f.a.y-25,{steps:10});await page.mouse.up();

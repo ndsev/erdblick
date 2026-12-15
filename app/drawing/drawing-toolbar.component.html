@@ -189,25 +189,15 @@
                 </button>
             }
         }
-        <button type="button" tabindex="-1" data-focus="exit" [disabled]="!tools.workspaceOpen || busy"
-            aria-label="Exit drawing mode" pTooltip="Exit drawing mode"
-            data-testid="drawing-exit" (click)="exit()">
-            <span class="material-symbols-outlined" aria-hidden="true">edit_off</span>
-        </button>
-        <button type="button" tabindex="-1" data-focus="tray" [disabled]="!tools.workspaceOpen"
-            [attr.aria-label]="trayLabel" [pTooltip]="trayLabel"
-            [attr.aria-expanded]="documents.trayVisible"
-            (click)="tools.setTray(!documents.trayVisible)">
-            <span class="material-symbols-outlined" aria-hidden="true">{{documents.trayVisible ? 'bottom_panel_close' : 'bottom_panel_open'}}</span>
-        </button>
         <button type="button" tabindex="-1" data-focus="pin" [attr.aria-label]="pinLabel" [pTooltip]="pinLabel"
             (click)="pin()">
             <span class="material-symbols-outlined" aria-hidden="true">{{position ? 'keep' : 'keep_off'}}</span>
         </button>
     </div>
 </section>
-@if (documents.trayVisible) {
+@if (tools.workspaceOpen) {
     <drawing-tray #tray
+        [closeDisabled]="!tools.workspaceOpen || busy" (closeRequested)="exit()"
         [style.top.px]="trayTop" [style.right.px]="trayRight"
         [style.--tray-max-height]="trayHeight + 'px'"
         [style.--drawing-control-size]="trayWidth < 360 ? '24px' : '32px'"

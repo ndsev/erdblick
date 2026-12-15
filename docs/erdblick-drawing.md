@@ -4,7 +4,7 @@ Use **File → New drawing / measurement** to start an independent document, or 
 
 You can also open **Search** and choose **New Drawing** or **Open Drawing** without typing. Each **Open Drawing** entry shows the document name.
 
-The Maps accordion groups datasources under **Local** and **Remote**. A local map has an Edit drawing button and a separate permanent-delete button. Edit drawing opens Select mode and the Objects tray; it does not open the raw Editor. The tray header names the active document. Use **Edit GeoJson** in Maps or in the toolbar menu to edit its GeoJSON. Maps and the Editor identify the editing target, and the tray highlights the selected object. Hover does not change that target. Picking a local object selects its document and opens the Objects tray with the object highlighted. Local drawing clicks, including Ctrl-click, do not open inspection; editing starts immediately. Remote map features retain ordinary inspection.
+The Maps panel groups datasources under **Local** and **Remote**. A local map has an Edit drawing button and a separate permanent-delete button. Edit drawing opens Select mode and the Objects tray; it does not open the raw Editor. The tray header names the active document. Use **Edit GeoJson** in Maps or in the toolbar menu to edit its GeoJSON. Maps and the Editor identify the editing target, and the tray highlights the selected object. Hover does not change that target. Picking a local object selects its document and opens the Objects tray with the object highlighted. Local drawing clicks, including Ctrl-click, do not open inspection; editing starts immediately. Remote map features retain ordinary inspection.
 
 ## Draw, finish, save or discard
 
@@ -18,7 +18,7 @@ The tray edits **one document at a time**. **Save document** asks for a **Name**
 
 When leaving a changed or nonempty unsaved drawing, choose **Save**, **Discard** or **Keep drawing**. First Save asks for a name and pre-fills any name you already entered. Later saves update the same document. Discard removes an unsaved draft or restores the last saved version. With an incomplete object alongside existing work, keep drawing to finish or clear it before saving. A cancelled switch or failed save keeps the current document open. Reopening a saved document starts a fresh history. Switching between objects in the same document keeps that history.
 
-Save establishes a browser-local baseline. **Export** downloads a separate GeoJSON file without marking changes saved. Imported files are saved under new local identities, with their accepted GeoJSON as the initial baseline. Coordinate files are converted to GeoJSON before persistence.
+Save establishes a browser-local baseline. **Export** downloads a separate GeoJSON file without marking changes saved. You can also use **Export GeoJSON** from the drawing menu or the drawing row in Maps without opening the editor. Imported files are saved under new local identities, with their accepted GeoJSON as the initial baseline. Coordinate files are converted to GeoJSON before persistence.
 
 Export opens a filename form with **Include complete geodesic shapes**, unchecked each time. **Leave unchecked for erdblick; enable for other GeoJSON apps.** The default file keeps compact drawing controls. Checking the option adds calculated standard geometry to the downloaded copy; it does not change the local document or its name. Full geometry can produce much larger files. Reimporting an unchanged full export restores compact storage; if another application removes the drawing metadata, erdblick preserves the resulting ordinary GeoJSON geometry.
 
@@ -26,7 +26,7 @@ Editor Save commits the active document. Explicit document Discard removes a new
 
 Draft recovery is automatic, including invalid raw text and incomplete tool controls. Recovered unsaved documents reopen in the tray; implicit tool drafts remain hidden from Maps after reload. Save and recovery are distinct: recovery does not establish the version used by Discard. Browser copies belong to the current origin and browser profile; clearing site data removes them. Storage failure retains live work and the prior stored revision. The shared message offers **Retry browser save**; the Editor also permits exporting valid data or copying raw text. Stale-tab detection is best effort because localStorage has no compare-and-swap transaction.
 
-**Exit drawing mode** follows the same save and discard rules as switching documents. An empty new draft is removed, including a partial first shape with no completed objects. The toolbar remains available after exit. On reload, saved maps are visible without an editing session. A recovery draft reopens paused in the tray.
+Use **Close drawing document** (×) on the Objects tray to leave drawing mode. It follows the same save and discard rules as switching documents. An empty new draft is removed, including a partial first shape with no completed objects. The toolbar remains available after exit. On reload, saved maps are visible without an editing session. A recovery draft reopens paused in the tray.
 
 ## Toolbar and Objects tray
 
@@ -36,7 +36,7 @@ To keep the button even on wide screens, enable **Edit → Preferences → Gener
 
 Use **Undock drawing toolbar** to float the toolbar over the map. Drag the grip or focus it and press **Alt + Arrow** to move by 10 pixels. Hold **Shift** as well to move by 40 pixels. Drag onto the menubar or choose **Dock drawing toolbar** to return it. The browser remembers placement. Changing map focus leaves the toolbar in place.
 
-**Hide Objects tray** and **Show Objects tray** control the tray independently of the fold button in its header. The tray follows the toolbar or the compact button. Drag either lower corner to resize it. The tray keeps the horizontal toolbar as its minimum width when space allows. A narrow window temporarily limits the displayed size.
+The **Objects** tray stays open while a drawing is active. Its chevron folds the list and keeps the document title and close button visible. The tray follows the toolbar or the compact button. Drag either lower corner to resize it. The tray keeps the horizontal toolbar as its minimum width when space allows. A narrow window temporarily limits the displayed size.
 
 Open **Help → Controls → Drawing** for shortcuts. Use Tab to enter or leave the toolbar, Left and Right in a row, or Up and Down in a column. Home and End go to the first and last enabled controls. Enter or Space activates the focused control.
 
@@ -48,7 +48,11 @@ Choices in **Measurement settings** apply to all objects with measurements enabl
 
 This browser remembers your choices across reloads. Changing display options leaves the drawing and its undo history untouched. Opening, recovering or undoing an object keeps the shared settings. Reloading does not activate drawing input. A failed preference write is reported without discarding live work.
 
-The three-dot menu contains **New drawing / measurement**, **Edit GeoJson** and **Show/Hide editing popovers**. Settings open immediately below their button with a small gap, flipping above near the bottom edge. The toolbar has a single strip of controls. **Finish drawing** and **Discard current object** appear beside **Exit drawing mode** when available. Measurements appear on the map. The color swatch opens the PrimeNG picker and precise hex entry. Use **Undo** and **Redo** in the Objects tray. Tray Save updates the existing named document directly, including when the tray is collapsed.
+In **Maps & Layers**, local drawings start collapsed. Expand one to set the default color or switch **Polygon outlines**
+and **Polygon fill** independently. **Map display settings → Vertices**
+also shows the original vertices of local geometry.
+
+The three-dot menu contains **New drawing / measurement**, **Edit GeoJson**, **Export GeoJSON** and **Show/Hide editing popovers**. Settings open immediately below their button with a small gap, flipping above near the bottom edge. The toolbar has a single strip of controls. **Finish drawing** and **Discard current object** appear when available. Choose **Open editing popover** on an object row to edit it once while **Hide editing popovers** is on. Measurements appear on the map. The color swatch opens the PrimeNG picker and precise hex entry. Use **Undo** and **Redo** in the Objects tray. Tray Save updates the existing named document directly, including when the tray is collapsed.
 
 ![Drawing tools, Save and the Objects tray](screenshots/drawing-workspace.png)
 
@@ -69,7 +73,7 @@ The three-dot menu contains **New drawing / measurement**, **Edit GeoJson** and 
 
 ## Exact map helpers and selection
 
-**Hide editing popovers** disables object, vertex, edge and existing-label helpers until you enable them again in the toolbar menu. The choice is remembered in this browser across reloads and new drawings. Selection, Enter to enter editing, dragging/snapping and Undo/Redo remain available; Enter does not override the preference. Apply or reset unfinished helper fields before hiding them. The prompt used to create a new text label remains available. The following helper-opening behavior applies while editing popovers are enabled, which is the default.
+**Hide editing popovers** stops object, vertex, edge and existing-label helpers from opening automatically. You can still open a helper from an object row in the tray. The choice is remembered in this browser across reloads and new drawings. Selection, Enter to enter editing, dragging/snapping and Undo/Redo remain available; Enter does not override the preference. Apply or reset unfinished helper fields before hiding them. The prompt used to create a new text label remains available. The following helper-opening behavior applies while editing popovers are enabled, which is the default.
 
 Click a local object, vertex, curve control or annotation to edit it and open its helper immediately. There is one selected target and one helper. Selecting another target replaces it after valid pending fields are applied; invalid fields retain their helper with a diagnostic. Opening a helper alone does not mutate source.
 
@@ -95,7 +99,7 @@ Save and document switching apply valid fields before saving. Invalid/stale fiel
 
 **Ctrl+Z / Ctrl+Y** (or Cmd+Z / Cmd+Shift+Z) use the document history from the focused canvas, toolbar, tray or helper headers, including after Finish or Select / inspect. Inputs and the GeoJSON editor retain text undo. Each placed vertex, accepted drag, completed pen stroke and applied row is one step. Save retains history; switching documents releases it. Structural edits conservatively return affected child selection to its owning object instead of selecting a different vertex at an old index.
 
-Enable **Snap to geometry** to attract vertices, points, label anchors and ellipse center/radius handles within 10 CSS pixels. Targets include rendered source points, point-cloud samples, line interiors and physical surfaces. Curve controls and edge diamonds do not snap. The toggle is remembered locally, outside URLs and snapshots. Mesh triangulation edges and sampled curve vertices are not extra logical targets. A cloud hit resolves its exact source XYZ on the render worker; it does not copy or scan the full cloud on the UI thread.
+**Snap to geometry** is on by default. It attracts vertices, points, label anchors and ellipse center/radius handles within 10 CSS pixels. Targets include rendered source points, point-cloud samples, line interiors and physical surfaces. Curve controls and edge diamonds do not snap. The toggle is remembered locally, outside URLs and snapshots. Mesh triangulation edges and sampled curve vertices are not extra logical targets. A cloud hit resolves its exact source XYZ on the render worker; it does not copy or scan the full cloud on the UI thread.
 
 The toolbar's **Move selected vertex** provides a destination-click alternative. **Delete selected vertex**, or Delete on a focused map handle, uses native minimum-size and closure validation. The repeated endpoint of an imported closed ring aliases its first vertex. Aggregate helper rows expose Insert/Delete actions; a geographic curve split that cannot meet the 1 cm sampled-shape qualification is rejected. Deleting a vertex removes its incident curves and preserves unrelated controls.
 

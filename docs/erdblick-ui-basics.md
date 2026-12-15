@@ -127,6 +127,10 @@ Use the **Maps & Layers** panel to:
 - choose background imagery, its opacity, and the solid map colour for each view
 - add the right-hand split view for side-by-side comparison
 
+When comparing views, each view’s heading stays at the nearest edge of
+the panel as you scroll. Click the title to return to the start of its tree.
+Use the chevron to collapse or expand that view.
+
 The tree uses the map and layer captions published in the datasource catalog.
 Search by caption or by ID. Hover or focus the information icon to see the
 canonical ID used in shared links, inspection and requests. A caption on a map
@@ -141,9 +145,9 @@ presets offers **Enabled** and **Disabled**.
 
 Layer focus and the level control stay beside the layer preset. **A** turns automatic
 level selection on or off. Widen the panel for separate minus and plus
-buttons and the full **AUTO** label. As space opens up, actions appear
-beside the preset. The map’s three-dot menu on their left disappears when all
-the actions fit.
+buttons and the full **AUTO** label. The three-dot menu sits just before the
+preset. As the panel widens, its actions appear to the left of the menu.
+The menu disappears once every action fits.
 
 Expand a layer to see its stylesheets. Sheets with presets come
 first, followed by those with other controls and then those with no options.
@@ -399,6 +403,11 @@ The **Hover Labels** tab builds the compact HUD shown while pointing at a map
 feature. Select known fields or enter a custom Simfil expression, and give each
 value an optional short display key. The feature data is already available to
 the renderer, so hovering does not trigger an extra data request.
+
+**Show point values** is on by default. Hover a vertex or one of its
+markers to see coordinates and the available point readings with units.
+This includes readings that have no visible label in the current style.
+Turn it off to keep just your configured feature fields.
 
 An expression can show several matches. For example, `**.speedLimitKmh` displays
 `80, 90` when it finds those two limits on a feature. Matches retain their

@@ -30,7 +30,7 @@ test('renders both segments, the angle and total after saving and switching proj
     const expectMeasuredLine = () => expect.poll(() => drawingLabelCount(page), {timeout: 15000}).toBe(4);
     await expectMeasuredLine();
     await action(page, 'workspace', {action: 'save', name: 'Measured line', target: (await action(page, 'list')).activeTarget});
-    await toolbar.getByRole('button', {name: 'Exit drawing mode'}).click();
+    await page.getByTestId('drawing-objects-tray').getByTestId('drawing-exit').click();
     await page.reload();
     await waitForAppReady(page);
     for (const mode of ['2D', '3D']) {

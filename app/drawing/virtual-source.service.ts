@@ -116,7 +116,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         const source=this.sources.get(mapId),reply=source?.unpublished;
         if(!source||!reply)return;
         this.maps.registerVirtualSource({...source.summary.metadata,sourceId:mapId,displayName:source.displayName,
-            drawingMissingColorCount:source.summary.missingColorCount,renderLane:source.preview?'drawing-preview':undefined,transient:source.preview||source.hidden},
+            renderLane:source.preview?'drawing-preview':undefined,transient:source.preview||source.hidden},
             {schemaId:source.summary.metadata.schemaId!,bytes:reply.schema!},reply.dictionary!);
         source.unpublished=undefined;this.changed.next(mapId);
     }
@@ -159,11 +159,7 @@ export class VirtualSourceService implements FilterSubscriptionOwner, OnDestroy 
         }
         if (this.sources.get(operation.mapId) !== source) throw new Error("Local document was removed.");
         this.releaseExport(source.mapId);
-        if (reply.summary) {
-            const changed=source.summary.missingColorCount!==reply.summary.missingColorCount;
-            source.summary = reply.summary;
-            if(changed&&!source.preview)this.maps.updateDrawingColorCapability(source.mapId,reply.summary.missingColorCount);
-        }
+        if (reply.summary) source.summary = reply.summary;
         if (reply.text !== undefined) source.text = reply.text;
         if (reply.checkpoint !== undefined) source.checkpoint = reply.checkpoint;
         if (reply.dictionary) this.maps.installVirtualDictionary(source.mapId, reply.dictionary);

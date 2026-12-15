@@ -4,6 +4,22 @@ import {drawingAction as action,readDrawingFeature,setMapScalePreference,startDr
 
 test.use({stateSnapshot:'location_navigation',stateSnapshotOnce:true,actionTimeout:15000});
 
+test('empty Objects tray follows the selected drawing tool', async ({page}) => {
+    await navigateToStateSnapshotRoot(page);
+    await startDrawing(page);
+    const toolbar = page.getByTestId('drawing-toolbar');
+    const hint = page.getByTestId('drawing-objects-tray').getByRole('status');
+    await toolbar.getByTestId('drawing-tool-pen').click();
+    await expect(hint).toHaveText('Drag on the map to draw.');
+    await toolbar.getByTestId('drawing-tool-point').click();
+    await expect(hint).toHaveText('Click the map to place a point.');
+    await toolbar.getByTestId('drawing-tool-polyline').click();
+    await expect(hint).toHaveText('Click the map to place the first point.');
+    const canvas = (await page.locator('canvas').first().boundingBox())!;
+    await page.mouse.click(canvas.x + canvas.width * 0.3, canvas.y + canvas.height * 0.6);
+    await expect(hint).toHaveText('Click the map to add the next point.');
+});
+
 for(const space of ['2D','3D'])test(`edits point, freehand and ellipse through the same ${space} helper and drag flow`,async({page},testInfo)=>{
     const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
     await navigateToStateSnapshotRoot(page);
@@ -49,8 +65,11 @@ for(const space of ['2D','3D'])test(`edits point, freehand and ellipse through t
 
 test('anchors toolbar settings and persists the scale beside mirrored projection controls',async({page},testInfo)=>{
     await navigateToStateSnapshotRoot(page);
-    await setMapScalePreference(page,0,true);
     const scale=page.getByTestId('map-scale');await expect(scale).toBeVisible();
+    await setMapScalePreference(page,0,false);
+    await expect(scale).toBeHidden();
+    await setMapScalePreference(page,0,true);
+    await expect(scale).toBeVisible();
     const control=page.getByTestId('scene-mode-toggle').first();
     const switchHeight = (await control.locator('.p-selectbutton').boundingBox())!.height;
     expect(Math.abs((await scale.boundingBox())!.height - switchHeight)).toBeLessThan(1);
