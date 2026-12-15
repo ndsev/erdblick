@@ -1881,7 +1881,10 @@ export abstract class DeckMapView implements IRenderView {
             this.mapScale.set(undefined);
             return;
         }
-        const length = coreLib.drawingDistance(start[0], start[1], end[0], end[1]);
+        // Deck unprojects into the visible world copy, which can extend past ±180°.
+        // Normalize only the distance samples so the camera stays on that copy.
+        const length = coreLib.drawingDistance(
+            normalizeLongitude(start[0]), start[1], normalizeLongitude(end[0]), end[1]);
         if (!(length > 0)) return;
         const power = 10 ** Math.floor(Math.log10(length)), ratio = length / power;
         const meters = (ratio >= 5 ? 5 : ratio >= 2 ? 2 : 1) * power;
@@ -1937,7 +1940,9 @@ export abstract class DeckMapView implements IRenderView {
     /** Hover coalesces; clicks and releases retain their own coordinates and source query. */
     private drawingPosition(x:number,y:number,accepted=false,handle?:DrawingHandle,apply?:(point:DrawingPosition|undefined)=>void):Promise<DrawingPosition|undefined>{
         const config = this.mapViewState.drawingInput?.configuration(this.viewId);
-        if (!config?.active) return Promise.resolve(undefined);
+        // A visible handle can capture a click while the drawing tool is inactive.
+        // Its release still needs to finish the selection, without a new snap query.
+        if (!config || !(config.active || (accepted && config.capturing))) return Promise.resolve(undefined);
         const epoch = this.drawingAcquisitionEpoch, inputEpoch = config.epoch;
         const deck = this.deck;
         const camera = this.drawingViewport()?.viewProjectionMatrix.join(',');

@@ -463,6 +463,12 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     const toolbar = page.getByTestId('drawing-toolbar');
     await expect(toolbar).toBeVisible();
     await expect(page.getByRole('dialog').filter({has: toolbar})).toHaveCount(0);
+    // The later right angle reuses the same pixels as the Shift-constrained line.
+    // Keep angular snapping, but don't pull those clicks onto the previous geometry.
+    const geometrySnap = toolbar.getByRole('button', {name: 'Snap to geometry', exact: true});
+    await expect(geometrySnap).toHaveAttribute('aria-pressed', 'true');
+    await geometrySnap.click();
+    await expect(geometrySnap).toHaveAttribute('aria-pressed', 'false');
     await page.getByRole('button',{name:'Toggle Objects tray',exact:true}).click();
     await toolbar.getByRole('button',{name:'Undock drawing toolbar'}).click();
     await expect(toolbar.getByTestId('drawing-toolbar-grip')).toBeVisible();
@@ -527,7 +533,7 @@ test('moves the compact toolbar, snaps measurements, and creates colored area, a
     await click(c, 3); await toolbar.getByRole('button', {name: 'Finish drawing', exact: true}).click();
     await selectTool(page,'angle');
     await click(a, 1); await click(b, 2); await click(c, 3);
-    await expect(async()=>expect((await currentDrawingMetrics(page)).anglesDegrees.at(-1)).toBeCloseTo(90,1)).toPass();
+    await expect.poll(async () => (await currentDrawingMetrics(page)).anglesDegrees.at(-1)).toBeCloseTo(90, 1);
     for (const mode of ['polygon', 'ellipse', 'point']) {
         await toolbar.getByTestId('drawing-tool-' + mode).click();
         await expect(toolbar.getByTestId('drawing-tool-' + mode)).toHaveAttribute('aria-pressed','true');
