@@ -3,7 +3,7 @@
  * The dialog owns DOM listeners and applies the result; these calculations
  * keep corner resizing consistent and independently testable.
  */
-export type AppDialogResizeCorner = "nw" | "ne" | "sw" | "se";
+export type AppDialogResizeHandle = "nw" | "ne" | "sw" | "se" | "e";
 
 export interface AppDialogBounds {
     left: number;
@@ -84,7 +84,7 @@ export function resizeAppDialogBounds(
     start: AppDialogBounds,
     deltaX: number,
     deltaY: number,
-    corner: AppDialogResizeCorner,
+    handle: AppDialogResizeHandle,
     limits: AppDialogResizeLimits
 ): AppDialogBounds {
     const startRight = start.left + start.width;
@@ -93,16 +93,16 @@ export function resizeAppDialogBounds(
         start.left,
         startRight,
         deltaX,
-        corner.endsWith("w"),
+        handle.endsWith("w"),
         limits.viewportWidth,
         limits.minWidth,
         limits.maxWidth
     );
-    const [top, bottom] = resizeAxis(
+    const [top, bottom] = handle === "e" ? [start.top, startBottom] : resizeAxis(
         start.top,
         startBottom,
         deltaY,
-        corner.startsWith("n"),
+        handle.startsWith("n"),
         limits.viewportHeight,
         limits.minHeight,
         limits.maxHeight

@@ -1,0 +1,183 @@
+$control: 32px;
+$narrow: 24px;
+$gap: 2px;
+$padding: 3px;
+$floating-padding: 4px;
+$border: 1px;
+$separator-margin: 2px;
+$separator: $border + 2 * $separator-margin;
+
+drawing-toolbar {
+  // Keep the horizontal fit measurable even while the strip is hidden or vertical.
+  // Two separators, side padding, no trailing gap and one narrower settings arrow.
+  --drawing-step: #{$control + $gap};
+  --drawing-row-extra: #{2 * ($separator + $gap + $padding) - $gap - ($control - $narrow)};
+  --drawing-float-extra: #{$narrow + $gap + 2 * ($floating-padding + $border - $padding)};
+  --drawing-control-size: #{$control};
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: $control;
+}
+
+:is(drawing-toolbar, .drawing-toolbar-popover) {
+  .drawing-launcher {
+    position: absolute;
+    right: 0.3em;
+    .session {
+      color: var(--p-highlight-color);
+      background: var(--p-highlight-background);
+    }
+  }
+  .drawing-toolbar {
+    position: absolute;
+    right: 0;
+    width: max-content;
+    color: var(--p-text-color);
+    &[hidden] { display: none; }
+    &.undocked, &.vertical {
+      position: fixed;
+      z-index: 181;
+      right: auto;
+      border: $border solid var(--p-content-border-color);
+      border-radius: 7px;
+      background: var(--p-content-background);
+      box-shadow: 0 2px 10px #0003;
+      overflow: auto;
+      overscroll-behavior: contain;
+      .tool-strip { padding: $floating-padding; }
+    }
+    &.undocked {
+      .tool-strip { flex-wrap: wrap; }
+    }
+    &.vertical {
+      .tool-strip { flex-direction: column; }
+      .separator {
+        width: 22px;
+        height: 1px;
+        border: none;
+        background: var(--p-content-border-color);
+        margin: $separator-margin 0;
+      }
+    }
+  }
+  drawing-tray {
+    position: fixed;
+    z-index: 180;
+    width: max-content;
+    color: var(--p-text-color);
+  }
+  .tool-strip {
+    display: flex;
+    align-items: center;
+    gap: $gap;
+    padding-inline: $padding;
+  }
+  // Share the dock controls without affecting the tray footer or popovers.
+  :where(.drawing-launcher, .tool-strip, .objects-tray > header, .tray-row) button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--drawing-control-size, 32px);
+    height: var(--drawing-control-size, 32px);
+    padding: 3px;
+    border: 0;
+    border-radius: 4px;
+    color: var(--p-text-color);
+    background: transparent;
+    cursor: pointer;
+    &:enabled:hover {
+      color: var(--p-highlight-color);
+      background: var(--p-content-hover-background);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--p-primary-color);
+      outline-offset: -1px;
+    }
+    &:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    &[aria-pressed='true'] {
+      color: var(--p-highlight-color);
+      background: var(--p-highlight-background);
+      &:enabled:hover {
+        background: var(--p-highlight-focus-background);
+      }
+    }
+  }
+  .tool-strip .grip {
+    width: $narrow;
+    cursor: grab;
+    touch-action: none;
+    color: var(--p-text-muted-color);
+  }
+  .grip:active {
+    cursor: grabbing;
+  }
+  .drawing-toolbar .material-symbols-outlined,
+  .drawing-launcher .material-symbols-outlined,
+  .tool-options .material-symbols-outlined {
+    font-size: 16px;
+  }
+  .separator {
+    height: 22px;
+    border-left: $border solid var(--p-content-border-color);
+    margin: 0 $separator-margin;
+  }
+  .tool-strip .settings-arrow {
+    width: $narrow;
+  }
+  .color-swatch {
+    display: block;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--p-content-border-color);
+    border-radius: 4px;
+  }
+  .tool-options p-colorpicker {
+    display: block;
+    margin-top: 0.5rem;
+  }
+  .measurement-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem 0.4rem;
+    label {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      cursor: pointer;
+    }
+  }
+  .tool-options {
+    width: min(320px, calc(100vw - 48px));
+    max-height: 75vh;
+    overflow: auto;
+    font-size: 0.85rem;
+  }
+  .tool-options p {
+    color: var(--p-text-muted-color);
+    line-height: 1.5;
+    margin: 0.5rem 0;
+  }
+  .tool-options > label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    justify-content: space-between;
+    margin: 0.5rem 0;
+  }
+  .tool-options label > input {
+    width: 6rem;
+  }
+  .tool-options fieldset {
+    border: 1px solid var(--p-content-border-color);
+    border-radius: 5px;
+    margin: 0.75rem 0;
+    padding: 0.5rem;
+  }
+}

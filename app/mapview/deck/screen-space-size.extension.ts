@@ -1,4 +1,4 @@
-import {LayerExtension} from "@deck.gl/core";
+import {MapSymbolScaleExtension} from "./map-symbol-scale.visualization";
 
 /**
  * Keep billboard icons and text at their authored CSS-pixel size.
@@ -10,7 +10,7 @@ import {LayerExtension} from "@deck.gl/core";
  * layer data when the camera moves. Attach only to pixel-sized billboards;
  * metre-sized labels and geometry must retain their physical perspective.
  */
-export class ScreenSpaceSizeExtension extends LayerExtension {
+export class ScreenSpaceSizeExtension extends MapSymbolScaleExtension {
     static override extensionName = "ScreenSpaceSizeExtension";
 
     /** Applies equally to TextLayer's glyph and background sublayers. */

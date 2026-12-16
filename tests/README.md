@@ -52,6 +52,16 @@ specs and `support/` helpers; `tsconfig.eslint.json` also keeps those files in t
 typed lint checks. Playwright specs have their own runner and are not part of
 this discovery glob.
 
+## npm tooling
+
+`npm run test:toolchain` checks the archive consumers and Angular's
+critical CSS integration. It uses disposable local files, caches and loopback
+HTTP fixtures; it does not fetch packages or Node.js headers from the internet.
+These checks also run in `npm run lint` through its `prelint` hook. See
+[npm tooling patches](../vendor/npm-tooling/README.md) for provenance and rebuild
+instructions. Re-run them after `npm ci` when changing the patches or their
+dependency versions.
+
 ## Native core
 
 ```bash
@@ -70,6 +80,14 @@ change where it looks for `config/styles/`.
 npm run test:integration:list
 EB_MAPGET_MCP_LOCAL=1 EB_MAPGET_CONFIG=tests/playwright/fixtures/mapget-native-grid.yaml \
   npm run test:integration -- tests/playwright/tests/state-owner-actions.spec.ts --project=firefox --workers=1
+```
+
+The split-view selection test needs two maps with the same road IDs. CI runs
+it on Chromium, Firefox and WebKit with its own mapget configuration:
+
+```bash
+EB_MAPGET_CONFIG=tests/playwright/fixtures/mapget-split-grid.yaml \
+  npm run test:integration -- tests/playwright/tests/split-selection-colors.spec.ts --workers=1
 ```
 
 See the [development guide](../docs/erdblick-dev-guide.md#build-and-test) for the

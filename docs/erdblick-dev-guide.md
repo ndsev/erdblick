@@ -161,6 +161,18 @@ endpoint, including camera targeting, synchronization and stale-session rejectio
 It does not replace OAuth/Keycloak deployment acceptance. Use an unused
 `EB_APP_PORT` and a fresh `EB_PLAYWRIGHT_COVERAGE_DIR` for independent local runs.
 
+To replay viewport admission, run the two Chromium cases on a dedicated local server.
+They use the real grid datasource, three independent browser sessions and a throttled
+payload consumer. The Playwright attachments record outgoing request sizes, retained
+search outputs, server accounting after disconnect, and elapsed time from a camera
+change to the first changed replacement.
+
+```bash
+EB_VIEWPORT_ADMISSION_REPLAY=1 EB_MAPGET_MCP_LOCAL=1 \
+EB_MAPGET_CONFIG=tests/playwright/fixtures/mapget-native-grid.yaml \
+  npm run test:integration -- tests/playwright/tests/viewport-refill.spec.ts --project='' --workers=1
+```
+
 When `MAPGET_BIN` is the integrated MapViewer host, its production style catalog
 replaces the standalone defaults. Use the existing development map and matching
 layer selectors so the tile/render assertions exercise a configured style:
@@ -230,6 +242,28 @@ the reconnect. A replacement becomes ready only after its exact schema is instal
 a late artifact from an older catalog cannot revive it. `setDataSourceInfo` remains
 the full installation API for fresh/private parsers and intentionally resets all
 dictionary state.
+
+Spatial-extent status follows this same metadata generation. At installation,
+`MapDataService` publishes immutable `CoverageSummary` values and a per-map
+incomplete flag; it removes them before retirement notifications. Status getters
+and Maps-panel template evaluation only read this projection. The native summary
+contains `complete`, `valid`, `hasBounds` and `regionCount`, with no exported
+geometry. `hasBounds` comes from normalized usable rectangles, independently of
+completeness or region count: an empty occupancy mask can retain a region with
+no bounds. Native coverage queries survive unrelated catalogue deltas and are
+evicted only for removed/replaced maps, or a full parser reset.
+
+Maps-panel Focus controls request full bounds only on activation. Their cache
+retains the final envelope per logical view/target and latest metadata/level
+signature, including hidden eligible layers for map focus. Compute map envelopes
+from the original intervals together; combining per-layer envelopes can lose the
+correct dateline gap. Retire cached results with their map or view. Extent-overlay
+hover resolves a region identity without exporting bounds and retains only the
+latest tile hit (including misses) per enabled layer. Bounds are fetched when a
+click navigates to that region. Metadata, level and membership changes invalidate
+hit state; viewport geometry remains animation-frame coalesced. Keep these
+work-count invariants covered by the spatial-extent application tests and
+`tests/playwright/tests/spatial-extent-performance.spec.ts`.
 
 Canonical catalog entries carry a small `mapFormat` and an exact `schemaId`.
 `MapDataService` fetches the binary artifact from `/schema` using both `sourceId`
@@ -441,14 +475,16 @@ sequenceDiagram
 
   Controller->>Styled: set ordered coverage/options/roots
   Styled->>Stream: replace filter definition + generation
-  Stream->>WS: current logical request
-  WS->>Mapget: channels, bindings, ordered pending tiles
+  Stream->>WS: replace bounded window of pending outputs
+  WS->>Mapget: channels, bindings, admitted partitions and exact roots
   Mapget-->>WS: request context + status
   Stream->>Pull: long-poll(clientId, maxBytes)
   Mapget-->>Pull: VTLV subset/string-pool frames
   Pull-->>Stream: binary frame batch
   Stream-->>Styled: TileSubsetDelivery
   Styled-->>Controller: tile-ready
+  Styled-->>Stream: subset installed
+  Stream->>WS: retain live overlaps and fill vacant slots
 ```
 
 Processing order follows request tile order; stream arrival order may differ.
@@ -460,6 +496,68 @@ batch. Pausing frame processing therefore applies backpressure to HTTP fetching.
 Closing the connection also releases these batch waits and discards their bytes.
 `/tiles` and `/tiles/next` remain fallback aliases for stale proxy
 deployments; new clients use `/interactive` and `/interactive/payload`.
+
+### Viewport request window
+
+One output is one filter subscription's result for a tile or object partition. A style
+and a search can request the same tile and occupy two slots. Each subscription keeps its
+ordered viewport and pending outputs in the browser. `ViewportRequestWindow` shares one
+allowance across active subscriptions. On a pan it retains
+overlapping outputs already in flight, removes obsolete ones, then gives each subscription
+one new output per turn. Within a subscription, priority partitions go first. The selected
+group carries the original filter generation, tagged partition IDs, and all exact roots for
+its selected outputs, in their declared order. Object IDs remain decimal strings.
+
+The browser starts with a limit of 128 partition entries and 1 MiB per logical replacement.
+A request context can lower either limit. The calculation includes the UTF-8 envelope, channel
+definitions, roots, priority lists, dictionary offsets, and the identity strings mapget copies
+into output keys. The planner selects entries before serializing request groups. One bounded
+WebSocket message replaces the current window. An empty request array withdraws all work.
+A top-level `chunk` property, even `null`, is rejected with a tagged
+`unsupported_chunk` status. The previously accepted window stays active. Transport-level
+WebSocket fragmentation and the HTTP payload stream can still carry bytes in pieces.
+
+A tagged request context or ordinary status confirms which replacement mapget accepted.
+The server can report `allDone` while its payload queue still holds the subsets.
+For example, with two slots occupied by Road 1 and Lane 8, both remain pending at
+that point. When the browser installs Road 1, the next replacement can request Road 2
+and retain Lane 8. An empty current subset frees its slot too. If the delivered
+value has already expired, the subscription keeps that partition pending for refresh.
+
+For a stationary viewport, erdblick batches vacancies using the number of outputs in the
+accepted window. For example, when a window admitted 128 outputs and more are waiting
+in the browser, replacements follow this schedule.
+
+| Outputs settled since admission | When erdblick sends the next replacement |
+| --- | --- |
+| 1–15 | Keep draining. Even on a slow connection, one tile arriving does not repeat 127 outstanding IDs. |
+| 16–63 | After 100 ms of quiet, or 500 ms after the sixteenth output settled, whichever comes first. |
+| 64–128 | Schedule immediately on the normal 25 ms send cadence. A fast burst shares one send. |
+
+Smaller windows use the same one-eighth and one-half thresholds, rounded up. After the
+last waiting output has been admitted, the browser drains the final window and sends one
+empty withdrawal. Panning, changing a filter, refreshing an expired tile and suspending a
+subscription all schedule the latest demand directly. They can supersede a pending quiet
+timer. A payload that arrives before admission counts when erdblick receives the acknowledgement.
+
+Mapget distinguishes work still running, output waiting in its send queue, and output
+already handed to the HTTP pull. Repeating an exact output key retains that work at
+each stage. Omitting it drops obsolete queued output. Once bytes have been handed off,
+erdblick checks the returning subset against current coverage and generation before installing it.
+
+An identified terminal failure also frees the affected output's slot. A failure for
+a group can arrive while a successful sibling's payload is in transit. The browser
+requests the outstanding partitions individually to establish which failed.
+Progress counts installed and terminally disposed outputs against the full active
+viewport. Search counts matches from installed contributions and finishes after their
+result rows have been ingested.
+
+A `busy` rejection leaves the previous window active. Payloads keep draining while one timer
+waits to retry the latest viewport. If all the old work becomes obsolete, an empty replacement
+can withdraw it during the backoff. On `window_exceeded`, the browser reduces the window and
+omits optional offsets. A partition whose own definition or exact roots exceed the allowance
+gets an individual error and other partitions continue. Refreshing its filter or removing
+and re-adding the partition permits a fresh attempt.
 
 ### Document lifecycle
 
@@ -474,8 +572,8 @@ Early `beforeunload` cancellation is necessary because WebKit can reject
 payload fetches before delivering `pagehide`. A next-animation-frame recovery
 resumes streaming if the document renders again; a later `pagehide` cancels that
 recovery or closes a session already reopened. `pageshow` also restores a
-suspended document. Restoration forces the complete current pending snapshot
-into a new session and preserves the user's diagnostic pause and sticky
+suspended document. Restoration opens a new bounded window from current demand
+and preserves the user's diagnostic pause and sticky
 protocol-incompatibility state. Angular service destruction removes the
 listeners and disposes the client.
 
@@ -500,10 +598,9 @@ source-data panel. It uses one timer regardless of active tile count,
 browser task for `A` finite-lifetime retained tiles.
 
 When a subset expires, its immutable bytes remain presentation-eligible while
-the output re-enters pending membership. Erdblick sends the ordinary complete
-pending snapshot; there is no sparse renewal operation or wire delivery
-epoch. Expiry-triggered snapshots may bypass identical-body suppression so an
-already-expired handoff can be reconciled without an omission/re-add phase.
+the output re-enters pending membership and competes for room in the next window.
+An already-expired handoff goes behind fresh work in the same subscription. Expiry
+can force reconciliation even if the bounded request body happens to be identical.
 
 A frontend-only `valueVersion` prevents an old heap token from expiring a
 newer installation. It does not order wire values. Same-generation deliveries
@@ -550,13 +647,13 @@ into the trusted static catalog; mapget does not run Node.
 | `app.selections` | Read | Panel and feature identities; no inspection trees |
 | `app.searches` | Read | Definitions and pinColor including hidden/paused searches, plus runtime counts; no result data |
 | `view.projection` | Read/write | `2d` or `3d`; projection synchronization |
-| `view.background` | Read/write | Configured `layerId` (or `null`) and opacity percentage |
+| `view.background` | Read/write | Configured imagery `layerId` (or `null`), opacity percentage and base `color` (six RGB digits). Writes that omit `color` retain the current value. |
 | `view.grid` | Read/write | Visibility, `nds`/`xyz`, level, auto-level, six-digit color without `#`, opacity percentage |
 | `view.layer` | Read/write | One map/layer's visibility, requested level and auto-level |
 | `view.styleOption` | Read/write | One applicable public style option, validated against its declared type |
 | `view.layerPreset`, `view.mapPreset` | Read/write | Existing preset selections; `null` clears the association, not its option values |
 | `app.focusedView`, `app.viewSync`, `app.marker` | Read/write | Focus, ordinary synchronization and coordinate marker |
-| `app.preferences.rendering` | Read/write | AA, semantic compositing, contact shading, tile budget, render workers |
+| `app.preferences.rendering` | Read/write | AA, semantic compositing, contact shading, map symbol scale, tile budget, render workers |
 | `app.preferences.connection` | Read/write | Tile-pull compression |
 | `app.preferences.navigation` | Read/write | Zoom step and feature-fit clearance |
 | `app.preferences.inspection` | Read/write | Panel budget, drill-pick radius, expansion and value presentation |
@@ -998,7 +1095,7 @@ Keep the viewer open, inspect `/mcp` or the client's tool list in a fresh sessio
 and run the [control smoke test](#discover-and-verify-a-control). A saved entry
 alone does not establish successful model calls. Local-loopback addresses must
 be reachable from the agent's environment. For a container, VM or hosted service,
-use the [hosted authentication setup](../../mapget/docs/mapget-mcp.md#hosted-authentication)
+use the [hosted authentication setup](https://github.com/ndsev/mapget/blob/938a23dcc4868c614f243414e8fe3c996e1c1ecf/docs/mapget-mcp.md#hosted-authentication)
 and its configured public endpoint. Linux client evidence and user-reported
 Desktop/IDE smokes do not establish native Windows/macOS acceptance; the latter
 recipes are documentation-checked and covered by formatting tests.
@@ -1025,6 +1122,22 @@ Workers:
 3. return bounded GPU packet fragments plus the GLTF bridge;
 4. return exact `(channel ordinal, typed-entry ordinal)` pick refs;
 5. report attachment demand, issues, and timing.
+
+### WMS backgrounds
+
+When a 2D view selects a WMS background, `DeckBackground` configures a
+loaders.gl `WMSImageSource` with the service URL, layer names, WMS parameters
+and request headers. Deck's experimental `WMSLayer` checks its input with
+`instanceof ImageSource`. The loaders.gl 4.4 WMS source extends
+`DataSource` and implements the required methods. `DeckWmsImageSource` extends the runtime
+`ImageSource` imported from `@loaders.gl/wms` and delegates `getMetadata`
+and `getImage` to the configured source. This keeps capabilities parsing,
+authentication and image decoding in loaders.gl.
+
+When updating either dependency, run `tests/playwright/tests/wms-background.spec.ts`.
+It verifies that the map paints the returned image, a pan requests new bounds,
+the configured headers reach the service, and a switch to 3D and back restores
+the imagery.
 
 ### Native record storage and packet encoding
 
@@ -1087,12 +1200,26 @@ per-object quota is not a combined tile/view or GPU memory budget.
 
 ### GLTF attachments
 
-Large GLBs are requested only after renderer output reports demand. The
-GLTF presenter combines attachment bytes with subset GLTF-node/AABB entries.
-It owns independently releasable `TileAttachmentRef` and
-`DeckTileGltfAssetRef` values per presentation and releases both pending and
-installed state on replacement or teardown;
-`MapTileStreamService` still coalesces identical underlying requests.
+When a style emits a visible GLTF node, the subset render worker reads placement
+from the same subset that supplied the node indices. The presenter then requests
+the GLB. It retains the attachment and parsed document separately, and releases
+both when the presentation is replaced. The attachment key includes the source
+ID. Two presentations can share parsed bytes and still have different anchors.
+
+A producer can set two independent partition info fields.
+
+- `GLTF/assetFrame` supplies an `anchor` of longitude, latitude and ellipsoidal
+  height, `axes: "east-up-south"` and a positive `metersPerUnit`. The renderer
+  applies node and ancestor transforms in asset units, then places the resulting
+  vertices in the anchor's WGS84 tangent frame. A 2D view flattens the resulting
+  height. Without a frame, meshes use the existing tile-relative coordinates.
+  Pick boxes are already geographic and always use the subset's ordinary origin.
+- `GLTF/nodeSelection: "mesh"` binds a feature to its indexed node's own mesh.
+  A child can instance the same mesh and still be picked and tinted independently.
+  Indices refer to the original GLB node table, including unused nodes. The
+  default draws the whole subtree for that index, as used by mixed Display3D
+  sources. Standalone mesh inspection shows the original node index beside
+  the canonical feature identity.
 
 Deck creates its luma device asynchronously even when supplied an existing
 WebGL context. `DeckMapView` therefore publishes its immutable scene handle
@@ -1246,12 +1373,45 @@ Inspection then:
 4. exposes temporary `InspectionFeatureTile` wrappers;
 5. releases complete feature data when no panel needs it.
 
-Rendering never depends on that complete inspection tile.
+Viewport rendering keeps its immutable filter subsets. The inspection panel
+owns the complete feature for as long as it needs to display it.
+
+A shape-point pick identifies the source partition, datasource, host feature,
+geometry ordinal and original vertex index. A `shapepoint-attribute` row also
+carries a `sampleLocator` with `attributeIndex`, `fieldName` and
+`candidateIndex`. The renderer groups tangent strokes at the same vertex so
+they can be picked separately. The inspection tree matches the picked locator
+to its value row. Two equal curvature readings can therefore open different
+source records. An interpolated reading has one locator and can link to both
+of its contributors.
+
+When saving a panel, `persistedInspectionFeatures()` strips the reading locator.
+Several selected readings on one vertex in one source partition become one URL
+entry. On restore, inspection opens that vertex and reads its current attributes.
+The [inspection walkthrough](erdblick-inspection.md#inspecting-a-vertex) shows
+the two entry points on the map and in the Geometry tree.
 
 ## Diagnostics and grid occupancy
 
+`DiagnosticsLogService` owns the bounded history shared by Logs, export and
+diagnostic badges. Initialize it before domain registration and config loading;
+performance sampling remains in `DiagnosticsDatasource`. Its console bridge and
+browser failure listeners preserve normal reporting and are removed on teardown.
+Contexts are detached and safely serialized, including errors and cycles.
+
+Every `InfoMessageService.show*` call records its occurrence before presentation
+suppression, toast deduplication or overflow. Changed message content records an
+update; unchanged refreshes and dismissal do not. Pass an error through the
+notification's `cause` option instead of also calling `console.error` for that
+same event. Source failures are recorded on catalogue transitions, and search
+errors/warnings are recorded by the search owner even without a rendered view.
+
 `ViewLayerDiagnosticsService` is a read-through registry of current
 presentations. It owns no subset/history cache.
+Tile warnings and errors are observed at value, render and terminal-request
+events, before snapshot sampling; movement, diagnostic pause and tile retirement
+cannot discard them. Deduplication follows the value or request generation so
+changed failures and later recurrences remain visible. Snapshot reads are pure.
 
 - Source `info()` statistics are inherited by `TileSubsetLayer` and
   deduplicated per source `MapTileKey`.
@@ -1398,36 +1558,17 @@ See [Style System](erdblick-stylesystem.md).
   refreshed tiles need not form a transactionally consistent global snapshot.
 - An ambiguous payload fetch, invalid dictionary update, undecodable VTLV message, or failure to install
   a current subset closes the interactive connection. Ordinary reconnect
-  starts a fresh mapget session and resends the complete pending snapshot.
+  starts a fresh mapget session and rebuilds the window from current pending outputs.
 - A VTLV protocol mismatch is terminal for that client rather than retried.
 - Successful negative values with a positive TTL are refreshable; values with
   no positive TTL remain durable for the lifetime of their owner.
 
-## Protocol migration
+## Native and browser compatibility
 
-The current tile-stream format is 6.3.0. Canonical schema field multiplicity
-extends simfil's static dictionary and shifts mapget's static field IDs. Readers
-reject older major/minor stream versions before interpreting payload fields;
-an older dictionary must not decode new payloads, or vice versa. MapSchema codec
-7 and SchemaPool codec 4 use canonical columns and arenas and reject older schema
-artifacts. Rebuild native
-producers and browser WASM together as described under [Build and test](#build-and-test).
-
-Protocol 6.2.0 introduced schema `rawValue` metadata and its corresponding static
-dictionary shift. It is a historical format, not a compatible reader for 6.3
-payloads.
-
-Protocol 6.0.0 requires the exact installed MapSchema for model decoding and
-preserves scalar types through native subset copying. Fetch schema artifacts
-before decoding dependent tiles; older binary frames are incompatible. This does
-not rename persisted AppState, configuration or URL keys.
-
-Protocol 4 and stylesheet schema 2 are clean breaks. Protocol 4 removes subset
-delivery epochs in favor of complete pending snapshots; no epoch-bearing
-compatibility parser exists. Old staged cache blobs, stage-suffixed keys, LOD
-fields, `TileSearchResultLayer`, and full-feature visualizer APIs must not be
-reintroduced as compatibility paths. The URL decoder may discard an old stage
-suffix solely to restore older links.
+Build mapget and the browser WASM reader from the same dependency revision. The
+reader checks the stream version and obtains the producer's schema before
+decoding its tiles. The wire version is defined by `TileLayerStream::CurrentProtocolVersion`
+in mapget. The [build instructions](#build-and-test) cover both halves.
 
 ## Tile warnings and transient datasource recovery
 
@@ -1479,8 +1620,8 @@ removed with abort signals; outstanding owned work is cancelled on app teardown.
 
 The browser bridge accepts JSON and finite SSE MCP responses, limits request and
 response sizes, checks response IDs, and passes cancellation to `fetch`. The server
-rechecks permissions on every call. See [mapget's browser endpoint](../../mapget/docs/mapget-mcp.md#browser-native-webmcp)
-for reverse-proxy and permission configuration.
+rechecks permissions on every call. For reverse-proxy and permission configuration,
+see [mapget's browser endpoint](https://github.com/ndsev/mapget/blob/938a23dcc4868c614f243414e8fe3c996e1c1ecf/docs/mapget-mcp.md#browser-native-webmcp).
 
 Run the browser-native regression with an installed WebMCP-capable Chrome:
 
@@ -1493,3 +1634,183 @@ MAPGET_BIN=/path/to/current/mapget EB_MAPGET_CONFIG=tests/playwright/fixtures/ma
 This test enables Chrome's WebMCP feature and uses real `getTools`/`executeTool`
 calls. Its erdblick-owned GridDataSource fixture needs no Python datasource or
 external map service. Run it separately from other integration pipelines.
+
+## Local drawing ownership
+
+Drawing and measurement authoring share `drawing-shape.cpp` and `DrawingSource`.
+
+Native source acceptance normalizes geographic positions to XYZ, using zero
+for missing Z while preserving exact foreign property values. In 2D, rendering
+and hit tests use the flat projection and horizontal edits preserve stored
+heights. In 3D a snap supplies the picked position's height. Ellipses have one
+constant height; polygons and lines permit independent vertex heights.
+
+Accepted authored features store `geometry: null` and existing `erdblick:drawing` controls. `DrawingSource::source()` and `Row.feature` expose that compact representation; `Row::geometry()`, metrics and surfaces remain derived native state. Ordinary imports retain their source geometry. Supplied complete geometry is validated against supported controls before compaction. Recovery normalizes valid source, draft and saved baseline before attaching CodeMirror history, preserving invalid raw drafts. `exportGeoJson(true)` materializes standard geometry from accepted rows; the default UI export and `viewer_drawing_read` remain compact. Automation opts in with `completeGeometry`, using one revision-keyed temporary export across chunks. The export checkbox is dialog-local and resets on opening. Neither export choice updates the save baseline. Conversion to ordinary geometry materializes missing boundaries before removing controls.
+
+`drawingViewport.measurementBasis` selects the interval chainage basis for each
+view. The global 2D and 3D options determine which labels to show in either
+projection. Native rows reuse the accepted physical samples, lazily cache the
+ground evaluation and share formatted labels across views. Preview sessions
+evaluate the requested bases and format their labels together. Object and
+branch reads accept a stable view or explicit basis and default to physical
+without context.
+
+`drawing-surface.cpp` owns deterministic Newell/Earcut topology and ECEF area.
+Ordered physical samples and connectivity remain in derived native state before
+camera simplification/clipping. Source acceptance validates any supplied
+`erdblick:drawing.surface` cache against controls, then removes it from source.
+Cached native Mesh geometry subdivides accepted triangles for Mercator
+presentation; no JavaScript tessellator chooses a different interior. Mesh picking
+refines a bounded rendered hit on its physical triangle directly; camera-navigation
+anchor heuristics and average feature heights must not gate drawing placement.
+Local filter requests append
+`attributes.drawing.heightState` after style projection slots (excluding grouped
+channels); canonical local heights are explicit. Remote picks retain their independent unknown-height policy.
+Keep the packaged, example and product Drawing styles accepting `mesh`.
+The surface algorithm, bounds and interoperability limits are documented in the
+[drawing implementation guide](erdblick-drawing-dev.md#implementation-and-limits).
+
+`DrawingState.measurementPreferences` holds browser-local display options and
+initial visibility. The unit comes from `DrawingState.unit`. Only
+`erdblick:drawing.measurements.enabled` belongs to the object. The tray edits
+that bit independently of visibility. Global changes refresh local filters,
+preview and helper totals without editing source or allocating history.
+`appendDrawingTotals` formats the same aggregates for every helper and the map.
+Each path's first vertex defines the horizontal reference for all its Δh labels.
+
+`viewer_drawing_tool` applies measurement options and units globally. The
+`measurements.enabled` flag controls initial measurement visibility for new objects.
+With `measurementScope: "current"`, also pass a `measurementTarget` containing
+`mapId`, `objectId` and `revision` to update that object's measurement visibility.
+Omitting the scope or choosing `"defaults"` preserves existing measurement visibility.
+Readback includes effective `measurements` and remembered `measurementDefaults`.
+
+Local filter coverage carries the camera longitude and latitude. The rendered
+mapget subset uses this origin for float offsets and the GPU's meter scale.
+This keeps a distant first feature from displacing elevated strokes in another
+region. Each view retains its own origin and the source retains its exact XYZ.
+
+One logical object remains one native feature; labels/ticks are derived attributes
+with their parent identity. `DrawingDocumentsService` owns source revisions,
+one active CodeMirror session, recovery and browser-local Save. Switching resolves Save, Discard or Keep drawing and releases editor history and controls on success. Visible native sources stay registered. Startup leaves clean documents idle and reopens at most one dirty draft with input paused. Drawing actions wait for recovery to finish before reading or changing the catalog. Failed or incomplete saves prevent the switch. Pending points use CodeMirror inverted state effects. Accepted edits carry a stable object identity, with bounded native reads on Undo/Redo. Explicit Save retains history, while background mutations persist without retaining another editor. UI, source edits,
+viewport handles and public drawing actions call these owners; see
+[the drawing contract](erdblick-drawing-dev.md#actions-and-integration).
+
+Tool-created documents persist `implicit` provenance with their recovery record.
+Until the user confirms Save, `VirtualSourceService.hidden` publishes map-tree
+`transient` metadata while retaining normal document-worker and native source
+ownership. Do not use the preview flag for hidden documents: it selects a separate
+worker and mutation contract. Document saves reveal sources only
+after durable storage commits, without replacing their parser or map identity.
+Explicit imports remain visible; recovered implicit drafts remain hidden.
+
+`MainBarComponent` mounts one toolbar for the full viewer and a single vertical
+sync group for split views. The toolbar compares its menubar slot with the width
+of the current controls, including contextual actions. A local `toolbarPosition`
+of `null` docks it. The dock uses the compact launcher when the row no longer
+fits or the browser-local `drawingCompactToolbar` preference is on. Both layouts
+share the same controls and tray. `DrawingToolsService.workspaceOpen`
+drives `viewer_drawing_state.visible` even for a targetless Select session.
+`DrawingToolsService.active` is the single input gate for placement and vertex
+editing. Retained edit targets are resume context, not input ownership. Separate
+input epochs reject late recovery, tool changes and edit selections after Pause.
+The view applies tool cursors through `DeckPicking`, retires stale hover/click
+results, hides the navigation target and releases pointer capture on Pause.
+Scene publication resamples a stationary pointer after accepted geometry replaces
+the preview; active tools suppress those inspection readbacks.
+Resuming a new object binds the single active document and its input callbacks. Opening the Editor pauses input. On close or switch, empty implicit drafts are removed. Changed documents require an explicit decision. Automation must resolve changes before switching.
+`drawing-interaction.spec.ts` covers the browser handoff and draft promotion.
+Done editing clears the edit target and handles while retaining the document and
+shared object selection; Pause retains resume context.
+
+`viewer_drawing_state.trayVisible` follows `workspaceOpen`. Folding the list
+sets `trayCollapsed` and keeps the document header available. Picking a local
+object expands the list and reveals the row using its native branch ordinal
+and a bounded window of rows. The context menu routes local hits through the
+same selection path and leaves remote features available for bulk inspection.
+Pressing Enter reopens a dismissed helper.
+
+**Edit drawing** in Maps activates the document in Select mode. **Export
+GeoJSON** on a map row captures that row's document, which can differ from
+the active drawing. The toolbar exports the active drawing. Both call
+`DrawingDocumentsService.beginExport` and leave the editing session in place.
+
+Tray Save updates named records directly. Only explicit first Save opens a name form. The flat tray shares AppDialog pointer capture and bounds logic. It uses the horizontal toolbar width as a minimum where space allows and retains the preferred size across temporary clamps. Center uses the common height-aware fit helper. `drawing-layout.spec.ts` and `drawing-editing.spec.ts` cover these flows.
+Segment diamonds consume native open/closed segment descriptors, including polygon closure. A polyline curve detour retains its tool/document/object identity; **Continue line** drains edits and resumes that object. Enter opens selected helpers. Polygon curves are edited after Finish, with no polygon continuation mode. Native insert/delete handles cyclic indices; ambiguous child addresses fall back to owning-object selection.
+
+`DrawingSelection` holds one typed document/object/kind/path target. Pointer-down
+captures the target and modifiers. Movement past the drag threshold starts an
+edit; pointer-up or cancellation releases capture. Both curve controls retain
+their own paths and share the edge diamond's helper. Its presentation key
+drives focus, dismissal and MCP open-state readback.
+
+Freehand source edits and previews call `filterDrawingStroke` in their respective
+workers. The tool captures a physical tolerance from the canvas projection, only
+reducing it when a later sample has finer resolution. Native filtering retains
+endpoints and deliberate corners, bounds smoothing displacement and simplification
+error, and retains remaining controls when the comparison budget is exhausted.
+Filter options belong to the edit request, not persisted authoring metadata;
+reopening, unit changes or zooming must not smooth the accepted controls again.
+
+Helper placement uses the same `AppDragController` pointer-capture lifecycle as the toolbar. Manual offsets are transient, relative to projected anchors and clamped by the helper host; movement makes no geometry reads or document/history edits. Native angle labels stay on the measured bisector at 15% of the shorter complete arm.
+
+Only placement modes append a cursor tail. Select-mode pointer movement must not preview retained placement controls or replace accepted measurement labels; actual handle/height gestures still use the shared edit preview. Undoing below a shape's minimum control count clears its native object selection while retaining the recoverable pending controls.
+
+`DrawingHelpersController` owns one shared row draft, expanded helpers and a bounded 24-page cache. Native `drawing-controls.cpp` returns semantic control rows (up to 100 / 64 KiB), exact XYZ lexemes, curve pairs, ring aliases and typed handles. XYZ/label/row components are shared by helpers and aggregate/child helpers. Native preview and accepted coordinate edits share `setDrawingValue`, including closed-ring aliases and linked ellipse heights. Field and handle descriptors expose altitude peers for immediate live updates without control reads. Points, filtered freehand polylines and ellipses use the common handle/height path. `setExact` rows use the normal revision-checked `objectEdit`/CodeMirror boundary; parent and child copies cannot double-commit. Save/switch apply valid fields first; invalid/stale drafts block saving. Raw edits stop gestures without discarding fields, which become stale on acceptance. Explicit dismissal discards pending fields.
+
+`DrawingHelpersComponent` owns nonmodal map-anchored surfaces rather than per-item PrimeNG Popovers. One projection frame and ResizeObserver maintain stable offsets and leader lines; movement does not fetch controls or recompute overlap placement. Clean fields share provisional drag positions. Selection/context changes rebuild handle descriptors; pointer frames update the moving record and any linked altitude peers. Focus moves on deliberate activation, not on worker replies. New annotation creation shares the shell/text field but retains Add/Delete rather than existing-label Apply/Close. Text and IME keys remain local.
+
+Dragging conservatively excludes the active object's sampled snap geometry where exact incident-edge provenance is unavailable, including the 3D surface-pick fallback. Other selected objects remain eligible. Numeric fields never apply geometry snapping. Height placement preserves Z, while Map geometry requires known physical height.
+
+Angle decorations use the native tangent bisector; the Drawing style selects their
+zero pixel offset with `attribute-filter` because their role belongs to the
+attribute validity, not the parent feature.
+
+`VirtualSourceService` owns separate document and preview `DrawingWorkerClient`
+instances. `DrawingSource::preview` accepts controls and an optional vertex edit;
+`DrawingShapeSession` retains physical segment samples and simplifies only the
+transient presentation. Do not send that geometry back through `replace`: ordinary
+GeoJSON imports deliberately use coordinate-linear semantics and would sample it
+again. Preview mutations are restricted to transient owners. Worker recovery
+retires only its own sources, dictionaries and subsets. The tools service admits
+replies only for the current input epoch, and publishes scalar changes separately
+from handle/layout changes. `drawing-performance.spec.ts` verifies the real worker
+boundary, bounded outstanding work and cancellation in 2D and 3D.
+
+Preview and document-commit replies include binary subsets for the captured active
+subscriptions. Install their final dictionary before admitting those bytes. A
+changed definition, coverage, suspended/released ref, or retired source rejects
+the captured output and uses the normal filter path. Complete-coverage snapshots
+do not invalidate the displayed revision while evaluation runs. Render scheduling
+prefers an idle worker with the exact source/catalog revision already installed;
+it never waits for catalog affinity. This avoids repeated schema installation on
+successive drawing clicks while retaining point-cloud input affinity and the
+preview lane's independent worker credit.
+
+The action catalog is generated through headless contributor registration. Keep
+registration free of native calls, worker startup or canvas access. Geometry
+snapping consumes existing immutable subset geometry and a scene-revision cache;
+never introduce pointer-driven network fetches. Numeric editing and preservation
+of polar data are separate from the current Web Mercator viewing limitation.
+
+Drawing label replacement stays in the existing coalesced `GpuTextLayerHost` snapshot. The tool supplies the accepted feature and preview partition identities for its owning view; `GpuScene.labels` excludes that feature’s labels only while the preview contribution is present. Measurement decorations carry attribute-validity picks: match their base feature identity, not only the feature-body pick. Sparse exclusions are cached against the accepted contribution lifetime, so moving a preview does not trigger native feature lookup or source/filter reconstruction per frame. Removing the preview restores accepted text. No geometry, packet ABI or persistent style mutation is involved.
+
+Map scale reuses the per-view `mapScale` AppState and its existing snapshot/URL behavior. General Preferences owns its toggles; the view UI anchors the bar beside the projection switch, mirrored with the navigation column. Deck samples nearby ground distance without introducing another scale state. Toolbar status contains operational/document information rather than duplicate metric values.
+
+The GeoJSON Editor has one CodeMirror source view. Native `drawingFormatJson` runs in the existing document worker, validates the depth/byte limits and indents by scanning tokens rather than round-tripping floating-point numbers. Explicit Format is one source history transaction. Imports, generated source and compact file downloads are readable; exact raw recovery and revision-bound MCP reads are retained. The generic native branch/value API remains available although the Quick components have been removed.
+
+`DrawingSource::Row::Derived` owns immutable accepted numeric results, segment samples and lazy alternate-basis results. Staging shares unchanged results and copies only the current segment slots for changed objects. `drawingShapeDisplay` derives labels/units from numeric anchors without re-evaluating geometry. Tick chainages are materialized lazily from those same samples. `evaluationStats` in native source descriptions records evaluated/reused objects, segments and surfaces for structural regression checks.
+
+Drawing and 3D navigation share per-view `DeckPicking` geometry acquisition and `deck-geometry.util.ts` physical-depth decoding. Explicit `geometryPickEligible` capabilities include vector/drawing geometry, semantic picks and actual GLTF surfaces, excluding labels, bounds proxies and interaction overlays; navigation eligibility remains independent. Drawing collects at most 32 source identities without depth and refines original points and lines. GLTF nodes participate only in the single physical surface pick when needed. The picker validates the returned mesh identity against the drawing exclusions. Source projection and depth decoding use Deck’s active viewport, including first-person mode. The depth query uses surface-only passes and checks the admitted identities, so a wide ribbon cannot hide or stand in for its own feature’s face. The decoder corrects the winning device pixel, effective rendering ratio and viewport origin. Source refinement reads immutable installed subsets, including attribute `hostValues` height provenance; its 32-entry cache survives unrelated preview publications. Native `snapGeometry` exports bounded points/lines and surface availability, never mesh triangles. Cloud ordinals resolve exact samples on the existing affinity worker, reusing one material-store lookup per candidate and retaining no temporary GPU state across an await. Scene/source/camera/input changes reject stale results; unrelated contributions do not invalidate a live target.
+
+Explicit navigation targets and controller gestures use the same single physical-depth query. Persistent marker placement retains its own feature-matching policy and shares the decoder. There is no separate navigation centerline/point buffer or surface-normal enrichment pass; the indicator stays a fixed-size screen circle. Native drawing evaluation has no working-plane API; meter-exact fixture frames live only in `tests/core/drawing-fixtures.h`, while physical polygon evaluation remains in `drawing-surface.cpp`.
+
+`drawingSnapGeometry` defaults to true and remembers the user's choice in
+this browser. The drawing tool checks eligible controls within 10 CSS pixels,
+excludes the current edit and preview, and applies Shift constraints. Source
+points and lines retain their logical vertices, height provenance and
+perspective-correct interpolation. Surfaces use rendered physical depth.
+If a drag misses in 3D, the handle keeps its height. In 2D, edits preserve
+the stored Z coordinate. New points that miss use the visible ground.
+Camera gestures remain synchronous while the drawing worker checks cloud
+samples.

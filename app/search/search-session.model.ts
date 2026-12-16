@@ -1,3 +1,4 @@
+import type {SearchGradientProjection} from "./search-gradient.model";
 import type {SearchPreparation} from "./search-preparation.model";
 import type { BehaviorSubject } from "rxjs";
 import type { FeatureSearchResolvedDefinition } from "./feature-search-runtime-state.model";
@@ -5,7 +6,6 @@ import type { FeatureSearchRenderStrategy } from "./search-definition.model";
 import type { FeatureSearchMapLayerRef, FeatureSearchScope, FeatureSearchStateEntry } from "./search-definition.model";
 import type {
     SearchResultDensity,
-    SearchResultPoint,
     SearchResultPointBucket,
     SearchResultsSnapshot
 } from "./search-results.model";
@@ -23,10 +23,6 @@ export interface FeatureSearchOverlayLayer {
     densityIndex: Pick<SearchResultDensity, "isEmpty" | "materialize">;
 }
 
-export interface FeatureSearchResultLayer extends FeatureSearchOverlayLayer {
-    points: SearchResultPoint[];
-}
-
 export interface CompletionOwnerState {
     candidates: BehaviorSubject<CompletionCandidate[]>;
     pending: BehaviorSubject<boolean>;
@@ -34,8 +30,11 @@ export interface CompletionOwnerState {
     requestSerial: number;
 }
 
+/** Shape points are an explicit style context. Search inference considers features and attributes. */
+export type ExpressionCompletionScope = FeatureSearchScope | "shapepoint" | "shapepoint-attribute";
+
 export interface FeatureSearchCompletionOptions {
-    scope?: FeatureSearchScope;
+    scope?: ExpressionCompletionScope;
     selectedMapLayers?: FeatureSearchMapLayerRef[];
     timeoutMs?: number;
 }
@@ -146,6 +145,7 @@ export function uniqueFeatureSearchMapLayers(refs: FeatureSearchMapLayerRef[]): 
 }
 
 export interface FeatureSearchSession {
+    gradientProjections?: Array<SearchGradientProjection | undefined>;
     readonly results: SearchResultsSnapshot;
     id: string;
     layoutId: string;

@@ -1,3 +1,4 @@
+import {MapViewState} from "../../../app/mapview/mapview.state";
 import { InspectionState } from "../../../app/inspection/inspection.state";
 import { LayoutState } from "../../../app/layout/layout.state";
 import "@angular/compiler";
@@ -11,13 +12,42 @@ const mapTileKey = "Features:map:layer:42";
 function createFixture() {
     const persistence = testPersistence();
     const layout = new LayoutService(persistence, new LayoutState(persistence));
-    const owner = new InspectionPanelService(persistence, layout, {} as never, new InspectionState(persistence));
+    const owner = new InspectionPanelService(persistence, layout, {} as never, new InspectionState(persistence, new MapViewState(persistence)));
     const first = owner.setSelection([{ mapTileKey, featureId: "Road.1" }], undefined, true, true)!;
     const second = owner.setSelection([{ mapTileKey, featureId: "Road.2" }], undefined, true, true)!;
     return { persistence, layout, owner, first, second };
 }
 
 describe("InspectionPanelService completed edits", () => {
+    it("recolors a docked map pick without locking, resizing or refocusing its panel", () => {
+        const {owner, layout, second} = createFixture();
+        const picked = owner.setSelection([{mapTileKey, featureId: "Road.1:shapepoint#0.2@feed"}], undefined, true)!;
+        owner.setInspectionPanelSize(picked, [36, 21]);
+        owner.setFocusedInspectionPanel(second);
+        layout.state.dockActiveTab = "search";
+        const before = owner.panelPresentation(picked);
+        expect(before).toMatchObject({undocked: false, locked: false, focused: false});
+
+        owner.setPanelPresentation(picked, {...before, color: "#00cfdf"});
+
+        expect(owner.panelPresentation(picked)).toEqual({...before, color: "#00cfdf"});
+        expect(owner.state.selection.find(panel => panel.id === picked)?.size).toEqual([36, 21]);
+        expect(owner.focusedInspectionPanelId).toBe(second);
+        expect(layout.state.dockActiveTab).toBe("search");
+    });
+
+    it("opens the current host for one expired vertex while retaining another vertex on that host", () => {
+        const {owner} = createFixture();
+        const a = {mapTileKey, featureId: "Road.1:shapepoint#1.2@feed"};
+        const b = {mapTileKey, featureId: "Road.1:shapepoint#0.2@feed"};
+        const panelId = owner.setSelection([a, b], undefined, true, true)!;
+        owner.openInspectionTarget(panelId, mapTileKey, a.featureId, "Road.1");
+        expect(owner.state.selection.find(panel => panel.id === panelId)?.features)
+            .toEqual([{mapTileKey, featureId: "Road.1"}, b]);
+        owner.openInspectionTarget(panelId, mapTileKey, "Road.1", b.featureId);
+        expect(owner.state.selection.find(panel => panel.id === panelId)?.features).toEqual([b]);
+    });
+
     it.each(["one panel", "unlocked panels"])("removes %s together with comparison and layout references", removal => {
         const { persistence, layout, owner, first, second } = createFixture();
         owner.setInspectionPanelLockedState(second, true);

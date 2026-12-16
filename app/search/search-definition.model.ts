@@ -22,10 +22,15 @@ export interface FeatureSearchMapLayerRef {
 
 export type FeatureSearchGeometryKind = "any" | "point" | "line" | "surface" | "polygon" | "mesh" | "label";
 
+export type SearchGradientRangeMode = "full" | "present" | "custom";
+
 export type FeatureSearchColorMode =
     | { mode: "solid"; color: string }
     | {
         mode: "gradient" | "categories";
+        rangeMode?: SearchGradientRangeMode;
+        paletteId?: string;
+        reverse?: boolean;
         field: string;
         customField?: boolean;
         stops: FeatureSearchColorStop[];
@@ -374,6 +379,10 @@ function normalizeSearchColorMode(raw: Record<string, unknown>): FeatureSearchCo
             }
             return {
                 mode,
+                ...(mode === "gradient" && ["full", "present", "custom"].includes(String(color["rangeMode"]))
+                    ? {rangeMode: color["rangeMode"] as SearchGradientRangeMode} : {}),
+                ...(typeof color["paletteId"] === "string" ? {paletteId: color["paletteId"]} : {}),
+                ...(color["reverse"] === true ? {reverse: true} : {}),
                 field: normalizeString(color["field"]) ?? "",
                 ...(normalizeBoolean(color["customField"], false) ? { customField: true } : {}),
                 stops: normalizeColorStops(color["stops"]),

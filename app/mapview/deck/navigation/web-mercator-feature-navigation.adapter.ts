@@ -21,6 +21,37 @@ export const DECK_MAP_DEFAULT_ALTITUDE = 1.5;
 /** deck.gl's default vertical map FOV, shared by rendering and camera-state conversion. */
 export const DECK_MAP_FOV_DEGREES = altitudeToFovy(DECK_MAP_DEFAULT_ALTITUDE);
 
+/** Even a one-pixel pane can fit a full 512-pixel Mercator world with padding. */
+export const DECK_MIN_MAP_ZOOM = -10;
+export const DECK_MAX_MAP_ZOOM = 22;
+const EARTH_RADIUS_METERS = 6378137;
+const WEB_MERCATOR_TILE_SIZE = 512;
+const VERTICAL_FIELD_OF_VIEW = DECK_MAP_FOV_DEGREES * Math.PI / 180;
+
+/** In Web Mercator a world pixel covers less ground at higher latitudes. */
+function metersPerPixelAtZoomZero(latitude: number): number {
+    const latitudeCos = Math.max(0.01, Math.cos(latitude * Math.PI / 180));
+    return latitudeCos * 2 * Math.PI * EARTH_RADIUS_METERS / WEB_MERCATOR_TILE_SIZE;
+}
+
+export function metersPerPixelAtZoom(zoom: number, latitude: number): number {
+    return metersPerPixelAtZoomZero(latitude) / Math.pow(2, zoom);
+}
+
+/** Convert the persisted camera altitude to Deck zoom for this canvas height in CSS pixels. */
+export function altitudeToZoom(altitude: number, latitude: number, viewportHeight: number): number {
+    const visibleMeters = 2 * Math.max(1, altitude) * Math.tan(VERTICAL_FIELD_OF_VIEW / 2);
+    const metersPerPixel = Math.max(1e-6, visibleMeters / viewportHeight);
+    const zoom = Math.log2(metersPerPixelAtZoomZero(latitude) / metersPerPixel);
+    return Math.max(DECK_MIN_MAP_ZOOM, Math.min(DECK_MAX_MAP_ZOOM, zoom));
+}
+
+/** Inverse used when a Deck camera publishes its altitude to AppState. */
+export function zoomToAltitude(zoom: number, latitude: number, viewportHeight: number): number {
+    const visibleMeters = viewportHeight * metersPerPixelAtZoom(zoom, latitude);
+    return Math.max(1, visibleMeters / (2 * Math.tan(VERTICAL_FIELD_OF_VIEW / 2)));
+}
+
 /**
  * Near-plane scale that preserves depth precision while still allowing close inspection.
  *
@@ -70,6 +101,46 @@ export interface DeckMapCameraState {
     pitch: number;
     bearing: number;
     position?: [number, number, number];
+}
+
+/** The controlled view always supplies a target offset and a pitch bound. */
+export interface DeckCameraState extends DeckMapCameraState {
+    position: [number, number, number];
+    maxPitch: number;
+}
+
+/** Normalizes an angle to [0, 360). */
+export function normalizeDegrees(value: number): number {
+    return (value % 360 + 360) % 360;
+}
+
+/** Normalizes longitude into the conventional [-180, 180] range. */
+export function normalizeLongitude(lon: number): number {
+    return ((lon + 180) % 360 + 360) % 360 - 180;
+}
+
+/** Clamps and normalizes the deck camera state before it becomes authoritative. */
+export function sanitizeViewState(next: DeckCameraState, previous: DeckCameraState, allowPitchAndBearing: boolean): DeckCameraState {
+    const longitude = Number.isFinite(next.longitude) ? next.longitude : previous.longitude;
+    const latitude = Number.isFinite(next.latitude) ? next.latitude : previous.latitude;
+    const zoom = Number.isFinite(next.zoom) ? next.zoom : previous.zoom;
+    const pitch = Number.isFinite(next.pitch) ? next.pitch : previous.pitch;
+    const bearing = Number.isFinite(next.bearing) ? next.bearing : previous.bearing;
+    const maxPitch = Number.isFinite(next.maxPitch) ? next.maxPitch : previous.maxPitch;
+    const position = next.position?.length === 3 && next.position.every(Number.isFinite)
+        ? [...next.position] as [number, number, number]
+        : [...previous.position] as [number, number, number];
+    return {
+        longitude: normalizeLongitude(longitude),
+        latitude: Math.max(-85.05113, Math.min(85.05113, latitude)),
+        zoom: Math.max(DECK_MIN_MAP_ZOOM, Math.min(DECK_MAX_MAP_ZOOM, zoom)),
+        minZoom: DECK_MIN_MAP_ZOOM,
+        maxZoom: DECK_MAX_MAP_ZOOM,
+        pitch: allowPitchAndBearing ? Math.max(0, Math.min(maxPitch, pitch)) : 0,
+        bearing: allowPitchAndBearing ? normalizeDegrees(bearing) : 0,
+        maxPitch: allowPitchAndBearing ? Math.max(0, maxPitch) : 0,
+        position
+    };
 }
 
 /** Projection state needed to reproduce math.gl's horizon-aware far-plane calculation. */

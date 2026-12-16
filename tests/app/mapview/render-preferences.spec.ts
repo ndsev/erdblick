@@ -30,14 +30,13 @@ describe('service-owned rendering preferences', () => {
         component.activeTab = 'general';
         component.layout = {setDialogOpen: vi.fn()};
         component.dialogStack = {bringToFront: vi.fn()};
-        const draft = {enabled: true, maxPoints: 500_000, detailPixels: 8};
-        component.pointCloudPolicyDraft = draft;
+        component.pointCloudMaxPointsInput = 500_000;
 
-        component.openRendering();
+        component.openTab('rendering');
 
         expect(component.activeTab).toBe('rendering');
         expect(component.layout.setDialogOpen).toHaveBeenCalledExactlyOnceWith(PREFERENCES_DIALOG_LAYOUT_ID, true);
-        expect(component.pointCloudPolicyDraft).toBe(draft);
+        expect(component.pointCloudMaxPointsInput).toBe(500_000);
     });
 
     it('publishes a complete sampling edit once and retains historical snapshots', () => {

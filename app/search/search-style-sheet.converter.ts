@@ -422,8 +422,9 @@ function projectRule(
         const branch = "first-of" in raw ? "first-of" : "all-of";
         return readOnlyRule(sourceIndex, `${path}.${branch}`, "branch-rule", `uses ${branch}; nested rule trees cannot be copied into the search rules editor.`);
     }
-    if (raw["scope"] === "relation") {
-        return readOnlyRule(sourceIndex, `${path}.scope`, "relation-scope", "uses relation scope, which cannot be copied into a feature/attribute search.");
+    if (raw["scope"] === "relation" || raw["scope"] === "shapepoint" || raw["scope"] === "shapepoint-attribute") {
+        const scope = raw["scope"];
+        return readOnlyRule(sourceIndex, `${path}.scope`, `${scope}-scope`, `uses ${scope} scope, which cannot be copied into a feature/attribute search.`);
     }
 
     const label = typeof raw["label-text-expression"] === "string";
@@ -867,10 +868,6 @@ function geometryTypes(kinds: readonly FeatureSearchGeometryKind[]): string[] {
 function labelColor(color: FeatureSearchColorMode): string {
     if (color.mode === "solid") return color.color;
     return color.fallbackColor ?? color.stops[0]?.color ?? "#ffffff";
-}
-
-function styleWidth(rule: FeatureSearchStyleRule): number {
-    return Number(hasOnlyGeometry(rule, "point") ? rule.pointRadius ?? rule.width ?? 4 : rule.width ?? 4);
 }
 
 function hasOnlyGeometry(rule: FeatureSearchStyleRule, geometry: FeatureSearchGeometryKind): boolean {

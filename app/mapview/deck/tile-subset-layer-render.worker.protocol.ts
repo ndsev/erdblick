@@ -1,3 +1,4 @@
+import type {DeckGltfPlacement} from "./gltf-asset-frame.model";
 import type {PointCloudRenderPolicy} from "../point-cloud-policy.model";
 import type {MapSchemaArtifact} from "../../mapdata/source-catalog.model";
 
@@ -82,6 +83,7 @@ export interface TileSubsetLayerRenderTask {
 
     /** World-space RDP tolerance selected from the current view's pixel scale. */
     lineSimplificationToleranceMeters: number;
+    digitizationDirection?: boolean;
     pointCloud?: PointCloudRenderPolicy;
 
     /** Reuse the worker's single immutable point-cloud input, verified by cacheKey. */
@@ -127,9 +129,17 @@ export interface TileSubsetGltfPickProxyBuffers {
     featureAddresses: Uint32Array;
 }
 
-/** Pick identity retained only for the temporary GLTF bridge. */
+/** Semantic result of decoding a native subset row, including a shape point’s original position. */
 export interface TileSubsetPickResult {
+    scope?: string;
     featureId?: string;
+    vertexPosition?: [number, number, number];
+    /** Flat name, value, unit triples from the picked point, in source order. */
+    pointValues?: readonly unknown[];
+    geometryOrdinal?: number;
+    pointIndex?: number;
+    sampleLocator?: ShapePointSampleLocator;
+    sourceId?: string;
     featureReference?: NamedFeatureReference;
     attributeIndex?: number;
     hasValidity?: boolean;
@@ -142,11 +152,44 @@ export interface TileSubsetPickResult {
     memberFeatureReferences?: NamedFeatureReference[];
 }
 
-/** Entry-sized point-cloud interaction identity; no point coordinates are copied. */
+/** One identity per emitted source row. A point cloud keeps its entry identity,
+ * while an ordinary shape-point row in a mixed tile also carries its original XYZ. */
 export interface PointCloudPickResult extends TileSubsetPickResult {
     channelOrdinal: number;
     entryOrdinal: number;
     endpointRole: number;
+}
+
+/** One contiguous native stream range; cardinality is per style/entry, never per sample. */
+export interface PointCloudSampleRange {
+    materialKey: string;
+    firstRecord: number;
+    recordCount: number;
+    sourceCount: number;
+    channelOrdinal: number;
+    entryOrdinal: number;
+    endpointRole: number;
+    geometryName: string | null;
+}
+export interface PointCloudSampleLookup extends PointCloudSampleRange {
+    ordinal: number;
+}
+export interface PointCloudSampleRequest {
+    type: "PointCloudSampleRequest";
+    requestId: string;
+    cacheKey: string;
+    lookup: PointCloudSampleLookup;
+    input?: Pick<
+        TileSubsetLayerRenderTask,
+        "mapId" | "catalogRevision" | "stringPoolId" | "fieldDictBlob" | "subsetBlob"
+    >;
+}
+export interface PointCloudSampleResult {
+    type: "PointCloudSampleResult";
+    requestId: string;
+    cacheKey?: string;
+    position?: [number, number, number];
+    error?: string;
 }
 
 /** Small browser-owned payload that cannot yet be expressed as GPU records. */
@@ -156,7 +199,9 @@ export interface TileSubsetRenderBridge {
     coordinateOrigin: Float64Array;
     pickResults: TileSubsetPickResult[];
     pointCloudPicks?: PointCloudPickResult[];
+    pointCloudRanges?:string;
     glbAttachmentName?: string;
+    gltfPlacement?: DeckGltfPlacement | null;
 }
 
 /**
@@ -183,12 +228,14 @@ export interface TileSubsetLayerRenderResult extends Partial<TileSubsetLayerRend
 }
 
 export type TileSubsetLayerRenderWorkerInbound =
+    PointCloudSampleRequest |
     TileSubsetLayerRenderCatalogInstall |
     TileSubsetLayerRenderTask |
     TileSubsetLayerRenderWorkerInit;
 
 export type TileSubsetLayerRenderWorkerOutbound =
+    PointCloudSampleResult |
     TileSubsetLayerRenderCatalogInstalled |
     TileSubsetLayerRenderResult |
     TileSubsetLayerRenderWorkerReady;
-import type { NamedFeatureReference } from "../../inspection/feature-identity.model";
+import type { NamedFeatureReference, ShapePointSampleLocator } from "../../inspection/feature-identity.model";

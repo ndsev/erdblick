@@ -10,9 +10,9 @@ test('notification occurrences and dismissal controls', async ({page}) => {
     await disableUiAnimations(page);
     await dismissSurveyIfPresent(page);
     const preferences = await openPreferencesDialog(page);
-    await preferences.getByTestId('preferences-tab-rendering').click();
-    // The Rendering pane grows below the dialog's initial position. Move its
-    // real title bar so the entire form remains visible in the documentation.
+    await preferences.getByTestId('preferences-tab-general').click();
+    await expect(preferences.getByTestId('map-scale-preference-0')).toBeVisible();
+    // Leave room above General preferences for the notification and its callouts.
     const header = await preferences.locator('.p-dialog-header').boundingBox();
     await page.mouse.move(header!.x + header!.width / 2, header!.y + header!.height / 2);
     await page.mouse.down();
@@ -27,7 +27,7 @@ test('notification occurrences and dismissal controls', async ({page}) => {
     await expect(page).toHaveScreenshot('info-messages.png', {fullPage: true, maxDiffPixelRatio: 0.01});
     await captureDocsScreenshotWithLabels(page, 'docs/screenshots/info-messages.png', [
         {locator: notice, label: 'One notification for repeated messages', placement: 'left'},
-        {locator: notice.getByTestId('info-message-count'), label: 'Occurrence count', placement: 'right', at: [1030, 12]},
+        {locator: notice.getByTestId('info-message-count'), label: 'Occurrence count', placement: 'right', at: [1030, 48]},
         {locator: notice.getByTestId('info-message-close'), label: 'Dismiss this notification', placement: 'right', at: [1030, 90]}
     ], {strict: true});
 });

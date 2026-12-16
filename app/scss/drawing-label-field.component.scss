@@ -1,0 +1,12 @@
+drawing-label-field {
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.8rem;
+  }
+  input {
+    width: 100%;
+    min-width: 0;
+  }
+}

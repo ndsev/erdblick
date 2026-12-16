@@ -1,3 +1,4 @@
+import {validateShaderModuleUniformLayout} from "@luma.gl/shadertools";
 import {
     describe,
     expect,
@@ -247,8 +248,8 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -288,8 +289,8 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -326,8 +327,8 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -354,8 +355,8 @@ describe("ErdblickVectorLayer model order", () => {
       presentationRevision: 1,
       originTexture: oldOrigin,
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
     };
     const layer = new ErdblickVectorLayer({
@@ -393,8 +394,8 @@ describe("ErdblickVectorLayer model order", () => {
       presentationRevision: 1,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
     };
     const layer = new ErdblickVectorMaskLayer({
@@ -406,7 +407,7 @@ describe("ErdblickVectorLayer model order", () => {
         targetTexture: oldTarget,
         mode: GpuSceneMaskMode.Target,
         identityColor: [1, 2, 3, 4],
-        materialKeys: null,
+        materialKeys: new Set([1n]),
       },
     } as never);
     const model = material(GpuPrimitiveKind.PathSegment, 1n, []);
@@ -420,7 +421,7 @@ describe("ErdblickVectorLayer model order", () => {
       targetTexture: newTarget as never,
       mode: GpuSceneMaskMode.Target,
       identityColor: [1, 2, 3, 4],
-      materialKeys: null,
+      materialKeys: new Set([1n]),
     });
 
     expect(model.model.shaderInputs.setProps).toHaveBeenCalledWith({
@@ -439,8 +440,8 @@ describe("ErdblickVectorLayer model order", () => {
       presentationRevision: 1,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
       materialStores: vi.fn(() => []),
     };
     const layer = new ErdblickVectorMaskLayer({
@@ -452,7 +453,7 @@ describe("ErdblickVectorLayer model order", () => {
         targetTexture: { width: 1 },
         mode: GpuSceneMaskMode.Target,
         identityColor: [1, 2, 3, 4],
-        materialKeys: null,
+        materialKeys: new Set([1n]),
       },
     } as never);
     const model = material(GpuPrimitiveKind.PathSegment, 1n, []);
@@ -475,8 +476,8 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -582,8 +583,8 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const [surfaceLayer, vectorLayer] = createErdblickVectorLayers(
       "vector",
@@ -625,8 +626,8 @@ describe("ErdblickVectorLayer model order", () => {
       revision: 0,
       originTexture: {},
       contributionTexture: {},
+      orderAddressTexture: {},
       zIndexTexture: {},
-      lookupTextureWidth: 1024,
     };
     const layer = new ErdblickVectorLayer({
       id: "vector",
@@ -654,4 +655,12 @@ describe("ErdblickVectorLayer model order", () => {
       Array.from({ length: 64 }, (_, index) => index),
     );
   });
+});
+
+// Exercise luma's real parser: model mocks cannot detect a rejected uniform block.
+it('accepts scene and picking uniform layouts in luma before creating GPU models', () => {
+    for (const module of [gpuSceneShaderModule, gpuSceneMaskShaderModule, gpuSceneSemanticOverlayShaderModule]) {
+        expect(() => validateShaderModuleUniformLayout(module, 'vertex')).not.toThrow();
+        expect(() => validateShaderModuleUniformLayout(module, 'fragment')).not.toThrow();
+    }
 });

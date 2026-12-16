@@ -22,7 +22,8 @@ The top-right side of the main bar contains the diagnostics indicator:
 - A green dot means the backend is connected with no current datasource/catalog failure.
 - A yellow dot means the backend is connected but a datasource or its browser schema is unavailable, or catalog metadata needs attention. This also applies when every configured datasource has failed; the tooltip says **No datasource available**.
 - A red dot means the backend connection is unavailable or its stream protocol is incompatible.
-- The loading spinner always stays blue, regardless of warning or error status. Waiting for a retry alone does not show a spinner; colors stay steady, including with reduced motion.
+- The loading spinner always stays blue, regardless of warning or error status. Waiting for a retry alone does not show a spinner.
+- While automatic reconnection or datasource/catalog recovery is retrying, the status dot pulses without changing its status color. It becomes steady after recovery or when retries stop. With reduced motion enabled, the dot stays steady throughout; the tooltip still describes recovery.
 - If erdblick has seen tile errors or log entries with error level, an extra error badge appears next to the indicator.
 
 Click the indicator to open the progress popover. It shows:
@@ -35,12 +36,14 @@ Click the indicator to open the progress popover. It shows:
 - backend and rendering progress counters
 - shortcuts to **Open Statistics**, **Open Log**, and **Export**
 
-Individual failed datasource rows remain red in Maps & Layers. Unsupported
-datasources receive no automatic retry. Eligible SmartLayer initialization
-failures use server backoff (5, 10, 20, 40, then 60 seconds by default), while
-browser **Preferences → Connection** controls backend reconnection and transient
-catalog HTTP recovery. Fixing or removing a failed source restores the main
-indicator once no current failure remains; the historical error badge may remain.
+When the popover reports an unavailable datasource, open **Maps & Layers** and
+look for its red row. An unsupported datasource needs an operator to fix or remove it. For
+eligible SmartLayer initialization failures, the server retries after 5, 10,
+20 and 40 seconds, then every 60 seconds by default. **Preferences → Connection**
+controls the browser's retry timing for backend connections and catalog HTTP
+requests. Once the last source recovers or is removed, the dot shows the
+current connection status. Click the separate error badge to open the error log
+and read earlier failures.
 
 <!-- mcp:
 title: "Tile loading error overlays"
@@ -55,8 +58,11 @@ Enable the tile grid to see tile-status overlays directly on the map:
 - **Error**: translucent red fill
 
 These overlays are the fastest way to distinguish "still loading", "loaded but empty", and "backend error".
-The spinner stops once all work has completed or failed; failed tiles remain
-in the error count and do not count as successfully loaded.
+Progress covers the whole active viewport, including tiles still waiting to
+be requested. A tile counts as loaded once the browser installs its result,
+even when the tile is empty. The server can finish before the browser receives
+and installs every result. Failed tiles appear in the error count. The spinner
+stops once the remaining loading and rendering work finishes or fails.
 
 ![A failed overlay tile shown in red with its error count](screenshots/tile-error.png)
 

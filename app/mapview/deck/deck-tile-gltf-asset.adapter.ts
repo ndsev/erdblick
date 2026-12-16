@@ -10,18 +10,14 @@ import {
     type GLTFPostprocessed,
     type GLTFWithBuffers
 } from "@loaders.gl/gltf";
-import type {GroupNode} from "@luma.gl/engine";
 
 /** Processed CPU-side GLTF document retained independently of a rendering device. */
-export type DeckTileGltfProcessed = GLTFPostprocessed & {
-    nodes?: Array<{_node?: GroupNode}>;
-};
+export type DeckTileGltfProcessed = GLTFPostprocessed;
 
 /** Attachment-backed input used by the parsed GLTF asset cache. */
 export interface DeckTileGltfAttachmentSource {
     readonly cacheKey: string;
     readonly attachmentName: string;
-    readonly tilePosition: [number, number, number];
     readBytes(): Promise<Uint8Array | null>;
 }
 
@@ -29,7 +25,6 @@ export interface DeckTileGltfAttachmentSource {
 export interface DeckTileGltfAsset {
     readonly cacheKey: string;
     readonly attachmentName: string;
-    readonly tilePosition: [number, number, number];
     readonly byteLength: number;
     readonly sceneCount: number;
     readonly modelNodeCount: number;
@@ -71,10 +66,17 @@ async function loadDeckTileGltfAsset(
     const attachmentBuffer = bytes.slice().buffer as ArrayBuffer;
     const parsed = await parse(attachmentBuffer, GLTFLoader) as GLTFWithBuffers;
     const processed = postProcessGLTF(parsed) as DeckTileGltfProcessed;
+    // A scene-less attachment uses its unparented nodes as roots. Keep the
+    // document's node array intact because GltfNodeIndex is an index into it.
+    if (!processed.scenes?.length) {
+        const nodes = processed.nodes ?? [];
+        const children = new Set(nodes.flatMap(node => node.children ?? []));
+        processed.scene = {id: "implicit-scene", nodes: nodes.filter(node => !children.has(node))};
+        processed.scenes = [processed.scene];
+    }
     return {
         cacheKey: source.cacheKey,
         attachmentName: source.attachmentName,
-        tilePosition: source.tilePosition,
         byteLength: bytes.byteLength,
         sceneCount: processed.scenes?.length ?? 0,
         modelNodeCount: (processed.nodes ?? []).reduce(

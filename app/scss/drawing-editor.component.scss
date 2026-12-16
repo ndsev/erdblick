@@ -1,0 +1,18 @@
+drawing-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  .drawing-source-editor {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .drawing-notice {
+    flex: 0 0 auto;
+    color: var(--p-text-muted-color);
+    padding: 0.25rem 0.5rem;
+    font-size: 0.8rem;
+  }
+}

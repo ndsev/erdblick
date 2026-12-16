@@ -41,6 +41,7 @@ export class KeyboardService {
     /** Installs the global keydown listener once for the application lifetime. */
     private listenToKeyboardEvents() {
         this.renderer.listen('window', 'keydown', (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.isComposing) return;
             const target = event.target as HTMLElement;
             const isTextEditingSurface = this.isTextEditingSurface(target);
             const key = this.getKeyCombination(event);

@@ -1,3 +1,5 @@
+import {WMSLayer} from "../../../../app/integrations/deckgl.adapter";
+import {ImageSource} from "@loaders.gl/wms";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
     WmsBackgroundLayerConfig,
@@ -33,6 +35,31 @@ describe("DeckBackground", () => {
         expect(h.registry.size).toBe(1);
         h.background.update(xyz, 50, true);
         expect(h.upsert).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(["1.1.1", "1.3.0"] as const)("initializes the real WMS layer and preserves %s request options", async version => {
+        const h = createBackground();
+        const fetch = vi.fn().mockRejectedValue(new Error("fixture request"));
+        vi.stubGlobal("fetch", fetch);
+        const config: WmsBackgroundLayerConfig = {id: "wms", name: "WMS", type: "wms", headers: {"X-Test": "wms"},
+            defaultOpacity: 100, minZoom: 0, maxZoom: 22, url: "https://example.test/wms", layers: ["BASEMAP"],
+            version, crs: "EPSG:3857", format: "image/png", transparent: true, vendorParameters: {token: "fixture"}};
+        h.background.update(config, 100, true);
+        const layer = h.upsert.mock.calls[0][1] as WMSLayer;
+        const source = layer._createImageSource(layer.props);
+        expect(source).toBeInstanceOf(ImageSource);
+        await expect(source.getImage({layers: ["BASEMAP"], boundingBox: [[0, 0], [1, 1]], width: 256, height: 128, crs: "EPSG:3857"}))
+            .rejects.toThrow("fixture request");
+        const params = new URL(fetch.mock.calls[0][0]).searchParams;
+        expect(params.get("VERSION")).toBe(version);
+        expect(params.get("REQUEST")).toBe("GetMap");
+        expect(params.get(version === "1.1.1" ? "SRS" : "CRS")).toBe("EPSG:3857");
+        expect(params.get("LAYERS")).toBe("BASEMAP");
+        expect(params.get("TRANSPARENT")?.toLowerCase()).toBe("true");
+        expect(params.get("TOKEN")).toBe("fixture");
+        expect(fetch.mock.calls[0][1].headers.get("X-Test")).toBe("wms");
+        await expect(source.getMetadata()).rejects.toThrow("fixture request");
+        expect(new URL(fetch.mock.calls[1][0]).searchParams.get("REQUEST")).toBe("GetCapabilities");
     });
 
     it("drops a background when WMS is selected in 3D", () => {

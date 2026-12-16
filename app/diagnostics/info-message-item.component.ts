@@ -41,18 +41,7 @@ import {InfoMessageService} from './info.service';
                 <i class="pi pi-times" aria-hidden="true"></i>
             </button>
         </div>
-    `,
-    styles: [`
-        :host { display: block; }
-        .info-message-content { display: flex; align-items: flex-start; gap: .75rem; padding: 1rem; }
-        .info-message-icon { font-size: 1.25rem; margin-top: .15rem; }
-        .info-message-text { flex: 1; min-width: 0; }
-        .info-message-heading { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-        .info-message-detail, .info-message-action-error { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .35rem; }
-        .info-message-action-error { font-weight: 500; }
-        .info-message-close { border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; padding: .35rem; }
-        .info-message-close:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
-    `]
+    `
 })
 /** Adapts one headless PrimeNG item to application-owned lifecycle, count and action state. */
 export class InfoMessageItemComponent implements AfterViewInit, OnDestroy {

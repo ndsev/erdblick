@@ -1,0 +1,50 @@
+.drawing-save-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 32rem;
+}
+.drawing-save-form fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  border: 1px solid var(--p-content-border-color);
+  border-radius: 6px;
+}
+.drawing-save-form fieldset > label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.drawing-dialog-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.drawing-error {
+  position: fixed;
+  bottom: 2rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10000;
+  background: var(--p-content-background, #fff);
+  padding: 1rem;
+  box-shadow: 0 2px 12px #0006;
+}
+.drawing-export-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.drawing-storage-status {
+  position: fixed;
+  bottom: 0.5rem;
+  left: 0.5rem;
+  max-width: min(36rem, 90vw);
+  max-height: 30vh;
+  overflow: auto;
+  z-index: 10000;
+  background: var(--p-content-background, #fff);
+  padding: 0 0.75rem;
+  box-shadow: 0 2px 12px #0006;
+}

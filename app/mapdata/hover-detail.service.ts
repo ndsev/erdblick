@@ -9,7 +9,7 @@ import type { FeatureLayerStyle } from "../../build/libs/core/erdblick-core";
 import {
     defaultHoverLabelFieldKey,
     type HoverLabelFieldConfig,
-    type TileFeatureId
+    type HoveredFeature
 } from "../inspection/inspection.model";
 import { InspectionState } from "../inspection/inspection.state";
 import { coreLib, uint8ArrayToWasm } from "../integrations/wasm.adapter";
@@ -77,6 +77,9 @@ export class HoverDetailService implements OnDestroy {
             this.rebuildLayers();
             this.valuesChanged.next(null);
         }));
+        this.subscriptions.add(this.inspectionState.hoverPointValuesState.pipe(
+            skip(1)
+        ).subscribe(() => this.valuesChanged.next(null)));
         this.subscriptions.add(this.inspectionState.hoverLabelFieldsState.pipe(
             skip(1),
             debounceTime(200)
@@ -132,15 +135,8 @@ export class HoverDetailService implements OnDestroy {
     /** Returns configured values already present in local subset blobs for the picked features. */
     detailsFor(
         viewIndex: number,
-        featureIds: readonly (TileFeatureId | null)[]
+        featureIds: readonly (HoveredFeature | null)[]
     ): HoverFeatureDetails[] {
-        if (!this.enabled) {
-            return [];
-        }
-        const fields = this.activeFields;
-        if (!fields.length) {
-            return [];
-        }
         const result: HoverFeatureDetails[] = [];
         const seen = new Set<string>();
         for (const target of featureIds) {
@@ -156,6 +152,10 @@ export class HoverDetailService implements OnDestroy {
             const parsed = this.tileStream.parseMapPartitionKeySafe(
                 target.mapTileKey
             );
+            const local = parsed && this.mapInfo.mapgetLayer(parsed[0], parsed[1])?.origin === "virtual";
+            const fields = local ? [{expression: "attributes.drawing.description", displayKey: "Description"}] : this.enabled ? this.activeFields : [];
+            const point = this.enabled && this.inspectionState.hoverPointValues && target.vertexPosition;
+            if (!fields.length && !point) continue;
             const values = parsed
                 ? this.valuesForFeature(
                     viewIndex,
@@ -183,6 +183,21 @@ export class HoverDetailService implements OnDestroy {
                     colorKey: expression
                 }];
             });
+            if (point) {
+                const append = (key: string, value: string) =>
+                    displayedFields.push({key, value, colorKey: "point." + key});
+                append("Longitude", Number(point[0].toFixed(8)) + "°");
+                append("Latitude", Number(point[1].toFixed(8)) + "°");
+                if (Number.isFinite(point[2])) append("Height", Number(point[2].toFixed(3)) + " m");
+                const values = target.pointValues ?? [];
+                for (let i = 0; i + 2 < values.length; i += 3) {
+                    const name = values[i], unit = values[i + 2];
+                    const value = this.displayValue(values[i + 1]);
+                    if (typeof name === "string" && value !== null) {
+                        append(name, unit ? value + " " + unit : value);
+                    }
+                }
+            }
             const showFeatureId = fields.some(field =>
                 field.expression === FEATURE_ID_EXPRESSION
             );
@@ -221,9 +236,8 @@ export class HoverDetailService implements OnDestroy {
     /** Reconciles one view's configured projection against its latest visible coverage. */
     private reconcileLayersForView(viewIndex: number): void {
         const expressions = this.enabled ? this.projectedExpressions() : [];
-        const desiredCoverage = expressions.length
-            ? (this.desiredCoverageByView.get(viewIndex) ?? [])
-            : [];
+        const desiredCoverage = (this.desiredCoverageByView.get(viewIndex) ?? [])
+            .filter(entry => expressions.length || entry.mapgetLayer.origin === "virtual");
         const desiredKeys = new Set(desiredCoverage.map(entry =>
             this.layerKey(viewIndex, entry.mapgetLayer)));
         for (const [key, owned] of [...this.layers]) {
@@ -242,7 +256,7 @@ export class HoverDetailService implements OnDestroy {
                 owned = undefined;
             }
             if (!owned) {
-                owned = this.createLayer(viewIndex, coverage.mapgetLayer, expressions);
+                owned = this.createLayer(viewIndex, coverage.mapgetLayer, coverage.mapgetLayer.origin === "virtual" ? ["attributes.drawing.description"] : expressions);
                 this.layers.set(key, owned);
             }
             owned.layer.setPartitionCoverage(
@@ -343,7 +357,7 @@ export class HoverDetailService implements OnDestroy {
         if (!cached || cached.valueVersion !== state.valueVersion) {
             const valuesByFeatureId = this.decodeTile(
                 state.subsetBlob,
-                this.projectedExpressions()
+                owned.layer.mapgetLayer.origin === "virtual" ? ["attributes.drawing.description"] : this.projectedExpressions()
             );
             if (!valuesByFeatureId) {
                 return undefined;

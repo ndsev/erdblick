@@ -1,5 +1,8 @@
+import {viewIdSchema} from "../mapview/mapview.model";
+import {OutsideSpatialExtentError, type SpatialRequestContext} from "../mapdata/spatial-extent.model";
+import {MapDataService} from "../mapdata/mapdata.service";
 import { Injectable, NgZone } from "@angular/core";
-import { BehaviorSubject } from "rxjs";
+import { BehaviorSubject, filter, merge, skip } from "rxjs";
 import { z } from "zod";
 import { Feature } from "../../build/libs/core/erdblick-core";
 
@@ -13,21 +16,22 @@ import {
 import { AppActionContributor, AppActionRegistration } from "../action/action-contributor.model";
 import { Cartesian3 } from "../integrations/geo.adapter";
 import { coreLib } from "../integrations/wasm.adapter";
-import { featureSetsEqual, FeatureWrapper } from "../mapdata/feature-inspection.adapter";
+import { featureSetsEqual, FeatureWrapper, hoverTargetsEqual } from "../mapdata/feature-inspection.adapter";
 import { MapTileStreamService, RetainedTileExpiryOwner } from "../mapdata/map-tile-stream.service";
 import { parsePartition, partitionKeySuffix } from "../mapdata/partition.model";
 import { TileDeliveryError } from "../mapdata/tile-diagnostics.model";
+import type { FeatureViewTarget } from "../mapview/render-view.model";
 import { MapViewService } from "../mapview/mapview.service";
 import { MapViewState } from "../mapview/mapview.state";
 import { InfoMessageService } from "../diagnostics/info.service";
 import { KeyboardService } from "../keyboard/keyboard.service";
-import { tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
+import { parseFeatureInspectionTarget, tileFeatureInteractionTargetsEqual } from "./feature-identity.model";
 import { boundedUnicodeString } from "../utils/unicode-string.util";
 import { deepEquals } from "../appstate/appstate.model";
 import { AppStateService } from "../appstate/appstate.service";
 import { featureIdentitySchema } from "./feature-identity.model";
 import { InspectionPanelService } from "./inspection-panel.service";
-import { InspectionPanelModel, SelectedSourceData, TileFeatureId } from "./inspection.model";
+import { InspectionPanelModel, SelectedSourceData, TileFeatureId, type HoveredFeature } from "./inspection.model";
 
 interface Wgs84Point {
     x: number;
@@ -55,7 +59,9 @@ interface InspectionExpiryOwner extends RetainedTileExpiryOwner {
 @Injectable({ providedIn: "root" })
 export class InspectionSelectionService implements AppActionContributor {
     readonly selectionTopic = new BehaviorSubject<InspectionPanelModel<FeatureWrapper>[]>([]);
-    readonly hoverIdsTopic = new BehaviorSubject<TileFeatureId[]>([]);
+    /** Only a hovered geometry row owns a preview. Ordinary mouse moves leave this stream alone. */
+    readonly geometryPreview = new BehaviorSubject<Float64Array | null>(null);
+    readonly hoverIdsTopic = new BehaviorSubject<HoveredFeature[]>([]);
     readonly selectionIdsTopic =
         new BehaviorSubject<InspectionPanelModel<TileFeatureId>[]>([]);
 
@@ -70,6 +76,7 @@ export class InspectionSelectionService implements AppActionContributor {
 
     constructor(
         private readonly stateService: AppStateService,
+        private readonly mapInfo: MapDataService,
         private readonly tileStream: MapTileStreamService,
         private readonly viewState: MapViewService,
         private readonly keyboardService: KeyboardService,
@@ -83,10 +90,15 @@ export class InspectionSelectionService implements AppActionContributor {
 
     /** Call once after tile-stream initialization to subscribe selection projection and expiry ownership. */
     initialize(): void {
-        this.inspectionState.state.selectionState.subscribe((selected) => {
-            this.ngZone.run(() => this.selectionIdsTopic.next(selected));
+        merge(
+            this.inspectionState.state.selectionState,
+            this.mapInfo.maps$.pipe(skip(1)),
+            this.mapInfo.layerStateChanged.pipe(filter(reason => reason !== "spatial-extent-display"))
+        ).subscribe(() => {
+            const selected = this.inspectionState.state.selection;
             const revision = ++this.selectionConversionRevision;
-            const demanded = new Set(selected.map((panel) => this.featureLoadKey(panel.features)));
+            const demanded = new Set(selected.map(panel =>
+                this.featureLoadKey(panel.features, this.mapInfo.spatialRequestContextForViewId(panel.requestViewId))));
             for (const [key, controller] of this.pendingFeatureLoadControllers) {
                 if (!demanded.has(key)) {
                     controller.abort();
@@ -94,104 +106,47 @@ export class InspectionSelectionService implements AppActionContributor {
                     this.pendingFeatureLoads.delete(key);
                 }
             }
-            const pendingSelections: InspectionPanelModel<FeatureWrapper>[] = [];
-            const pendingPanelUpdates: Array<{
-                panel: InspectionPanelModel<FeatureWrapper>;
-                selection: InspectionPanelModel<TileFeatureId>;
-            }> = [];
-            const existingPanels = new Map(this.selectionTopic.getValue().map((panel) => [panel.id, panel]));
-            const featureLoads: Array<
-                Promise<{
-                    selection: InspectionPanelModel<TileFeatureId>;
-                    features: FeatureWrapper[];
-                } | null>
-            > = [];
+            const existing = new Map(this.selectionTopic.value.map(panel => [panel.id, panel]));
+            let runtime: InspectionPanelModel<FeatureWrapper>[] = [];
+            const publish = () => this.ngZone.run(() => {
+                this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, runtime));
+                this.selectionTopic.next(runtime);
+            });
             for (const selection of selected) {
-                const existing = existingPanels.get(selection.id);
-                if (
-                    existing &&
-                    featureSetsEqual(selection.features, existing.features) &&
-                    deepEquals(existing.sourceData, selection.sourceData)
-                ) {
-                    pendingSelections.push(existing);
-                    pendingPanelUpdates.push({ panel: existing, selection });
+                const previous = existing.get(selection.id);
+                const context = this.mapInfo.spatialRequestContextForViewId(selection.requestViewId);
+                const mapIds = selection.features.map(feature => this.tileStream.parseMapPartitionKeySafe(feature.mapTileKey)?.[0] ?? "");
+                const catalogSignature = this.mapInfo.schemaScopeSignature(mapIds) + (this.mapInfo.catalogRefreshFailure?.message ?? "");
+                const failure = previous?.resolutionFailure;
+                if (previous && previous.requestViewId === selection.requestViewId && previous.requestRevision === context.revision &&
+                    deepEquals(previous.sourceData, selection.sourceData) &&
+                    (featureSetsEqual(selection.features, previous.features) ||
+                        (failure && deepEquals(selection.features, failure.targets) && failure.catalogSignature === catalogSignature))) {
+                    runtime.push({...previous, ...selection, features: previous.features});
                     continue;
                 }
-
                 if (selection.sourceData || !selection.features.length) {
-                    pendingSelections.push(this.runtimePanel(selection, []));
+                    runtime.push(this.runtimePanel(selection, []));
                     continue;
                 }
-
-                pendingSelections.push(this.runtimePanel(selection, [], true));
-                featureLoads.push(
-                    this.loadFeaturesOnce(selection.features)
-                        .then((features) => ({ selection, features }))
-                        .catch((error) => {
-                            console.error(
-                                `Failed to resolve inspection selection for panel ${selection.id}.`,
-                                error
-                            );
-                            return null;
-                        })
-                );
+                runtime.push(this.runtimePanel(selection, [], true));
+                const settle = (features: FeatureWrapper[], error?: unknown) => {
+                    if (revision !== this.selectionConversionRevision) return;
+                    const panel = this.runtimePanel(selection, features);
+                    if (error !== undefined) {
+                        const message = error instanceof Error ? error.message : String(error);
+                        panel.resolutionFailure = {message, targets: selection.features, catalogSignature,
+                            outsideSpatialExtent: error instanceof OutsideSpatialExtentError};
+                        console.error(`Failed to restore inspection ${selection.id}: ${message}`);
+                    }
+                    runtime = runtime.flatMap(current => current.id !== selection.id ? [current]
+                        : features.length || panel.unavailablePoints?.length || error !== undefined ? [panel] : []);
+                    publish();
+                };
+                void this.loadFeaturesOnce(selection.features, context).then(features => settle(features), error => settle([], error));
             }
-
-            // Publish panel shells before restricted feature loads finish so
-            // docked and floating hosts can show progress immediately.
-            this.ngZone.run(() => {
-                pendingPanelUpdates.forEach((update) => {
-                    update.panel.locked = update.selection.locked;
-                    update.panel.focused = update.selection.focused;
-                    update.panel.color = update.selection.color;
-                    update.panel.size = update.selection.size;
-                    update.panel.undocked = update.selection.undocked ?? false;
-                });
-                this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, pendingSelections));
-                this.selectionTopic.next(pendingSelections);
-            });
-
-            if (!featureLoads.length) {
-                return;
-            }
-            void Promise.all(featureLoads).then((results) => {
-                if (revision !== this.selectionConversionRevision) {
-                    return;
-                }
-                const resolvedByPanelId = new Map(
-                    results
-                        .filter((result): result is NonNullable<typeof result> => result !== null)
-                        .map((result) => [result.selection.id, result])
-                );
-                const convertedSelections: InspectionPanelModel<FeatureWrapper>[] = [];
-                for (const selection of selected) {
-                    const existing = existingPanels.get(selection.id);
-                    if (
-                        existing &&
-                        featureSetsEqual(selection.features, existing.features) &&
-                        deepEquals(existing.sourceData, selection.sourceData)
-                    ) {
-                        convertedSelections.push(existing);
-                        continue;
-                    }
-                    if (selection.sourceData || !selection.features.length) {
-                        convertedSelections.push(this.runtimePanel(selection, []));
-                        continue;
-                    }
-                    const resolved = resolvedByPanelId.get(selection.id);
-                    if (resolved?.features.length) {
-                        convertedSelections.push(this.runtimePanel(selection, resolved.features));
-                    }
-                }
-
-                // Restricted feature loading can complete from a transport
-                // callback outside Angular. Publish the resolved model in-zone
-                // so both docked and floating inspection views are checked.
-                this.ngZone.run(() => {
-                    this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, convertedSelections));
-                    this.selectionTopic.next(convertedSelections);
-                });
-            });
+            // Show panel shells immediately, then publish each resolved or unavailable target.
+            publish();
         });
         this.selectionTopic.subscribe((selectedPanels) => {
             this.reconcileInspectionExpiries(
@@ -226,12 +181,20 @@ export class InspectionSelectionService implements AppActionContributor {
         features: FeatureWrapper[],
         loading = false
     ): InspectionPanelModel<FeatureWrapper> {
+        const unavailablePoints = loading ? [] : selection.features.flatMap(id => {
+            const target = parseFeatureInspectionTarget(id.featureId);
+            if (target.scope !== "shapepoint" || features.some(feature => tileFeatureInteractionTargetsEqual(feature, id))) return [];
+            return [`Could not open vertex ${target.pointIndex} of ${target.baseFeatureId}. Its source partition is unavailable.`];
+        });
         return {
             id: selection.id,
+            requestViewId: selection.requestViewId,
+            requestRevision: this.mapInfo.spatialRequestContextForViewId(selection.requestViewId).revision,
             locked: selection.locked,
             focused: selection.focused,
             size: selection.size,
             features,
+            ...(unavailablePoints.length ? {unavailablePoints} : {}),
             sourceData: selection.sourceData,
             color: selection.color,
             undocked: selection.undocked ?? false,
@@ -252,10 +215,11 @@ export class InspectionSelectionService implements AppActionContributor {
             }
             return [{
                 id: runtime.id,
+                requestViewId: runtime.requestViewId,
                 locked: runtime.locked,
                 focused: runtime.focused,
                 size: runtime.size,
-                features: runtime.loading
+                features: runtime.loading || runtime.resolutionFailure?.outsideSpatialExtent
                     ? selection.features
                     : runtime.features.map(feature => feature.key()),
                 sourceData: runtime.sourceData,
@@ -265,13 +229,13 @@ export class InspectionSelectionService implements AppActionContributor {
         });
     }
 
-    private featureLoadKey(featureIds: TileFeatureId[]): string {
-        return featureIds.map(feature => `${feature.mapTileKey}\u0000${feature.featureId}`).sort().join("\u0001");
+    private featureLoadKey(featureIds: TileFeatureId[], context?: SpatialRequestContext): string {
+        return (context ? context.viewId + "\n" + context.revision + "\n" : "") + featureIds.map(feature => `${feature.mapTileKey}\u0000${feature.featureId}`).sort().join("\u0001");
     }
 
     /** Shares one in-flight restricted load for the same unordered feature identities across rapid panel-state emissions. */
-    private loadFeaturesOnce(featureIds: TileFeatureId[]): Promise<FeatureWrapper[]> {
-        const key = this.featureLoadKey(featureIds);
+    private loadFeaturesOnce(featureIds: TileFeatureId[], context: SpatialRequestContext): Promise<FeatureWrapper[]> {
+        const key = this.featureLoadKey(featureIds, context);
         const pending = this.pendingFeatureLoads.get(key);
         if (pending) {
             return pending;
@@ -279,7 +243,7 @@ export class InspectionSelectionService implements AppActionContributor {
         this.pendingFeatureLoadControllers.get(key)?.abort();
         const controller = new AbortController();
         this.pendingFeatureLoadControllers.set(key, controller);
-        const request = this.tileStream.loadFeatures(featureIds, controller.signal).finally(() => {
+        const request = this.tileStream.loadFeatures(featureIds, controller.signal, context).finally(() => {
             if (this.pendingFeatureLoads.get(key) === request) {
                 this.pendingFeatureLoads.delete(key);
                 // Keep terminal diagnostics owned by this selection until it
@@ -294,7 +258,7 @@ export class InspectionSelectionService implements AppActionContributor {
      * Opens one inspection per exact rendered-feature hit, bounded by the configured panel limit.
      * The warning reports logical features after merged-object expansion, not raw render objects.
      */
-    inspectFeatureIds(tileFeatureIds: TileFeatureId[], lockNewPanels = false): MultiInspectionResult {
+    inspectFeatureIds(tileFeatureIds: TileFeatureId[], lockNewPanels = false, requestViewId = this.viewSettings.viewIdAt(this.viewSettings.focusedView)): MultiInspectionResult {
         const featureIds = this.uniqueTileFeatureIds(tileFeatureIds);
         const foundFeatureCount = featureIds.length;
         if (!foundFeatureCount) {
@@ -304,7 +268,7 @@ export class InspectionSelectionService implements AppActionContributor {
         this.stateService.transaction(() => {
             if (foundFeatureCount === 1) {
                 const currentPanels = this.inspectionState.state.selection;
-                const featureAlreadyInspected = this.panelsContainFeature(currentPanels, featureIds[0]);
+                const featureAlreadyInspected = this.panelsContainFeature(currentPanels.filter(panel => panel.requestViewId === requestViewId), featureIds[0]);
                 const reusableFeaturePanel = currentPanels.some(
                     (panel) => panel.sourceData === undefined && !panel.locked
                 );
@@ -316,7 +280,7 @@ export class InspectionSelectionService implements AppActionContributor {
                     const panelId = this.inspectionState.setSelection(
                         [featureIds[0]],
                         undefined,
-                        lockNewPanels
+                        lockNewPanels, false, requestViewId
                     );
                     if (lockNewPanels && panelId !== undefined) {
                         this.inspectionState.setInspectionPanelLockedState(panelId, true);
@@ -331,13 +295,13 @@ export class InspectionSelectionService implements AppActionContributor {
                     this.inspectionState.state.inspectionsLimit - this.inspectionState.state.selection.length
                 );
                 for (const featureId of featureIds) {
-                    if (this.panelsContainFeature(this.inspectionState.state.selection, featureId)) {
+                    if (this.panelsContainFeature(this.inspectionState.state.selection.filter(panel => panel.requestViewId === requestViewId), featureId)) {
                         continue;
                     }
                     if (remainingSlots <= 0) {
                         break;
                     }
-                    const panelId = this.inspectionState.setSelection([featureId], undefined, true);
+                    const panelId = this.inspectionState.setSelection([featureId], undefined, true, false, requestViewId);
                     if (panelId !== undefined) {
                         remainingSlots -= 1;
                         if (lockNewPanels) {
@@ -349,7 +313,7 @@ export class InspectionSelectionService implements AppActionContributor {
         });
 
         const inspectedFeatureCount = featureIds.filter((featureId) =>
-            this.panelsContainFeature(this.inspectionState.state.selection, featureId)
+            this.panelsContainFeature(this.inspectionState.state.selection.filter(panel => panel.requestViewId === requestViewId), featureId)
         ).length;
         if (inspectedFeatureCount < foundFeatureCount) {
             this.messageService.showWarning(
@@ -390,8 +354,8 @@ export class InspectionSelectionService implements AppActionContributor {
     }
 
     /** Publishes hover ids without loading feature data; inspection hovers may opt into remote styles. */
-    setHoveredFeatures(tileFeatureIds: (TileFeatureId | null)[], allowRemoteHighlight = false): void {
-        const requestedTargets = tileFeatureIds.filter((id): id is TileFeatureId => !!id);
+    setHoveredFeatures(tileFeatureIds: (HoveredFeature | null)[], allowRemoteHighlight = false): void {
+        const requestedTargets = tileFeatureIds.filter((id): id is HoveredFeature => !!id);
         const selectedTargets = this.inspectionState.state.selectionState
             .getValue()
             .flatMap((panel) => panel.features);
@@ -400,7 +364,7 @@ export class InspectionSelectionService implements AppActionContributor {
         );
         const remoteHighlightAllowed = hoverTargets.length > 0 && allowRemoteHighlight;
         if (
-            featureSetsEqual(this.hoverIdsTopic.getValue(), hoverTargets) &&
+            hoverTargetsEqual(this.hoverIdsTopic.getValue(), hoverTargets) &&
             this.remoteHoverHighlightAllowed === remoteHighlightAllowed
         ) {
             return;
@@ -423,9 +387,8 @@ export class InspectionSelectionService implements AppActionContributor {
         for (const { panelId, feature } of values) {
             const tile = feature.featureTile;
             const key = `${panelId}:${tile.mapTileKey}`;
-            const rawExpiry = Number(tile.expiresAtMs);
-            const expiresAtMs = Number.isFinite(rawExpiry)
-                ? rawExpiry
+            const expiresAtMs = Number.isFinite(tile.expiresAtMs)
+                ? tile.expiresAtMs
                 : null;
             const tileId = tile.partitionKey;
             let group = grouped.get(key);
@@ -482,7 +445,7 @@ export class InspectionSelectionService implements AppActionContributor {
         }
     }
 
-    /** Reloads one retained panel/tile group; missing refreshed features keep their existing wrappers. */
+    /** Renew this panel's tile. A vanished point source leaves a notice in the open panel. */
     private async renewInspectionOwner(
         owner: InspectionExpiryOwner,
         tokens: ReadonlyArray<{
@@ -499,7 +462,9 @@ export class InspectionSelectionService implements AppActionContributor {
         }
         let replacements: FeatureWrapper[];
         try {
-            replacements = await this.tileStream.loadFeatures(owner.featureIds);
+            const panel = this.inspectionState.state.selection.find(panel => panel.id === owner.panelId);
+            replacements = await this.tileStream.loadFeatures(owner.featureIds, undefined,
+                this.mapInfo.spatialRequestContextForViewId(panel?.requestViewId));
         } catch (error) {
             if (this.inspectionExpiryOwners.get(owner.key) === owner &&
                 tokens.some(token => token.valueVersion === owner.epoch)) {
@@ -514,7 +479,8 @@ export class InspectionSelectionService implements AppActionContributor {
             );
             return;
         }
-        if (this.inspectionExpiryOwners.get(owner.key) !== owner) {
+        if (this.inspectionExpiryOwners.get(owner.key) !== owner ||
+            !tokens.some(token => token.valueVersion === owner.epoch)) {
             return;
         }
         const replacementById = new Map(replacements.map(feature => [
@@ -522,19 +488,20 @@ export class InspectionSelectionService implements AppActionContributor {
             feature
         ]));
         this.ngZone.run(() => {
-            const currentPanels = this.selectionTopic.getValue();
-            const nextPanels = currentPanels.map(panel =>
-                panel.id !== owner.panelId
-                    ? panel
-                    : {
-                        ...panel,
-                        features: panel.features.map(feature =>
-                            feature.featureTile.mapTileKey === owner.mapTileKey
-                                ? replacementById.get(feature.featureId) ?? feature
-                                : feature
-                        )
-                    }
-            );
+            const selected = this.inspectionState.state.selection;
+            const selection = selected.find(panel => panel.id === owner.panelId);
+            if (!selection) return;
+            const nextPanels = this.selectionTopic.getValue().map(panel => {
+                if (panel.id !== owner.panelId) return panel;
+                const features = panel.features.flatMap(feature => {
+                    if (feature.featureTile.mapTileKey !== owner.mapTileKey) return [feature];
+                    const replacement = replacementById.get(feature.featureId);
+                    if (replacement) return [replacement];
+                    return parseFeatureInspectionTarget(feature.featureId).scope === "shapepoint" ? [] : [feature];
+                });
+                return this.runtimePanel(selection, features);
+            });
+            this.selectionIdsTopic.next(this.selectionIdsForRuntime(selected, nextPanels));
             this.selectionTopic.next(nextPanels);
         });
     }
@@ -612,8 +579,13 @@ export class InspectionSelectionService implements AppActionContributor {
      * camera/focus mutation. Uses native centers/radii; returns undefined if any
      * center is unavailable.
      */
-    featureSetZoomTarget(features: readonly FeatureWrapper[]): Wgs84Point | undefined {
+    featureSetZoomTarget(features: readonly FeatureWrapper[]): FeatureViewTarget | undefined {
         const spheres = features.flatMap(wrapper => wrapper.peek((feature: Feature) => {
+            const target = parseFeatureInspectionTarget(wrapper.featureId);
+            if (target.scope === "shapepoint") {
+                const center = feature.shapePointPosition(target.geometryOrdinal, target.pointIndex, target.sourceId);
+                return center && this.isFiniteWgs84Point(center) ? [{center, radius: 0}] : [];
+            }
             const center = feature.center() as Wgs84Point;
             return this.isFiniteWgs84Point(center)
                 ? [{ center, radius: this.featureBoundingRadiusMeters(center, feature.boundingRadiusEndPoint()) }] : [];
@@ -621,20 +593,20 @@ export class InspectionSelectionService implements AppActionContributor {
         if (!spheres.length || spheres.length !== features.length) return undefined;
         if (spheres.length === 1) {
             const { center, radius } = spheres[0];
-            return { x: center.x, y: center.y, z: this.featureZoomAltitude(center.z, radius) };
+            return this.featureViewTarget(center, radius);
         }
         const reference = spheres[0].center.x;
-        const center: Wgs84Point = { x: 0, y: 0, z: 0 };
+        const center = { x: 0, y: 0, z: this.finiteHeight(spheres[0].center.z) };
         for (const sphere of spheres) {
             const delta = ((sphere.center.x - reference + 540) % 360) - 180;
             center.x += reference + delta;
             center.y += sphere.center.y;
-            center.z = Math.max(center.z ?? 0, this.finiteHeight(sphere.center.z));
+            center.z = Math.max(center.z, this.finiteHeight(sphere.center.z));
         }
         center.x = ((center.x / spheres.length + 540) % 360) - 180;
         center.y /= spheres.length;
         const radius = Math.max(...spheres.map(sphere => this.featureBoundingRadiusMeters(center, sphere.center) + sphere.radius));
-        return { x: center.x, y: center.y, z: this.featureZoomAltitude(center.z, radius) };
+        return this.featureViewTarget(center, radius);
     }
 
     /** Resolves the view indices affected by a feature zoom request. */
@@ -699,14 +671,24 @@ export class InspectionSelectionService implements AppActionContributor {
         return Number.isFinite(radius) ? radius : 0;
     }
 
-    /** Converts feature size into a Deck camera altitude with a useful minimum for point-like features. */
-    private featureZoomAltitude(centerHeight: number | undefined, boundingRadius: number): number {
-        return this.finiteHeight(centerHeight) + Math.max(100, 3 * Math.max(0, boundingRadius));
+    /** Keep a point inspectable up close and leave room around either end of a larger geometry. */
+    private featureViewTarget(center: Wgs84Point, radius: number): FeatureViewTarget {
+        return {
+            x: center.x, y: center.y,
+            targetHeight: this.finiteHeight(center.z),
+            viewingDistance: Math.max(100, 3 * radius)
+        };
     }
 
     /** Normalizes optional feature heights from the WASM point representation. */
     private finiteHeight(height: number | undefined): number {
         return Number.isFinite(height) ? Math.max(0, height as number) : 0;
+    }
+
+    /** Capture the originating panel's policy for relation and SourceData navigation. */
+    requestContextForPanel(panelId: number) {
+        return this.mapInfo.spatialRequestContextForViewId(
+            this.inspectionState.state.selection.find(panel => panel.id === panelId)?.requestViewId);
     }
 
     /** Proxies an error toast. */
@@ -722,7 +704,8 @@ export class InspectionSelectionService implements AppActionContributor {
                 description:
                     "Open feature/entity inspections in the ordinary UI. For an attribute validity, copy the base " +
                     "featureId plus attributeIndex and validityIndex from native extraction or search results. " +
-                    "relationIndex similarly addresses a relation. Existing suffixed IDs remain supported; do not " +
+                    "relationIndex similarly addresses a relation. To open an original geometry vertex, supply " +
+                    "the base featureId, mapTileKey and shapePoint (sourceId, geometryOrdinal, pointIndex). Existing suffixed IDs remain supported; do not " +
                     "combine a suffix with numeric selectors. Returns panel IDs immediately; loading remains " +
                     "observable via app.selections. panelId must address an unlocked feature panel; newPanel opens " +
                     "one grouped panel. To distinguish groups (e.g. predecessors versus successors), call " +
@@ -732,6 +715,7 @@ export class InspectionSelectionService implements AppActionContributor {
                 mutation: true,
                 inputSchema: z.strictObject({
                     features: z.array(featureIdentitySchema).min(1).max(50),
+                    viewId: viewIdSchema.optional(),
                     lock: z.boolean().optional(),
                     panelId: indexSchema.optional(),
                     newPanel: z.boolean().optional(),
@@ -792,7 +776,8 @@ export class InspectionSelectionService implements AppActionContributor {
                             })
                         })
                     ]),
-                    newPanel: z.boolean().optional()
+                    newPanel: z.boolean().optional(),
+                    viewId: viewIdSchema.optional()
                 }),
                 outputSchema: z.strictObject({
                     status: z.literal("applied"),
@@ -932,7 +917,11 @@ export class InspectionSelectionService implements AppActionContributor {
                   reference: { layerId: string; address: string; qualifier?: string };
               };
         newPanel?: boolean;
+        viewId?: string;
     }) {
+        if (input.viewId !== undefined && !this.viewSettings.viewIds.includes(input.viewId))
+            rejectAction("Unknown view", "invalid_arguments");
+        const context = this.mapInfo.spatialRequestContextForViewId(input.viewId);
         const source = input.source;
         if (
             !("mapTileKey" in source) &&
@@ -959,7 +948,7 @@ export class InspectionSelectionService implements AppActionContributor {
         const panelId = this.inspectionState.setSelection(
             { mapTileKey, ...(address === undefined ? {} : { address: BigInt(address) }) },
             undefined,
-            input.newPanel ?? false
+            input.newPanel ?? false, false, context.viewId
         );
         if (panelId === undefined) rejectAction("An inspection could not be opened");
         return { status: "applied" as const, panelId, mapTileKey };
@@ -973,6 +962,7 @@ export class InspectionSelectionService implements AppActionContributor {
             panelId?: number;
             newPanel?: boolean;
             color?: string;
+            viewId?: string;
         },
         signal?: AbortSignal
     ) {
@@ -988,6 +978,12 @@ export class InspectionSelectionService implements AppActionContributor {
             if (!panel || panel.locked || panel.sourceData)
                 rejectAction("An explicit target must be an existing unlocked feature panel");
         }
+        if (input.viewId !== undefined && !this.viewSettings.viewIds.includes(input.viewId))
+            rejectAction("Unknown view", "invalid_arguments");
+        const owner = this.inspectionState.state.selection.find(panel => panel.id === input.panelId)?.requestViewId;
+        if (owner && input.viewId && owner !== input.viewId)
+            rejectAction("The target panel belongs to a different view", "invalid_arguments");
+        const context = this.mapInfo.spatialRequestContextForViewId(owner ?? input.viewId);
         // Reject a stale intent if any selection edit completes while identities are being located.
         let changed: boolean;
         const guard = this.inspectionState.state.selectionState.subscribe(() => {
@@ -996,9 +992,9 @@ export class InspectionSelectionService implements AppActionContributor {
         changed = false;
         let features: TileFeatureId[];
         try {
-            features = await this.tileStream.resolveFeatureIdentities(input.features, signal);
+            features = await this.tileStream.resolveFeatureIdentities(input.features, signal, context);
             signal?.throwIfAborted();
-            if (changed) rejectAction("Inspections changed while locating the feature", "cancelled");
+            if (changed || this.mapInfo.spatialRequestContextForViewId(context.viewId).revision !== context.revision) rejectAction("Inspections changed while locating the feature", "cancelled");
         } finally {
             guard.unsubscribe();
         }
@@ -1016,12 +1012,12 @@ export class InspectionSelectionService implements AppActionContributor {
                     newPanelId = this.inspectionState.setSelection(
                         features,
                         input.panelId,
-                        input.newPanel ?? false
+                        input.newPanel ?? false, false, context.viewId
                     );
-                } else this.inspectFeatureIds(features, input.lock ?? false);
+                } else this.inspectFeatureIds(features, input.lock ?? false, context.viewId);
                 const panels = this.inspectionState.state.selection.filter(
                     (panel) =>
-                        !panel.sourceData &&
+                        !panel.sourceData && panel.requestViewId === context.viewId &&
                         (!input.newPanel || panel.id === newPanelId) &&
                         panel.features.some((candidate) =>
                             features.some(

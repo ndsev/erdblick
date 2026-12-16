@@ -243,6 +243,11 @@ struct TileSubsetLayer
      * A missing channel returns undefined. An absent entry leaves only the
      * picking tuple and channel ID in the result, without a feature identity.
      */
+    /** Bounded source points/lines and surface availability; never exports mesh triangles or decorations. */
+    std::string snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const;
+    /** Resolve one rendered sample ordinal to exact source XYZ, without scanning vertices. */
+    std::string pointCloudPoint(std::string const& request) const;
+
     NativeJsValue resolvePick(
         uint32_t channelOrdinal,
         uint32_t entryOrdinal,
@@ -262,6 +267,22 @@ struct TileSubsetLayer
         int64_t entryIndex,
         int64_t validityIndex) const;
 
+    /**
+     * Find rows for this provider, feature and vertex across the partition's
+     * current style channels. A missing row or different provider yields no picks.
+     */
+    NativeJsValue findShapePointPickReferences(
+        std::string const& featureId,
+        uint32_t geometryOrdinal,
+        uint32_t pointIndex,
+        std::string const& sourceId) const;
+
+    /** Restrict reverse picking to one live point-series reading across active styles. */
+    NativeJsValue findShapePointSamplePickReferences(
+        std::string const& featureId, uint32_t geometryOrdinal, uint32_t pointIndex,
+        std::string const& sourceId, uint32_t attributeIndex, std::string const& fieldName,
+        uint32_t candidateIndex) const;
+
     /** Return a compact JSON representation for diagnostics and tests. */
     std::string toJson() const;
 
@@ -277,6 +298,10 @@ struct TileSubsetLayer
 
     /** Shared pointer retained for render jobs and picking lifetime. */
     mapget::TileSubsetLayer::Ptr model_;
+
+private:
+    NativeJsValue findVertexRows(std::string const& featureId, uint32_t geometryOrdinal,
+        uint32_t pointIndex, std::string const& sourceId, mapget::ShapePointSampleLocator const* sample) const;
 };
 
 } // namespace erdblick

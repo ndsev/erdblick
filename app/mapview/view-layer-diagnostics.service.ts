@@ -39,6 +39,8 @@ export class ViewLayerDiagnosticsService {
         version: number;
         messages: Set<string>;
     }>();
+    private readonly failedValues = new WeakMap<FilterTileState, string>();
+    private readonly failedRequests = new WeakMap<StyledMapgetLayer, string>();
     readonly tileError = new Subject<SubsetDiagnosticsError>();
     readonly cameraInteracting$ = new BehaviorSubject(false);
     private readonly providers = new Map<number, DiagnosticsProvider>();
@@ -91,25 +93,55 @@ export class ViewLayerDiagnosticsService {
         this.invalidate();
     }
 
-    /** Invalidates aggregate state and forwards a layer's terminal failures. */
-    notifyLayerErrors(
-        viewIndex: number,
-        layer: StyledMapgetLayer
-    ): void {
+    /** Observe accepted values immediately, independently of performance sampling. */
+    notifyTileChanged(viewIndex: number, layer: StyledMapgetLayer, state: FilterTileState): void {
         this.invalidate();
-        for (const state of layer.tileStates.values()) {
-            if (!state.error) {
-                continue;
+        let warned = this.warnedValues.get(state);
+        if (warned?.version !== state.valueVersion) {
+            warned = {version: state.valueVersion, messages: new Set()};
+            this.warnedValues.set(state, warned);
+        }
+        const context = {viewIndex, ownerId: layer.ownerId, presentationKind: layer.identity.presentationKind,
+            mapName: state.mapId, layerName: state.layerId, mapTileKey: state.mapTileKey};
+        for (const message of this.tileWarnings(state)) {
+            // Search owns source warnings even without a view; only render-added
+            // warnings (for example downsampling) originate here for searches.
+            if (layer.identity.presentationKind === "search" && state.warnings.includes(message)) continue;
+            if (warned.messages.has(message)) continue;
+            warned.messages.add(message);
+            this.tileWarning.next({...context, message});
+        }
+        // SearchService records its own request/value errors, including searches
+        // without a view destination. Do not duplicate them through each view.
+        if (layer.identity.presentationKind === "search") return;
+        if (!state.error) {
+            this.failedValues.delete(state);
+        } else {
+            const identity = JSON.stringify([state.pendingGeneration, state.valueVersion, state.error]);
+            if (this.failedValues.get(state) !== identity) {
+                this.failedValues.set(state, identity);
+                this.tileError.next({...context, message: state.error});
             }
-            this.tileError.next({
-                viewIndex,
-                ownerId: layer.ownerId,
+        }
+    }
+
+    /** Forward terminal failures even when a request produced no tile state. */
+    notifyLayerErrors(viewIndex: number, layer: StyledMapgetLayer, message?: string): void {
+        this.invalidate();
+        if (layer.identity.presentationKind === "search") return;
+        let hasTileError = false;
+        for (const state of layer.tileStates.values()) {
+            hasTileError ||= !!state.error && (!message || state.error === message);
+            this.notifyTileChanged(viewIndex, layer, state);
+        }
+        if (!hasTileError && message) {
+            const identity = JSON.stringify([layer.generation, message]);
+            if (this.failedRequests.get(layer) === identity) return;
+            this.failedRequests.set(layer, identity);
+            this.tileError.next({viewIndex, ownerId: layer.ownerId,
                 presentationKind: layer.identity.presentationKind,
-                mapName: state.mapId,
-                layerName: state.layerId,
-                mapTileKey: state.mapTileKey,
-                message: state.error
-            });
+                mapName: layer.identity.mapId, layerName: layer.identity.layerId,
+                mapTileKey: '', message});
         }
     }
 
@@ -141,24 +173,6 @@ export class ViewLayerDiagnosticsService {
                         continue;
                     }
                     presentationTileSeen.add(presentationTileKey);
-                    const warnings = this.tileWarnings(state);
-                    if (warnings.length) {
-                        let warned = this.warnedValues.get(state);
-                        if (warned?.version !== state.valueVersion) {
-                            warned = {version: state.valueVersion, messages: new Set()};
-                            this.warnedValues.set(state, warned);
-                        }
-                        // Worker sampling can become known after backend warnings
-                        // were logged for this same value. Emit only new messages.
-                        for (const message of warnings) {
-                            if (warned.messages.has(message)) continue;
-                            warned.messages.add(message);
-                            this.tileWarning.next({
-                                viewIndex, ownerId: layer.ownerId, presentationKind: layer.identity.presentationKind,
-                                mapName: state.mapId, layerName: state.layerId, mapTileKey: state.mapTileKey, message
-                            });
-                        }
-                    }
                     result.expected += 1;
                     if (this.presentationReady(provider, layer, state)) {
                         result.ready += 1;

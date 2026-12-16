@@ -16,7 +16,7 @@ import {Popover} from "primeng/popover";
                           [severity]="buttonSeverity"
                           [pTooltip]="availability.enabled ? (availability.detail ?? ('MCP tools ' + availability.message)) : web?.message" (onClick)="details.toggle($event)"
                           data-testid="viewer-action-status"/>
-                <p-popover #details appendTo="body" (onShow)="alignDetailsArrow(details)">
+                <p-popover #details appendTo="body" styleClass="viewer-action-popover" (onShow)="alignDetailsArrow(details)">
                     <section class="action-details" data-testid="viewer-action-details">
                         <strong>Agent controls</strong>
                         @if (web && web.supported) { <p role="status">{{ web.message }} ({{ web.viewerTools }} viewer, {{ web.mapgetTools }} mapget tools)</p> }
@@ -62,8 +62,7 @@ import {Popover} from "primeng/popover";
             }
         }
         <mcp-configuration-dialog #configuration/>
-    `,
-    styleUrls: ["../scss/viewer-action-status.component.scss"]
+    `
 })
 export class ViewerActionStatusComponent {
     readonly stopHelp = "Stop cancels only the currently pending queued actions. Your agent may still queue new actions";

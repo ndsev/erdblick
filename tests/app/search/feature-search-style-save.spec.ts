@@ -6,6 +6,9 @@ import type { FeatureSearchStyleRule } from "../../../app/search/search-definiti
 import { createFeatureSearchStateEntry } from "../../../app/search/search-definition.model";
 import type { SearchStyleSaveRequest } from "../../../app/search/search-style-save-dialog.component";
 import { SearchVisualizationComponent } from "../../../app/search/search-visualization.component";
+import {SearchResults} from "../../../app/search/search-results.model";
+import {SearchGradientResolver} from "../../../app/search/search-gradient.model";
+import {SearchResultDensityIndex} from "../../../app/search/search-result-density.visualization";
 import { SearchService } from "../../../app/search/search.service";
 
 void AppModule;
@@ -45,13 +48,38 @@ function request(action: SearchStyleSaveRequest["action"], enabled: boolean): Se
 }
 
 describe("Feature Search style save lifecycle", () => {
+    it("exports resolved automatic stops and blocks an unresolved range", () => {
+        const service = Object.create(SearchService.prototype) as SearchService;
+        const rules: FeatureSearchStyleRule[] = [{geometry: ["line"], filter: [], color: {
+            mode: "gradient", field: "speed", rangeMode: "present", paletteId: "viridis",
+            stops: [{value: 7, color: "#123456"}], specials: [], fallbackColor: "#abcdef"
+        }}];
+        const definition = {...createFeatureSearchStateEntry({query: "true", searchStyleRules: rules}),
+            concreteScope: "feature", backendQuery: "true", resultFields: ["speed"]};
+        const projection = {mode: "present", status: "ready", reason: "",
+            stops: [{value: 40, color: "#440154"}, {value: 60, color: "#fde725"}]};
+        const session = {definition, preparation: {status: "ready", branches: []}, schemaAnalysis: {signature: "speed"},
+            styleInventories: {}, results: new SearchResults(new SearchResultDensityIndex()),
+            gradientResolver: {retain: vi.fn(), resolve: vi.fn(() => projection)}};
+        Reflect.set(service, "getInternalSession", () => session);
+        Reflect.set(service, "resolvedDefinitionForSession", () => definition);
+        const snapshot = service.getStyleExportSnapshot(definition.id, rules);
+        expect(snapshot.searchStyleRules[0].color).toMatchObject({stops: projection.stops, specials: [], fallbackColor: "#abcdef"});
+        projection.stops[0].value = 45;
+        expect(snapshot.searchStyleRules[0].color).toMatchObject({stops: [{value: 40}, {value: 60}]});
+        expect(rules[0].color).toMatchObject({stops: [{value: 7}]});
+        projection.status = "unavailable";
+        expect(() => service.getStyleExportSnapshot(definition.id, rules)).toThrow("unresolved or updating");
+    });
+
     it("freezes resolved query, scope, selected types and visual rules for the dialog", () => {
         const service: SearchService = Object.create(SearchService.prototype);
         const definition = {
             ...createFeatureSearchStateEntry({query: "**.speedLimitKmh", selectedFeatureTypes: ["Road"]}),
             concreteScope: "attribute" as const, backendQuery: "speedLimitKmh", resultFields: ["$name"]
         };
-        Reflect.set(service, "getInternalSession", () => ({id: definition.id, preparation: {status: "ready"}}));
+        Reflect.set(service, "getInternalSession", () => ({id: definition.id, preparation: {status: "ready"},
+            results: new SearchResults(new SearchResultDensityIndex()), gradientResolver: new SearchGradientResolver()}));
         Reflect.set(service, "resolvedDefinitionForSession", () => definition);
         const drafts = structuredClone(RULES);
         const snapshot = service.getStyleExportSnapshot(definition.id, drafts);

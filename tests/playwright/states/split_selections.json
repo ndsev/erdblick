@@ -1,0 +1,17 @@
+{
+  "numberOfViews": 2,
+  "viewIds": ["0", "1"],
+  "mode2d": [true, true],
+  "viewSync": ["pos"],
+  "background": ["world-overview~0", "world-overview~0"],
+  "layerNames": ["TestMap/WayLayer", "TestMap/Intersections", "TestMapRight/WayLayer", "TestMapRight/Intersections"],
+  "visibility": [[true, false, false, false], [false, false, true, false]],
+  "zoomLevel": [[13,13,13,13], [13,13,13,13]],
+  "autoZoomLevel": [[false,false,false,false], [false,false,false,false]],
+  "cameraView": [
+    {"lon": 11, "lat": 48, "alt": 1000, "h": 0, "p": -1.5707963267948966, "r": 0},
+    {"lon": 11, "lat": 48, "alt": 1000, "h": 0, "p": -1.5707963267948966, "r": 0}
+  ],
+  "selected": [],
+  "marker": false
+}

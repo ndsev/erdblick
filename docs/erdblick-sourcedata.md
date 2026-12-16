@@ -26,8 +26,9 @@ You can open SourceData from several entry points:
    ```
 4. **Map metadata** – use the metadata action in **Maps & Layers** to open service- and module-level blobs such as `ServiceDefinition`, `SpatialExtent`, or registry metadata.
 
-The metadata action opens a height-bounded, searchable list so maps with large
-metadata catalogs remain usable on smaller screens.
+Open the dots at the right of a map row and choose **Service metadata**.
+Wide rows also offer a metadata shortcut on hover. Search the menu by record name
+or ID, then select a result or press Enter to inspect the first match.
 
 For example, filtering an Island-2 metadata list for `ServiceDefinition`
 narrows it to the corresponding metadata entry:

@@ -1,8 +1,38 @@
 # Temporary deck.gl target-navigation packages
 
-## Current snapshot: rebased beta.4 with numeric hardening
+## Current snapshot: collision render resolution
 
-The five dependencies in `package.json` now select
+The five dependencies select `9.4.0-beta.4-target-navigation-fe4768dd`.
+This is the preceding beta.4 snapshot at fork commit
+`a8a6bebb4323e5667bf63354c6ac851c531c99e0`, plus the source and regression
+in [collision-render-resolution.patch](collision-render-resolution.patch).
+The collision framebuffer now uses the actual drawing-buffer size, and its
+projection ratio uses drawing pixels per CSS pixel. Physical monitor pixel size
+can differ when erdblick caps rendering resolution; mixing the two hid labels.
+There is no dependency version or navigation behavior change.
+
+Reproduce in an isolated checkout of that commit: `git apply` the patch,
+then run `yarn build` using Node 22.22.0 / Corepack Yarn 1.22.19. The focused
+`yarn test-headless --reporter=dot test/modules/extensions/collision-filter/collision-filter-effect.spec.ts`
+suite passes all five cases, including unequal display/render resolutions.
+Pack isolated copies of the five built module directories with npm 10.9.4,
+normalizing only internal `@deck.gl/*` peer ranges to `9.4.0-beta.4` as below.
+The original checkout need not be modified, and consumers still use `npm ci`.
+
+Source/manifest digest, using the procedure below:
+`fe4768dd1244af5fe44ffcd8b864253f33c34a86856eb2355298a6b25cef5414`.
+
+```text
+a08f2d246632a8067b54e20bfeb38c80df3cfb37213fb3b306688f9ae2429adf  deck.gl-core-9.4.0-beta.4-target-navigation-fe4768dd.tgz
+bd85efd1885066eb5666444135115e47aa4dafa8d22f9f2cf94f2295fa5f9a97  deck.gl-extensions-9.4.0-beta.4-target-navigation-fe4768dd.tgz
+6ec2950d1a2f29343db70cc1e58f87cf37c555aec07352f8202046f28ea65ef7  deck.gl-layers-9.4.0-beta.4-target-navigation-fe4768dd.tgz
+7aafcb95355f95eb4618fd700c93542ecd921a42a11ad6d58f698278109177eb  deck.gl-mesh-layers-9.4.0-beta.4-target-navigation-fe4768dd.tgz
+3621201c6d4598c00e08776bc211dc17ba79c04bc1475243f36956cad5d0f640  deck.gl-geo-layers-9.4.0-beta.4-target-navigation-fe4768dd.tgz
+```
+
+## Retained snapshot: rebased beta.4 with numeric hardening
+
+The previous five-package snapshot selects
 `9.4.0-beta.4-target-navigation-2ab86ce8`. They were built from the
 `codex/target-navigation` checkout at `3978aab2cd099b8076912fb86993a0a5b9fa381f`
 plus the R1–R3 working-tree follow-up: dense finite numeric tuples and reuse of

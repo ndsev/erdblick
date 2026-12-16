@@ -1,3 +1,4 @@
+import {spatialPolicyHarness} from "../../support/spatial-policy";
 import "@angular/compiler";
 import { BehaviorSubject } from "rxjs";
 import {
@@ -21,6 +22,8 @@ function createHarness(
     const hoverLabelFieldsState = new BehaviorSubject(initialFields);
     const hoverLabelsEnabledState = new BehaviorSubject(initialEnabled);
     const state = {
+        hoverPointValuesState: new BehaviorSubject(true),
+        get hoverPointValues() { return this.hoverPointValuesState.getValue(); },
         hoverLabelFieldsState,
         hoverLabelsEnabledState,
         get hoverLabelFields() {
@@ -56,7 +59,8 @@ function createHarness(
         ]),
         retainTileAttachment: vi.fn()
     };
-    const mapInfo = {
+    const mapInfo = {...spatialPolicyHarness(),
+        mapgetLayer: vi.fn(),
         tileLayerParser: { readTileSubsetLayer: vi.fn() }
     };
     const service = new HoverDetailService(
@@ -75,6 +79,39 @@ function createHarness(
 }
 
 describe("HoverDetailService", () => {
+    it("shows picked samples including zero and repeated readings without a new filter", () => {
+        const {service, state, filterRefs} = createHarness([]);
+        const target = {
+            mapTileKey: "tile", featureId: "Lane.2", vertexPosition: [11, 48, 0] as [number, number, number],
+            pointValues: ["curvature", 0, "1/m", "slope", -5, "%", "slope", "unknown", ""]
+        };
+        expect(service.detailsFor(0, [target])[0].fields.map(f => [f.key, f.value])).toEqual([
+            ["Longitude", "11°"], ["Latitude", "48°"], ["Height", "0 m"],
+            ["curvature", "0 1/m"], ["slope", "-5 %"], ["slope", "unknown"]
+        ]);
+        state.hoverPointValuesState.next(false);
+        expect(service.detailsFor(0, [target])).toEqual([]);
+        expect(filterRefs).toHaveLength(0);
+        service.ngOnDestroy();
+    });
+
+    it("decodes local descriptions when ordinary hover labels and their projection are disabled", () => {
+        const {service, filterRefs, mapInfo} = createHarness([], false);
+        const layer = new MapgetLayer('source', 'pool', 'Map', 'Road', {} as never, 'virtual');
+        mapInfo.mapgetLayer.mockReturnValue(layer);
+        const partition = tilePartition(545379780), mapTileKey = coreLib.getTileFeatureLayerKey('Map', 'Road', partition.id);
+        service.reconcileView(0, [{mapgetLayer: layer, partitions: [partition], priorityPartitions: [partition]}]);
+        mapInfo.tileLayerParser.readTileSubsetLayer.mockReturnValue({
+            channelSchema: () => ({featureFields: ['attributes.drawing.description'], entryCount: 1}),
+            entryRange: () => [{mapTileKey, featureId: 'DrawingFeature.1', values: [['Local description']]}], delete: vi.fn()
+        });
+        filterRefs[0].callbacks.onTile({blob: new Uint8Array([1]), filterId: 'hover-details', generation: 1,
+            mapId: 'Map', layerId: 'Road', partition, partitionKey: partitionKey(partition), mapTileKey, stringPoolId: 'pool',
+            dependencies: [], issues: [], info: {}, numEntries: 1, geometryVertexCount: 0, glbAttachmentName: '', receivedAt: 1});
+        expect(service.detailsFor(0, [{mapTileKey, featureId: 'DrawingFeature.1'}])[0].fields[0].value).toBe('Local description');
+        service.ngOnDestroy();
+    });
+
     it("derives concise display keys from leaf field names", () => {
         expect(defaultHoverLabelFieldKey("abc.speedLimit")).toBe("speedLimit");
         expect(defaultHoverLabelFieldKey("typeId")).toBe("typeId");

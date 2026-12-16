@@ -195,7 +195,33 @@ export class AppSurfaceHeaderComponent implements OnDestroy {
     @Input() closeVisible = true;
     @Input() closeDisabled = false;
     @Input() closeTooltip = 'Close';
-    @Input() extraActions: AppSurfaceHeaderAction[] = [];
+    private actions: AppSurfaceHeaderAction[] = [];
+    protected extraActionsMenuItems: MenuItem[] = [];
+
+    /** Keep PrimeNG's identity-tracked rows alive across fresh parent action factories. */
+    @Input() set extraActions(actions: AppSurfaceHeaderAction[]) {
+        this.actions = actions;
+        const previous = this.extraActionsMenuItems;
+        const next = actions.map((action, index) => {
+            const item = previous[index];
+            const icon = action.menuIcon ?? action.icon;
+            if (item && item.label === action.label && item.icon === icon && item.disabled === !!action.disabled) {
+                return item;
+            }
+            return {
+                label: action.label, icon, disabled: !!action.disabled,
+                command: (event: MenuItemCommandEvent) => {
+                    // A stable row must still invoke the latest callback and disabled state.
+                    const current = this.actions[index];
+                    if (current) this.emitExtraMenuAction(current, event);
+                }
+            };
+        });
+        if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
+            this.extraActionsMenuItems = next;
+        }
+    }
+    get extraActions(): AppSurfaceHeaderAction[] { return this.actions; }
 
     @Output() focusRequest = new EventEmitter<Event>();
     @Output() dragPointerDown = new EventEmitter<PointerEvent>();
@@ -212,15 +238,6 @@ export class AppSurfaceHeaderComponent implements OnDestroy {
 
     protected get dockTooltip(): string {
         return this.dockMode === 'dock' ? 'Dock' : 'Undock';
-    }
-
-    protected get extraActionsMenuItems(): MenuItem[] {
-        return this.extraActions.map(action => ({
-            label: action.label,
-            icon: action.menuIcon ?? action.icon,
-            disabled: action.disabled,
-            command: (event: MenuItemCommandEvent) => this.emitExtraMenuAction(action, event)
-        }));
     }
 
     /**

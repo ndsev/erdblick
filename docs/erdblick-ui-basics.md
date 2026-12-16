@@ -1,36 +1,25 @@
 # UI Basics
 
-Erdblick centers its UI around a deck.gl map canvas, a top menu bar, a left-hand Maps & Layers panel, and a dock that can host Search, inspection, or SourceData panels. This guide explains the controls most users touch first.
-
-!!! note "Focus on the layout before advanced features"
-    If you are new to the viewer, get comfortable with the shell, map navigation, and Maps & Layers first. Search, inspection, SourceData, and diagnostics all build on those basics.
-
-![Munich in 3D with annotated workspace controls](screenshots/workspace-munich.png)
-
-Use **Maps and Layers (1)** to choose what to display, **Search (2)** to find
-places or features, and the **2D/3D controls (3)** to change the projection.
-
 ## Layout at a Glance
 
-1. **Maps button** – the floating `stacks` button opens or closes the **Maps & Layers** panel.
-2. **Main bar** – the top menu bar contains the search panel plus the main entry points for editing, view management, tools, and help.
-3. **Map view** – one or two active views, depending on whether split view is enabled.
-4. **Maps & Layers panel** – shows maps, feature layers, metadata actions, per-layer style options, and per-view layer controls.
-5. **Dock** – hosts Search panels, feature panels, and SourceData panels. Panels can stay docked or be undocked into separate dialogs.
-6. **Diagnostics indicator** – summarizes tile progress, backend connectivity, and error presence.
-7. **Coordinate readout** – shows cursor coordinates and tile IDs and lets you place a shared marker.
+![Munich in 3D with the drawing toolbar marked 4 at the top right](screenshots/workspace-munich-drawing.png)
+
+1. **Maps and layers** (`M`): choose which maps and layers to show and adjust their styles.
+2. **Search** (`Ctrl+K`): find a place or feature, or jump to coordinates.
+3. **2D / 3D**: switch between a plan view and a perspective view.
+4. **[Drawing and measuring tools](#drawing-tools)**: mark a point, measure a route or outline an area.
+
+The status indicator at the top right shows tile progress, connection status
+and errors. At the bottom, the coordinate bar shows the position of the
+pointer and the tile ID. Use the menu beside it to change coordinate formats
+or tile levels.
 
 The vertical attribution text at the map edge combines notices from loaded map
 data and the background imagery visible in all views. Hover it for the full text
 or click it to open **Copyright and Legal Information**, grouped by source.
 
-The workspace can keep the Search area, a modal tool, and several inspections
-visible at the same time:
-
-
-Individual workspace surfaces can be resized without leaving the desktop
-viewport:
-
+Search results, inspections and editors open in the dock. You can undock
+and resize a panel to compare several inspections side by side.
 
 <!-- mcp:
 title: "Map camera navigation and projection"
@@ -50,7 +39,7 @@ You can move around the map using a mix of mouse gestures, keyboard shortcuts, a
 
 In 3D mode, panning is a world-parallel translation: bearing, pitch, zoom, and the camera's Web Mercator height remain unchanged instead of orbiting around the grabbed point. `WASD` and the arrow buttons use the same screen-local motion on the ground plane. Right drag and Deck's modifier-assisted pointer rotation acquire a fresh eligible physical point—or the ground intersection—at the gesture origin and keep that point's projected pixel fixed. A valid acquired target takes precedence over the legacy centre/2D/3D rotation-pivot setting.
 
-The cyan ring and centre dot show a navigation target while it is available or active. Path anchors may snap to the source centreline, so the ring marks the acquired point rather than fabricating the raw pointer pixel. Point anchors use the feature position rather than a billboard surface, and GLTF content uses its interaction proxy. At high pitch, an empty-sky pixel may have neither a physical point nor a forward ground intersection; that mathematically undefined case uses Deck's configured fallback pivot rather than inventing a hidden focal distance.
+The cyan ring and centre dot show the navigation target. On a sloping lane or a building, the ring follows the surface under the pointer. The preview appears when the pointer rests, and a right drag grabs the surface immediately. Paths can snap to their source centreline, points can snap to their feature position, and glTF content uses its interaction proxy. At high pitch, a pointer aimed at empty sky can miss the ground and all rendered surfaces. The camera then uses its configured fallback pivot.
 
 ![Active navigation target in the Munich city view](screenshots/23-active-navigation-target.png)
 
@@ -65,6 +54,7 @@ In [split view](erdblick-split.md), navigation targets the currently focused pan
 
 The main bar provides these top-level entries:
 
+- **File** – start a drawing or import a GeoJSON or coordinate file.
 - **Edit** – open the **Styles Configurator**, **Datasources**, or **Settings** dialog.
 - **View** – open or close split view and control **Sync Views** for position, movement, projection, and layers.
 - **Tools** – open **Cache Reset**, **Performance Statistics**, **Export Diagnostics**, or **Logs**.
@@ -105,6 +95,25 @@ does not clear caches inside a datasource or refresh other browser sessions.
 
 ![Authorized cache-reset dialog with map ownership](screenshots/26-cache-reset-authorized.png)
 
+## Drawing tools
+
+Use the toolbar beside the status indicators to measure directly on the
+map. If space is tight, open **Drawing tools** in the top bar.
+
+1. Choose **Polyline** and turn on the **Measurements** ruler.
+2. Click the start of a route and each bend. **Snap to geometry** is on by
+   default. Switch off the magnet to place points freely. Press `Backspace`
+   to undo the last point.
+3. Click the end of the route and choose **Finish drawing**. The **Objects**
+   tray lists the line and any other shapes in this drawing.
+
+Use the chevron beside the drawing's name to fold the object list.
+Choose **Save document** to keep the drawing under **Maps > Local** or
+**Drawing options > Export GeoJSON** to download a file.
+You can also drop a GeoJSON file onto the map. See
+[Drawing and Measuring](erdblick-drawing.md) for areas, height
+differences, precise coordinates and export.
+
 <!-- mcp:
 title: "Map layers tile levels and grid"
 keywords: ["map", "layer", "visibility", "AUTO", "tile borders", "grid", "background"]
@@ -116,29 +125,87 @@ Use the **Maps & Layers** panel to:
 
 - turn maps and layers on or off
 - filter the tree while preserving the matching map and layer hierarchy
-- focus a map or layer using the target icon
-- open map-level metadata from the **`[{}]`** button
+- centre the view on a map or layer with **Focus**
+- open **Service metadata** to inspect the available metadata layers
 - choose the loaded tile level for each feature layer
 - enable **AUTO** per layer so erdblick chooses the level automatically
-- adjust **per-layer style options** exposed by active styles; hovering one highlights all options from that style sheet, and the brush button on the first highlighted row opens that sheet in the style editor
+- adjust **per-layer style options** and open the owning stylesheet with its brush button
 - copy one view’s visibility and style-option state with **Sync visualization options**
 - toggle tile borders per view
 - configure tile-grid mode, level, colour, and opacity independently from the feature-layer levels
-- control the OSM overlay and its opacity per view
+- choose background imagery, its opacity, and the solid map colour for each view
 - add the right-hand split view for side-by-side comparison
 
-On desktop, the panel grows to accommodate wider control rows and can also be resized. Its width is capped by the viewport; horizontal scrolling is retained only as the narrow-screen or exceptionally-wide-content fallback.
+When comparing views, each view’s heading stays at the nearest edge of
+the panel as you scroll. Click the title to return to the start of its tree.
+Use the chevron to collapse or expand that view.
+
+The tree uses the map and layer captions published in the datasource catalog.
+Search by caption or by ID. Hover or focus the information icon to see the
+canonical ID used in shared links, inspection and requests. A caption on a map
+inside a group replaces the leaf name. Its group path stays visible.
+
+Layers start collapsed. The list on the right combines presets from all
+stylesheets for a layer. Map and layer preset names omit a leading format
+such as NDS.Live when it matches the source. Pick a preset to enable the
+layer or the layers in that map preset. **Disabled** turns the row off and
+remembers its settings. Check the box to restore them. A row without named
+presets offers **Enabled** and **Disabled**.
+
+Layer focus and the level control stay beside the layer preset. **A** turns automatic
+level selection on or off. Widen the panel for separate minus and plus
+buttons and the full **AUTO** label. The three-dot menu sits just before the
+preset. As the panel widens, its actions appear to the left of the menu.
+The menu disappears once every action fits.
+
+Expand a feature layer to see its stylesheets. Sheets with presets come
+first, followed by those with other controls and then those with no options.
+Options start expanded. Use the button beside a title to fold them.
+For a sheet with no options, this button is disabled. The brush still
+opens the sheet in the editor.
+Switching a map off preserves the branches you opened.
+
+The dots beside a checkbox open bulk visibility and scoped search actions.
+Hover a row to highlight its tools. Green indicates an active setting.
+
+Remote maps offer **Limit data to coverage**, **Show coverage**, and a
+searchable **Service metadata** menu. This list omits the `Metadata-` prefix
+from layer IDs.
+
+Local drawings start collapsed. Expand a drawing to see **Drawing style**
+and its color, outline and fill options. Use **Export GeoJSON** on the
+drawing's row to download it. In a narrow panel, the three-dot menu holds
+the same actions.
+
+**Auto** follows camera height and chooses from the levels the source advertises.
+Switch Auto off to keep the current level. The plus and minus controls step between
+supported levels, including when a source skips levels.
+
+The four buttons in each view header control its **Vertices**, **Digitization
+direction**, **Background** and **Tile Grid**. Turn on **Vertices** to see
+square handles on the geometries drawn in that view. Click a square to
+[inspect its coordinates and attributes](erdblick-inspection.md#inspecting-a-vertex).
+Turn on **Digitization direction** to add forward arrows to styled lines.
+An arrow specified by the stylesheet keeps its configured direction or visibility.
+
+Open the chevron for **Map display settings**. Turn off **Show occluded vertices**
+to hide handles behind other geometry. Choose **Off**, **XYZ** or **NDS** for
+the grid. The background colour beside imagery opacity also applies when imagery
+is off. Imagery credits appear on the map. **More settings** opens General
+Preferences.
+
+On desktop, drag the panel's right edge to make more room for map and layer names.
 
 !!! note "Map grouping is controlled by map IDs"
     Slash-separated `mapId` values create group nodes in the layer tree. For example, `NDS.Live/Europe` places `Europe` under the parent group `NDS.Live`.
 
-Filtering for a style or layer keeps its owning ancestors visible, so the
-result still has enough context to operate safely:
+The **Filter…** field stays at the bottom of the panel as you scroll. Filtering
+for a style or layer keeps its parent rows visible. Choose **Add View** beside
+the field to [compare two views](erdblick-split.md).
 
 ![Maps and Layers filtered to the Grid traffic layer](screenshots/02-maps-filter-traffic.png)
 
-The tile-grid popover controls mode, automatic or manual level selection,
-colour, and opacity independently for each view:
+The **Tile Grid** section of **Map display settings** controls the mode, automatic or manual level, colour, and opacity for that view.
 
 ![Expanded tile-grid configurator](screenshots/04-tile-grid-configurator.png)
 
@@ -216,17 +283,58 @@ Selecting a feature opens it in the inspection dock:
 
 For the feature workflow, continue with the [Feature Inspection Guide](erdblick-inspection.md). For raw payload inspection, see the [SourceData Inspection Guide](erdblick-sourcedata.md).
 
+## Editors
+
+Open several different style documents alongside the **Map Presets**,
+**Datasources**, and **Advanced Preferences** editors. Opening the same document
+again focuses its existing editor, including any unsaved draft.
+
+| Document | Open it from | Apply/save destination |
+| --- | --- | --- |
+| Style | A style's pencil/brush action | Active style and browser storage; **Save to Source** additionally writes a permitted server YAML file |
+| Map Presets | **Edit → Styles Configurator → Map Presets → Edit** | The complete server preset catalog, when writable |
+| Datasources | **Edit → Datasources** | Backend datasource configuration |
+| Advanced Preferences | **Edit → Preferences → Storage → Advanced** | This browser's application state |
+
+Use the **dock** button in an editor header, or drag that header onto the dock,
+to place it in **Editors**. Use **eject** to return it to a floating dialog.
+Docked editors can be reordered by dragging their headers, collapsed, expanded,
+and resized. A single panel fills the available dock height. New documents join
+Editors when that tab already contains a docked editor; otherwise they float.
+
+![Independent floating and docked editors](screenshots/editors-workspace.png)
+
+Moving an editor preserves its text, undo/redo history, selection, Quick/Advanced
+tab, and unfinished form input. The dock's side arrow hides or reveals the dock
+without closing documents. **Unsaved** identifies a draft that needs attention.
+Closing it offers its save action, **Discard**, and **Cancel**. Failed saves keep
+the editor open; an outstanding write must finish before the document can be
+discarded. **Ctrl/Cmd+S** applies to the focused editor; **Escape** first belongs
+to an open completion list or picker, then to that editor's guarded close action.
+
+Editor references and layout are restored after a page reload. Unsaved text,
+undo history, and unfinished form input are kept only for the current page
+session. The browser warns before leaving with unsaved work; a restored editor
+loads its current source rather than recovering an unsaved draft.
+
+Advanced Preferences captures a snapshot when opened. If live settings change
+before Save, review the listed conflicts and use **Apply reviewed snapshot** to
+confirm replacement. An import that changes the editor workspace is blocked while
+other editors have unsaved work. Export downloads the draft without applying it.
+
 ## Search, Jump, and History
 
-`Ctrl+K` focuses the search panel. It combines:
+`Ctrl+K` focuses the search panel and brings it above other panels. It combines:
 
 - jump actions for coordinates, tiles, feature IDs, and SourceData
 - feature search using Simfil expressions
 - persistent Search panels for results, visualization, and diagnostics
 - search history and inline validation
 
-The [Search Guide](erdblick-search.md) covers targets, persistent Search panels,
-result visualization, diagnostics and query assistance.
+For a place name, start typing and choose a location from the suggestions.
+If you see only feature and jump actions, check **Enable location search**
+in [Preferences](#preferences-and-resets). See the **Search Guide** for
+query examples and ways to display the results.
 
 <!-- mcp:
 title: "Viewer preferences and resets"
@@ -237,22 +345,25 @@ hint: "Discover app.preferences channels for supported rendering, navigation, in
 
 Open **Edit -> Preferences** to access the main viewer preferences:
 
-- **Max Tiles to Load** limits how much data the current view may page in
+- **Always show compact tray for drawing tools** under **General** keeps the [docked drawing toolbar](erdblick-drawing.md#toolbar-and-objects-tray) behind the **Drawing tools** button. By default the toolbar collapses only when it runs out of space.
+- **Map scale** under **General** shows the ground distance at the scale bar beside the 2D/3D switch. Each view starts with its own scale bar enabled. In a tilted view, distances farther up the screen can differ. Use the [drawing tools](#drawing-tools) to measure a particular stretch.
+- **Map symbol scale (all views)** under **General** adjusts the screen size of lines, symbols and labels from 50% to 250%. The slider in **Map display settings** edits the same browser preference.
+- **Max Tiles to Load** under **General** limits how much data the current view may page in
 - **Max Inspections** controls how many locked inspection panels can stay open
 - **Location Matches** controls how many place-name search results the palette requests and displays; the default is 10 and the supported range is 1 to 50. Its input, slider, and Apply control are disabled while location search is off.
 - **Enable location search** under **Inspect & Search** is on by default. Turning it off cancels location-provider queries, hides location entries (including history suggestions), and disables the boundary and match controls while retaining their values.
-- **Use location boundaries** starts disabled until the fixed terms are accepted. Turning it off removes area highlights and makes location selection navigate to the supplied centrepoint. Enabling it again opens the terms dialog with both location toggles and a single **Apply** button. Applying with boundaries selected accepts the terms. Disclaimer and attribution links sit beside both location toggles; see [Place-Name Location Search](erdblick-search.md#place-name-location-search).
+- **Use location boundaries** highlights the selected area. With boundaries off, the map centers on the location instead. To enable boundaries, review the terms and choose **Apply** with the option selected. The disclaimer and attribution links are beside the location settings.
 - **Show coordinates** controls whether the coordinate readout is present and, when configured by the deployment, requests acceptance of its legal terms; it does not hide the marker controls
 - **Hover Labels** controls which feature fields appear above the coordinate readout; each value can use a short display key, which defaults to the final segment of its field expression, and its joined key/value pill follows the inspection value-bubble color, outline, and striping preferences
 - **Tile pull compression** toggles compressed tile downloads
 - **WebGL antialiasing** controls multisample rendering when the browser/device supports it
 - **Semantic layer compositing** is a default-on diagnostic switch. Disabling it recreates the renderer without semantic ordering passes and hides semantic decorations, such as cinematic lane markings, and their picking. It is saved locally, not in shared URLs; other rendering effects remain enabled.
-- **Point clouds** under **Rendering** controls downsampling and the maximum points per object. See [Point-cloud presets and preferences](erdblick-stylesystem.md#ndslive-point-clouds) for the count, Apply workflow, and persistence.
+- **Point clouds** under **Rendering** controls downsampling and the maximum points per object. See [Point-cloud presets and preferences](erdblick-stylesystem.md#ndslive-point-clouds) for the per-object limit and how to apply it.
 - **Connection** controls automatic reconnection and its delays; see [Connection Retry](#connection-retry). It does not control datasource startup or tile freshness.
 - **Contact shading** uses final scene depth to darken nearby lower surfaces and can be disabled on slower GPUs
 - **LOD 3 Tile Threshold** controls the default visible-tile-count boundary between stylesheet LOD 2 and LOD 3; styles can override the full LOD ladder
 - **Dark Mode** switches between on, off, and automatic
-- **Collapse Dock automatically** controls the inspection dock behavior
+- **Collapse Dock automatically** hides an empty dock after its last Inspection, Search, or Editors panel is removed
 - the **Clear** actions reset viewer/search state, imported styles, or modified built-in styles
 
 Preferences are grouped by purpose so navigation defaults, inspection and
@@ -263,7 +374,7 @@ search behavior, and rendering controls remain easy to scan:
 **Feature zoom clearance** controls the distance left around a feature when zooming to it.
 
 Under **Inspect & Search**, **Drill Pick Radius** widens the pixel area used to
-find nearby pick candidates. Under **Rendering**, **Max Tiles to Load** bounds
+find nearby pick candidates. Under **General**, **Max Tiles to Load** bounds
 the workload when exploring dense maps; it does not change the per-object
 point-cloud sampling quota.
 
@@ -271,8 +382,8 @@ If a GPU material buffer fills up, one **GPU material buffer exhausted** warning
 visible until dismissed; further warnings do not stack while it is open. Its
 **Adjust downsampling to reduce GPU load** link dismisses the warning and opens
 **Preferences → Rendering**. Enable point-cloud downsampling, lower **Maximum points
-per cloud object**, and press **Apply** to reload with fewer points. **Max Tiles to Load**
-can also reduce the total rendering load. The warning does not change settings automatically.
+per cloud object**, then click the checkmark or press Enter to reload with fewer points.
+**Max Tiles to Load** in **General** can also reduce the total rendering load. The warning does not change settings automatically.
 
 ### Connection Retry
 
@@ -309,6 +420,11 @@ feature. Select known fields or enter a custom Simfil expression, and give each
 value an optional short display key. The feature data is already available to
 the renderer, so hovering does not trigger an extra data request.
 
+**Show point values** is on by default. Hover a vertex or one of its
+markers to see coordinates and the available point readings with units.
+This includes readings that have no visible label in the current style.
+Turn it off to keep just your configured feature fields.
+
 An expression can show several matches. For example, `**.speedLimitKmh` displays
 `80, 90` when it finds those two limits on a feature. Matches retain their
 expression order; null and undefined values are omitted. An array-valued match
@@ -320,3 +436,28 @@ Enable **Hover Labels** and choose projected fields. This Island example shows a
 
 The resulting HUD identifies the hovered feature and shows the configured
 field labels beside the coordinate readout:
+
+## Map coverage settings
+
+Open **Map configuration** on a map row. Its popover offers **Limit data to coverage**
+(on by default) and **Show coverage** (off by default). Settings belong to the map and logical
+view, persist in saved/shared state, and follow layer synchronization.
+
+The limit intersects the complete viewport with usable coverage before choosing
+priority tiles and applying tile capacity. It also applies to search, inspection,
+spatial SourceData and tile metadata. Service-wide metadata stays available.
+Unknown, invalid or incomplete coverage cannot safely exclude data. Turning the
+limit off restores unrestricted spatial requests for that map in that view.
+
+Show draws covered tile areas with borders and translucent crosshatching at each
+enabled feature layer's effective level (the association level for object layers).
+It does not require feature payloads or an active stylesheet. Disabling a map or
+its last layer hides its coverage overlay while keeping the Show preference. Click a covered area
+to fit that originating area; **Focus on map** fits all regions, including hidden
+layers. Features retain priority over coverage background clicks.
+
+Frozen searches keep their captured geographic area when the limit changes;
+paused searches remain paused. Inspections retain the view that opened them even
+when another view receives focus. A now-excluded inspection retains its identity
+and shows a message about the coverage limit until its owner's setting permits it again.
+View removal reassigns its panels to a surviving view.

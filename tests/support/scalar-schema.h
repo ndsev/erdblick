@@ -17,7 +17,8 @@ namespace erdblick::test
 struct ScalarSchema
 {
     std::shared_ptr<mapget::MapSchema> owner = std::make_shared<mapget::MapSchema>();
-    simfil::TypeId speed{}, classicSpeed{}, width{}, flags{}, rawRoot{};
+    simfil::TypeId speed{}, classicSpeed{}, width{}, flags{}, rawRoot{}, counter{};
+    static constexpr int64_t unavailableCounter = 9007199254740993LL;
     mapget::DataSourceInfo source;
 
     /** A version suffix changes schema identity without changing numeric meaning. */
@@ -93,6 +94,15 @@ struct ScalarSchema
         rawType.addField("speed", speedType);
         rawType.addField("width", widthType);
         rawType.addField("flags", flagsType);
+        auto counterType = owner->newScalarType(Type::Kind::Int);
+        counter = counterType.id();
+        counterType.setTypeName("Raw.Counter");
+        counterType.addNamedValue(
+            {.name = "UNAVAILABLE",
+             .value = unavailableCounter,
+             .role = Type::NamedValue::Role::Special,
+             .meaning = Type::NamedValue::Meaning::Unknown});
+        rawType.addField("counter", counterType);
         raw->setRootSchema(rawRoot);
         owner->finalize();
         source.mapId_ = "ScalarSchema";

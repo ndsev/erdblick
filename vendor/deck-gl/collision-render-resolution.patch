@@ -1,0 +1,60 @@
+diff --git a/modules/extensions/src/collision-filter/collision-filter-effect.ts b/modules/extensions/src/collision-filter/collision-filter-effect.ts
+index ef058cae3a..142fb1cdeb 100644
+--- a/modules/extensions/src/collision-filter/collision-filter-effect.ts
++++ b/modules/extensions/src/collision-filter/collision-filter-effect.ts
+@@ -86,7 +86,7 @@ export default class CollisionFilterEffect implements Effect {
+       const collisionFBO = this.collisionFBOs[collisionGroup];
+       const renderInfo = channels[collisionGroup];
+       // @ts-expect-error TODO - assuming WebGL context
+-      const [width, height] = device.canvasContext.getPixelSize();
++      const [width, height] = device.canvasContext.getDrawingBufferSize();
+       collisionFBO.resize({
+         width: width / DOWNSCALE,
+         height: height / DOWNSCALE
+@@ -165,7 +165,7 @@ export default class CollisionFilterEffect implements Effect {
+           },
+           project: {
+             // @ts-expect-error TODO - assuming WebGL context
+-            devicePixelRatio: collisionFBO.device.canvasContext.getDevicePixelRatio() / DOWNSCALE
++            devicePixelRatio: collisionFBO.device.canvasContext.cssToDeviceRatio() / DOWNSCALE
+           }
+         }
+       });
+diff --git a/test/modules/extensions/collision-filter/collision-filter-effect.spec.ts b/test/modules/extensions/collision-filter/collision-filter-effect.spec.ts
+index 0e29c336de..7d8fb52b94 100644
+--- a/test/modules/extensions/collision-filter/collision-filter-effect.spec.ts
++++ b/test/modules/extensions/collision-filter/collision-filter-effect.spec.ts
+@@ -93,6 +93,33 @@ test('CollisionFilterEffect#cleanup', () => {
+   layerManager.finalize();
+ });
+ 
++test('CollisionFilterEffect uses drawing resolution instead of display pixel size', () => {
++  const collisionFilterEffect = new CollisionFilterEffect();
++  const layerManager = new LayerManager(device, {viewport: testViewport});
++  const canvasContext = device.canvasContext!;
++  vi.spyOn(canvasContext, 'getPixelSize').mockReturnValue([800, 600]);
++  vi.spyOn(canvasContext, 'getDrawingBufferSize').mockReturnValue([200, 100]);
++  vi.spyOn(canvasContext, 'cssToDeviceRatio').mockReturnValue(0.75);
++  try {
++    layerManager.setLayers([TEST_LAYER]);
++    layerManager.updateLayers();
++    collisionFilterEffect.setup({device});
++    const render = vi.spyOn(collisionFilterEffect.collisionFilterPass, 'renderCollisionMap');
++    collisionFilterEffect.preRender({
++      layers: layerManager.getLayers(),
++      onViewportActive: layerManager.activateViewport,
++      ...PRERENDEROPTIONS
++    });
++    const framebuffer = collisionFilterEffect.collisionFBOs.COLLISION_GROUP;
++    expect([framebuffer.width, framebuffer.height]).toEqual([100, 50]);
++    expect(render.mock.calls[0][1].shaderModuleProps.project.devicePixelRatio).toBe(0.375);
++  } finally {
++    collisionFilterEffect.cleanup();
++    layerManager.finalize();
++    vi.restoreAllMocks();
++  }
++});
++
+ test('CollisionFilterEffect#update', () => {
+   const collisionFilterEffect = new CollisionFilterEffect();
+   collisionFilterEffect.setup({device});

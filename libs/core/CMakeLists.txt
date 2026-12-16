@@ -2,6 +2,7 @@ project(erdblick-core)
 
 # For WASM modules, add_executable is used instead of add_library.
 set(ERDBLICK_SOURCE_FILES
+  include/erdblick/drawing.h
   include/erdblick/visualization.h
   include/erdblick/subset-renderer.h
   include/erdblick/gpu-render-packet.h
@@ -24,6 +25,11 @@ set(ERDBLICK_SOURCE_FILES
   include/erdblick/interop/js-object.h
   include/erdblick/geo/point-conversion.h
 
+  src/drawing.cpp
+  src/drawing-geometry.cpp
+  src/drawing-controls.cpp
+  src/drawing-shape.cpp
+  src/drawing-surface.cpp
   src/subset-renderer.cpp
   src/gpu-render-packet.cpp
   src/gpu-render-records.cpp
@@ -32,9 +38,12 @@ set(ERDBLICK_SOURCE_FILES
   src/style-authoring.cpp
   src/style-filter-plan.cpp
   src/rule.cpp
+  src/rule-drawing.cpp
   src/color.cpp
   src/buffer.cpp
   src/aabb.cpp
+    src/coverage-selection.cpp
+    src/coverage-parser.cpp
   src/parser.cpp
   src/geometry.cpp
   src/inspection.cpp
@@ -110,4 +119,7 @@ target_link_libraries(erdblick-core
     glm
     mapbox-earcut
     mapget-model
-    yaml-cpp)
+    erdblick-geodesic
+    yaml-cpp
+  PRIVATE
+    FastFloat::fast_float)

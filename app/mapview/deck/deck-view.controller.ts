@@ -1,11 +1,25 @@
+import {signal} from "@angular/core";
+import {DeckGpuPresentation} from "./deck-gpu.presentation";
+import {closestVisibleProjectedSegmentPoint, type GeometrySnapCandidate} from './deck-geometry.util';
+import {DrawingPointerQueue} from './drawing-pointer.controller';
+import {ScatterplotLayer, PathLayer, IconLayer} from '@deck.gl/layers';
+import {ScreenSpaceSizeExtension} from './screen-space-size.extension';
+import {drawingHeightHandle, drawingHeightPosition} from './deck-drawing.util';
+import type {DrawingHandle, DrawingPosition} from '../../drawing/drawing.model';
+import {coreLib} from "../../integrations/wasm.adapter";
+import {DeckSpatialExtentOverlay, type SpatialExtentFrame} from "./deck-spatial-extent.presentation";
+import type {SpatialExtentBounds} from "../../mapdata/spatial-extent.model";
 /**
  * The current Deck implementation behind one map view component.
  * ViewComponent supplies this controller and switches its 2D/3D variant. The
  * controller coordinates camera behavior, overlays and renderer resource cleanup.
  */
 import { GeolocationState } from "../../geolocation/geolocation.state";
+import {MapSymbolProjection} from "./map-symbol-scale.visualization";
+import { vertexHoverLayer, VERTEX_HOVER_LAYER_ID } from "./deck-vertex-hover.layer";
 import { DeckBackground } from "./deck-background.presentation";
 import { DeckLocationOverlay } from "./deck-location-overlay.presentation";
+import { DeckCanvasLayout } from "./deck-canvas-layout.controller";
 import { DeckPicking } from "./deck-picking.controller";
 import { rectangleOverlayData, toDeckColor } from "./deck-rectangle-overlay.layer";
 import { DeckSearchOverlay, type DeckSearchOverlayFrame } from "./deck-search-overlay.presentation";
@@ -22,7 +36,7 @@ import {
     type WebMercatorViewport
 } from "@deck.gl/core";
 import type { Device } from "@luma.gl/core";
-import { BehaviorSubject, distinctUntilChanged, Subject, Subscription } from "rxjs";
+import { BehaviorSubject, combineLatest, distinctUntilChanged, merge, Subject, Subscription } from "rxjs";
 import { Viewport } from "../../../build/libs/core/erdblick-core";
 import { deepEquals } from "../../appstate/appstate.model";
 import { AppStateService } from "../../appstate/appstate.service";
@@ -70,7 +84,7 @@ import {
 } from "./deck-first-person-navigation.util";
 import { DeckInteractionOutline, isDeckInteractionMaskLayer } from "./deck-interaction-outline.visualization";
 import { DeckLayerRegistry } from "./deck-layer-registry.util";
-import { fitLocationArea, LOCATION_MIN_MAP_ZOOM } from "./deck-location-area-navigation.util";
+import { fitLocationArea } from "./deck-location-area-navigation.util";
 import { NavigationTargetOverlay } from "./deck-navigation-target.presentation";
 import { planarPanViewState } from "./deck-planar-pan.util";
 import {
@@ -79,27 +93,29 @@ import {
     isSemanticZIndexPickingLayer
 } from "./deck-semantic-z-index.visualization";
 import { clippedGeographicBounds } from "./deck-viewport-coverage.util";
-import { createErdblickVectorLayers, ErdblickVectorLayer } from "./erdblick-vector.layer";
 import { gpuIconAtlas } from "./gpu-icon-atlas.visualization";
-import { GpuSceneMaskController } from "./gpu-scene-mask.controller";
-import { GpuScene } from "./gpu-scene.visualization";
 import {
-    createGpuTextLayerHost,
-    DeckTextOverlayService,
-    GpuTextLayerHost,
-    isDeckTextOverlayLayer
+    DeckScreenOverlayService,
+    isDeckScreenOverlayLayer
 } from "./gpu-text-layer.host";
 import { NAVIGATION_PICK_RADIUS_PIXELS } from "./navigation/erdblick-navigation-anchor.util";
 import { ErdblickTargetNavigationAdapter } from "./navigation/erdblick-target-navigation.adapter";
 import type {
     NavigationAnchor,
-    NavigationSurfaceNormal,
     NavigationTargetOrigin,
     NavigationVisualTarget
 } from "./navigation/feature-navigation.model";
 import {
     createDeckMapViewport,
-    DECK_MAP_FOV_DEGREES,
+    DECK_MIN_MAP_ZOOM,
+    DECK_MAX_MAP_ZOOM,
+    type DeckCameraState,
+    altitudeToZoom,
+    zoomToAltitude,
+    metersPerPixelAtZoom,
+    sanitizeViewState,
+    normalizeLongitude,
+    normalizeDegrees,
     ErdblickMapView,
     isNavigationAnchorUsable,
     longitudeInNearestWorld,
@@ -107,19 +123,6 @@ import {
     viewStateKeepingNavigationAnchor,
     viewStateWithGroundCenter
 } from "./navigation/web-mercator-feature-navigation.adapter";
-
-/** Internal camera state deck uses while the rest of the app still speaks Cesium-like camera values. */
-interface DeckCameraState {
-    longitude: number;
-    latitude: number;
-    zoom: number;
-    minZoom?: number;
-    maxZoom?: number;
-    pitch: number;
-    bearing: number;
-    maxPitch: number;
-    position: [number, number, number];
-}
 
 type DeckFirstPersonCameraState = FixedFirstPersonCameraState;
 
@@ -136,6 +139,7 @@ interface DeckGestureEventLike {
     srcEvent?: {
         button?: number;
         ctrlKey?: boolean;
+        shiftKey?: boolean;
         pointerType?: string;
     };
 }
@@ -146,34 +150,28 @@ interface DeckGestureEventLike {
  * layers so per-view background state stays close to the actual deck layer lifecycle.
  */
 export abstract class DeckMapView implements IRenderView {
-    private static readonly EARTH_RADIUS_METERS = 6378137;
-    private static readonly WEB_MERCATOR_TILE_SIZE = 512;
-    private static readonly ASSUMED_VERTICAL_FOV_RADIANS = GeoMath.toRadians(DECK_MAP_FOV_DEGREES);
     private static readonly FALLBACK_VIEWPORT_HEIGHT_PX = 1080;
-    private static readonly MIN_MAP_ZOOM = LOCATION_MIN_MAP_ZOOM;
-    private static readonly MAX_MAP_ZOOM = 22;
-    private static readonly CANVAS_RESIZE_DEBOUNCE_MS = 64;
-    private static readonly CANVAS_USE_DEVICE_PIXELS = 1;
-    private static readonly CANVAS_STYLE: Partial<CSSStyleDeclaration> = {
-        position: "absolute",
-        inset: "0",
-        width: "100%",
-        height: "100%",
-        display: "block"
-    };
-    private static readonly GPU_SCENE_REDRAW_QUIET_MS = 50;
-    private static readonly GPU_SCENE_REDRAW_MAX_LATENCY_MS = 1_000;
     private static readonly NAVIGATION_COMMAND_STEP_PX = 64;
 
     /** Presentation indices are resolved from logical identity each time a renderer publishes. */
     protected get _viewIndex(): number { return this.viewSettings.viewIds.indexOf(this.viewId); }
     readonly viewId: string;
+    readonly mapScale = signal<{width: number; meters: number} | undefined>(undefined);
     readonly canvasId: string;
+    private readonly canvasLayout: DeckCanvasLayout;
     protected deck: DeckGlDeck<DeckView> | null = null;
     private deckContainer: HTMLDivElement | null = null;
     protected readonly layerRegistry = new DeckLayerRegistry();
     private readonly background = new DeckBackground(this.layerRegistry);
     private readonly searchOverlay = new DeckSearchOverlay(this.layerRegistry, () => this.searchOverlayFrame());
+    private readonly extentOverlay = new DeckSpatialExtentOverlay(this.layerRegistry,
+        () => this.spatialExtentFrame(),
+        {
+            rectangles: (layer, viewport) => this.mapInfo.tileLayerParser.coverageRectangles(layer.mapId, layer.layerId, viewport, layer.level) as SpatialExtentBounds[],
+            tileAt: (longitude, latitude, level) => coreLib.getTileIdFromPosition(longitude, latitude, level),
+            region: (layer, tile) => this.mapInfo.tileLayerParser.coverageRegion(layer.mapId, layer.layerId, tile),
+            bounds: (layer, region) => this.mapInfo.tileLayerParser.coverageDisplayBounds(layer.mapId, layer.layerId, region, layer.level) as SpatialExtentBounds[]
+        });
     private readonly tileOverlay = new DeckTileOverlay(this.layerRegistry,
         () => this.tileOverlayFrame(),
         (tileId, layers) => this.layerController.occupancyForTile(tileId, layers));
@@ -186,32 +184,34 @@ export abstract class DeckMapView implements IRenderView {
         new DeckInteractionOutline(this.layerRegistry);
     protected readonly semanticZIndex =
         new DeckSemanticZIndex(this.layerRegistry);
-    private readonly textOverlayService = new DeckTextOverlayService();
-    private gpuScene: GpuScene | null = null;
-    private gpuVectorLayers: readonly ErdblickVectorLayer[] = [];
-    private readonly gpuVectorDisabledPickIndices = new Set<number>();
-    private gpuTextLayerHost: GpuTextLayerHost | null = null;
-    private gpuMaskController: GpuSceneMaskController | null = null;
+    private readonly mapSymbolScale = new MapSymbolProjection();
+    private readonly screenOverlayService = new DeckScreenOverlayService();
     protected readonly subscriptions: Subscription[] = [];
     protected viewState: DeckCameraState = {
         longitude: 0,
         latitude: 0,
         zoom: 2,
-        minZoom: DeckMapView.MIN_MAP_ZOOM,
-        maxZoom: DeckMapView.MAX_MAP_ZOOM,
+        minZoom: DECK_MIN_MAP_ZOOM,
+        maxZoom: DECK_MAX_MAP_ZOOM,
         pitch: 0,
         bearing: 0,
         maxPitch: 85,
         position: [0, 0, 0]
     };
 
+    private readonly gpu = new DeckGpuPresentation(
+        this.layerRegistry, this.semanticZIndex, this.interactionOutline, reason => this.requestRender(reason),
+        () => this.mapViewState.drawingInput?.labelReplacement?.(this.viewId),
+        () => this.picking.sceneChanged()
+    );
+
     private readonly picking = new DeckPicking(
         {
             deck: () => this.deck,
-            scene: () => this.gpuScene,
+            scene: () => this.gpu.scene,
             viewport: () => this.createWebMercatorViewport() ?? null,
-            cachedFeaturePicks: targets => this.tileStream.cachedFeaturePicks(targets),
-            resolveFeaturePicks: targets => this.tileStream.resolveFeaturePicks(targets)
+            cachedFeaturePicks: targets => this.tileStream.cachedFeaturePicks(targets, this.mapInfo.spatialRequestContext(this._viewIndex)),
+            resolveFeaturePicks: targets => this.tileStream.resolveFeaturePicks(targets, undefined, this.mapInfo.spatialRequestContext(this._viewIndex))
         },
         () => ({
             radius: this.inspectionState.state.drillPickRadius,
@@ -236,38 +236,62 @@ export abstract class DeckMapView implements IRenderView {
     private contactShading: DeckContactShading | null = null;
     private contactShadingEnabled = true;
     private navigationTargetOverlay: NavigationTargetOverlay | null = null;
-    private canvasResizeTimer: ReturnType<typeof setTimeout> | null = null;
-    private lastCanvasCssSize?: { width: number; height: number };
-    private clippedLayoutCanvasCssSize?: { width: number; height: number };
-    private layoutResizeRestoreRaf?: number;
     private viewportUpdateRaf: number | null = null;
-    private hoverNavigationPivot: NavigationAnchor | null = null;
-    private hoverNavigationSurfaceNormal: NavigationSurfaceNormal | null = null;
-    private hoverNavigationOrigin: NavigationTargetOrigin | null = null;
-    private activeNavigationPivot: NavigationAnchor | null = null;
-    private activeNavigationSurfaceNormal: NavigationSurfaceNormal | null = null;
-    private activeNavigationOrigin: NavigationTargetOrigin | null = null;
-    private retainedNavigationPivot: NavigationAnchor | null = null;
-    private retainedNavigationSurfaceNormal: NavigationSurfaceNormal | null = null;
-    private retainedNavigationOrigin: NavigationTargetOrigin | null = null;
+    private hoverTarget: NavigationVisualTarget | null = null;
+    private activeTarget: NavigationVisualTarget | null = null;
+    private retainedTarget: NavigationVisualTarget | null = null;
     private readonly targetNavigationAdapter: ErdblickTargetNavigationAdapter;
     private firstPersonSession: FirstPersonSession | null = null;
     private isCameraInteracting = false;
     private deckPreviousFrameCompletedAtMs = 0;
-    private gpuSceneRedrawTimer: ReturnType<typeof setTimeout> | null = null;
-    private gpuSceneRedrawBurstStartedAtMs = 0;
-    private gpuSceneRedrawReason = "GPU scene changed";
-    private gpuSceneRetirementFramesRemaining = 0;
     private liveCameraSyncRaf: number | null = null;
     private cameraStatePushPending = false;
     private retiringForViewRemoval = false;
+    private drawingPointer?: number;
+    private readonly drawingAcquisition=new DrawingPointerQueue();
+    private drawingAcquisitionEpoch=0;
+    private drawingMoveSerial=0;
+    private cancelDrawingAcquisition():void{++this.drawingAcquisitionEpoch;++this.drawingMoveSerial;this.drawingAcquisition.cancel();}
     private readonly deckCanvasPointerEnter = () => {
         this.picking.pointerEnter();
     };
     private readonly deckCanvasPointerMove = (event: PointerEvent) => {
+        const start=this.drawingClickStart;
+        if(this.drawingPointer===event.pointerId&&start){
+            if(!start.moved&&Math.hypot(event.offsetX-start.x,event.offsetY-start.y)<4){event.preventDefault();event.stopImmediatePropagation();return;}
+            start.moved=true;
+        }
         this.onCanvasPointerMove(event);
+        if (this.drawingPointer === event.pointerId) { event.preventDefault(); event.stopImmediatePropagation(); }
     };
+    private drawingClickStart?: {id:number;x:number;y:number;moved?:boolean};
+    private drawingClickConsumed = false;
+    private drawingCursor?: string;
+    private drawingHeightStart?:[number,number];
     private readonly deckCanvasPointerDown = (event: PointerEvent) => {
+        // Drawing may consume this event before Deck's normal click handler runs.
+        this.viewSettings.focusedViewIdState.next(this.viewId);
+        this.drawingClickConsumed = false;
+        this.drawingClickStart = event.button === 0 ? {id:event.pointerId,x:event.offsetX,y:event.offsetY} : undefined;
+        const handle=environment.visualizationOnly?undefined:this.drawingHandle(event.offsetX,event.offsetY);
+        const config=this.mapViewState.drawingInput?.configuration(this.viewId);
+        const point = handle?.position;
+        this.drawingHeightStart=handle?.kind==='height'?[event.offsetX,event.offsetY]:undefined;
+        if(event.button===0&&!event.ctrlKey&&((point&&this.mapViewState.drawingInput?.down(this.viewId,point,event.shiftKey,handle))||config?.active&&config.freehand)){
+            if(!point)void this.drawingPosition(event.offsetX,event.offsetY,true,handle,position=>{
+                if(position)this.mapViewState.drawingInput?.down(this.viewId,position,event.shiftKey,handle);
+            }).catch(error=>this.drawingAcquisitionError(error));
+            this.drawingPointer=event.pointerId;
+            (event.currentTarget as HTMLCanvasElement).focus({preventScroll:true});
+            (event.currentTarget as HTMLCanvasElement).setPointerCapture(event.pointerId);
+            event.preventDefault();event.stopImmediatePropagation();return;
+        }
+        // Drawing owns both ends of a click. Letting navigation see only pointerdown
+        // leaves its pan gesture alive when drawing consumes pointerup.
+        if (event.button === 0 && !event.ctrlKey && this.mapViewState.drawingInput?.configuration(this.viewId)?.placing) {
+            (event.currentTarget as HTMLCanvasElement).focus({preventScroll: true});
+            event.preventDefault(); event.stopImmediatePropagation(); return;
+        }
         this.picking.pointerDown();
         if (!this.allowPitchAndBearing || this.firstPersonSession) {
             return;
@@ -276,10 +300,47 @@ export abstract class DeckMapView implements IRenderView {
             event.preventDefault();
         }
     };
+    private readonly deckCanvasPointerUp = (event: PointerEvent) => {
+        if (event.pointerId !== this.drawingPointer) {
+            const start=this.drawingClickStart; this.drawingClickStart=undefined;
+            if(start?.id===event.pointerId && !event.ctrlKey && Math.hypot(event.offsetX-start.x,event.offsetY-start.y)<4) {
+                if(this.mapViewState.drawingInput?.configuration(this.viewId)?.placing){
+                    this.drawingClickConsumed=true;event.preventDefault();event.stopImmediatePropagation();
+                    void this.drawingPosition(event.offsetX,event.offsetY,true,undefined,position=>{
+                        if(position)this.mapViewState.drawingInput?.click(this.viewId,position,event.shiftKey);
+                    }).catch(error=>this.drawingAcquisitionError(error));
+                }
+            }
+            return;
+        }
+        const start=this.drawingClickStart;
+        const moved=start?.moved||!!start&&Math.hypot(event.offsetX-start.x,event.offsetY-start.y)>=4;
+        this.drawingClickConsumed = true; this.drawingClickStart = undefined;
+        void this.drawingPosition(event.offsetX,event.offsetY,true,undefined,point=>{
+            // Resolve stationary clicks while preserving handle and diamond selection.
+            if(point&&moved)this.mapViewState.drawingInput?.move(this.viewId,point,event.shiftKey);
+            this.mapViewState.drawingInput?.up(this.viewId,point);this.drawingHeightStart=undefined;
+        }).catch(error=>{this.drawingAcquisitionError(error);this.mapViewState.drawingInput?.cancel(this.viewId);});
+        this.drawingPointer = undefined;
+        if((event.currentTarget as HTMLCanvasElement).hasPointerCapture(event.pointerId))(event.currentTarget as HTMLCanvasElement).releasePointerCapture(event.pointerId);
+        event.preventDefault(); event.stopImmediatePropagation();
+    };
+    private readonly deckCanvasPointerCancel = () => {
+        if(this.drawingPointer===undefined)return;
+        this.cancelDrawingAcquisition();
+        this.drawingHeightStart=undefined;
+        this.drawingClickStart = undefined;
+        if (this.drawingPointer !== undefined) this.mapViewState.drawingInput?.cancel(this.viewId);
+        this.drawingPointer = undefined;
+    };
     private readonly deckCanvasPointerLeave = (event: PointerEvent) => {
+        if (event.currentTarget instanceof HTMLCanvasElement) event.currentTarget.title = "";
+        if (this.drawingPointer !== undefined) return;
+        ++this.drawingMoveSerial;
         const preserveInspectionHover = event.relatedTarget instanceof Element
             && event.relatedTarget.closest("inspection-container") !== null;
         this.picking.pointerLeave(preserveInspectionHover);
+        this.mapViewState.drawingInput?.leave(this.viewId);
     };
     private readonly deckCanvasContextMenu = (event: MouseEvent) => {
         event.preventDefault();
@@ -288,12 +349,12 @@ export abstract class DeckMapView implements IRenderView {
      * Routes deferred text and GLTF pick proxies to their dedicated passes.
      *
      * Text remains eligible for picking and collision layout but is presented by the final overlay.
-     * Deck also draws non-pickable layers during picking unless filtered explicitly, so visible GLTF
-     * content must be excluded there or it overwrites the cheap proxy ids.
+     * Pointer hover uses GLTF bounds. Explicit depth queries select the base mesh by layer ID
+     * so a camera gesture acquires the visible roof or façade.
      */
-    private readonly deckLayerFilter: DeckProps<DeckView>["layerFilter"] = ({ layer, isPicking }) => {
+    private readonly deckLayerFilter: DeckProps<DeckView>["layerFilter"] = ({ layer, isPicking, renderPass }) => {
         const layerId = String(layer.id ?? "");
-        if (!isPicking && isDeckTextOverlayLayer(layer)) {
+        if (!isPicking && isDeckScreenOverlayLayer(layer)) {
             return false;
         }
         if (isDeckInteractionMaskLayer(layerId)) {
@@ -315,7 +376,7 @@ export abstract class DeckMapView implements IRenderView {
             if (isGltfPickProxyLayer) {
                 return true;
             }
-            return !isVisibleGltfLayer;
+            return !isVisibleGltfLayer || renderPass === "picking:query" || renderPass === "picking:query:z";
         }
         return !isGltfPickProxyLayer;
     };
@@ -363,19 +424,14 @@ export abstract class DeckMapView implements IRenderView {
         public readonly locationState: GeolocationState) {
         this.viewId = viewSettings.viewIdAt(id);
         this.canvasId = canvasId;
+        this.canvasLayout = new DeckCanvasLayout(
+            canvasId, () => this.deck, () => this.deckDevice, reason => this.requestRender(reason)
+        );
         this.targetNavigationAdapter = new ErdblickTargetNavigationAdapter({
             viewId: this.viewId,
             resolveTarget: context =>
                 this.resolveControllerNavigationTarget(context),
-            getRetainedTarget: () => this.retainedNavigationPivot
-                ? {
-                    position: this.retainedNavigationPivot,
-                    ...(this.retainedNavigationSurfaceNormal
-                        ? { surfaceNormal: this.retainedNavigationSurfaceNormal }
-                        : {}),
-                    origin: this.retainedNavigationOrigin ?? "unknown"
-                }
-                : null,
+            getRetainedTarget: () => this.retainedTarget,
             getMinimumTargetDistance: target =>
                 this.minimumTargetDistanceForOrigin(target.origin),
             onTargetChange: (target, active) =>
@@ -421,9 +477,42 @@ export abstract class DeckMapView implements IRenderView {
         }
         this.deckContainer = container;
         container.innerHTML = "";
-        const canvas = this.createDeckCanvas(container);
+        this.mapViewState.drawingViewBounds.set(this.viewId, () => container.getBoundingClientRect());
+        const canvas = this.canvasLayout.createDeckCanvas(container);
+        this.mapViewState.drawingViewGeometry.set(this.viewId, {
+            resolve: async position => {
+                const viewport=this.drawingViewport();if(!viewport)return undefined;
+                const p=viewport.project(this.drawingDisplayPosition(position) as number[]);
+                if(!p.every(Number.isFinite)||p[0]<0||p[0]>viewport.width||p[1]<0||p[1]>viewport.height)return undefined;
+                return this.drawingPosition(p[0],p[1],true);
+            },
+            project: position => {
+                const viewport = this.drawingViewport(), bounds = canvas.getBoundingClientRect();
+                if (!viewport) return undefined;
+                const p = viewport.project(this.drawingDisplayPosition(position) as number[]);
+                return p.every(Number.isFinite) && p[0]>=0 && p[0]<=viewport.width && p[1]>=0 && p[1]<=viewport.height
+                    ? [bounds.left+p[0],bounds.top+p[1]] : undefined;
+            },
+            metersPerPixel: position => {
+                const viewport = this.drawingViewport(); if (!viewport) return undefined;
+                const p = viewport.project(this.drawingDisplayPosition(position) as number[]);
+                const q = viewport.unproject([p[0]+1,p[1]],{targetZ:position[2]??0});
+                return q.every(Number.isFinite) ? coreLib.drawingPointDistance(position[0],position[1],position[2]??0,q[0],q[1],q[2]??0) : undefined;
+            },
+            focus: () => canvas.focus({preventScroll:true}),
+            releaseInput: () => {
+                this.cancelDrawingAcquisition();
+                const pointer=this.drawingPointer;
+                this.drawingPointer=undefined;this.drawingClickStart=undefined;this.drawingHeightStart=undefined;
+                if(pointer!==undefined&&canvas.hasPointerCapture(pointer))canvas.releasePointerCapture(pointer);
+            },
+
+        });
         canvas.addEventListener("pointerenter", this.deckCanvasPointerEnter);
-        canvas.addEventListener("pointermove", this.deckCanvasPointerMove);
+        canvas.addEventListener("pointermove", this.deckCanvasPointerMove, true);
+        canvas.addEventListener("pointerup", this.deckCanvasPointerUp, true);
+        canvas.addEventListener("pointercancel", this.deckCanvasPointerCancel);
+        canvas.addEventListener("lostpointercapture", this.deckCanvasPointerCancel);
         // Cancel deferred hover work before Mjolnir begins classifying the gesture.
         // The controller's synchronous provider owns target acquisition.
         canvas.addEventListener("pointerdown", this.deckCanvasPointerDown, true);
@@ -431,9 +520,9 @@ export abstract class DeckMapView implements IRenderView {
         canvas.addEventListener("pointerleave", this.deckCanvasPointerLeave);
         this.navigationTargetOverlay = new NavigationTargetOverlay(container);
         canvas.addEventListener("webglcontextlost", this.deckContextLost);
-        this.setCanvasDrawingBufferSize(canvas, container.clientWidth, container.clientHeight);
-        this.lastCanvasCssSize = this.normalizedCanvasCssSize(container.clientWidth, container.clientHeight);
-        const gl = this.createWebGl2Context(canvas, container);
+        this.canvasLayout.setCanvasDrawingBufferSize(canvas, container.clientWidth, container.clientHeight);
+        this.canvasLayout.rememberSize(container.clientWidth, container.clientHeight);
+        const gl = this.canvasLayout.createWebGl2Context(canvas, container, this.viewSettings.deckAntialiasingEnabled);
         this.contactShadingEnabled = this.viewSettings.contactShadingEnabled;
         // Snapshot once: setup awaits the device, while preference changes may
         // already be starting the next renderer generation.
@@ -449,7 +538,7 @@ export abstract class DeckMapView implements IRenderView {
             id: `deck-${this.canvasId}`,
             gl,
             // Keep one CSS pixel per device pixel; this limits redraw pressure during live resizes.
-            useDevicePixels: DeckMapView.CANVAS_USE_DEVICE_PIXELS,
+            useDevicePixels: DeckCanvasLayout.devicePixels,
             // A synchronous pointer-down readback blocks the first pan frame on dense scenes.
             pickAsync: "async",
             views: this.createMapDeckView(this.createDeckControllerOptions()),
@@ -458,7 +547,7 @@ export abstract class DeckMapView implements IRenderView {
             effects: [
                 ...(semanticCompositingEnabled ? [this.semanticZIndex] : []),
                 this.interactionOutline,
-                this.textOverlayService
+                this.screenOverlayService
             ],
             onBeforeRender: () => this.updateContactShadingTarget(),
             controller: false,
@@ -469,11 +558,12 @@ export abstract class DeckMapView implements IRenderView {
                 resolveDeckDevice();
             },
             onResize: ({ width, height }) => {
-                this.lastCanvasCssSize = this.normalizedCanvasCssSize(width, height);
+                this.canvasLayout.rememberSize(width, height);
                 this.scheduleViewportUpdate();
                 this.tileOverlay.scheduleUpdate();
+                this.extentOverlay.scheduleUpdate();
                 this.searchOverlay.scheduleUpdate();
-                this.scheduleCanvasResize(width, height);
+                this.canvasLayout.scheduleCanvasResize(width, height);
             },
             getCursor: this.picking.cursor,
             onViewStateChange: ({ viewState, interactionState }) =>
@@ -488,12 +578,12 @@ export abstract class DeckMapView implements IRenderView {
             onAfterRender: () => {
                 this.locationOverlay.onAfterRender();
                 if (this.contactShadingEnabled && this.contactShading) {
-                    const viewport = this.deck?.getViewports()[0];
+                    const viewport = this.drawingViewport();
                     if (viewport) {
                         this.contactShading.render(viewport);
                     }
                 }
-                this.textOverlayService.renderOverlay();
+                this.screenOverlayService.renderOverlay();
                 const completedAtMs = performance.now();
                 const frameIntervalMs = this.deckPreviousFrameCompletedAtMs > 0
                     ? completedAtMs - this.deckPreviousFrameCompletedAtMs
@@ -505,17 +595,11 @@ export abstract class DeckMapView implements IRenderView {
                 if (frameIntervalMs > 0 && frameIntervalMs <= 2000) {
                     this.layerController.recordDeckFrameTime(frameIntervalMs);
                 }
-                if (this.gpuSceneRetirementFramesRemaining > 0) {
-                    if (--this.gpuSceneRetirementFramesRemaining === 0) {
-                        this.gpuScene?.releaseRetiredPresentationResources();
-                    } else {
-                        this.requestRender("Rebind GPU scene before resource retirement");
-                    }
-                }
-                this.gpuMaskController?.releaseRetiredResources();
+                this.gpu.afterFrame();
             }
         };
         this.deck = new DeckGlDeck(deckProps);
+        this.deck.userData["mapSymbolProjection"] = this.mapSymbolScale;
         this.layerRegistry.setDeck(this.deck);
 
         // Deck creates its luma device asynchronously even when an existing
@@ -550,83 +634,15 @@ export abstract class DeckMapView implements IRenderView {
         // cancelled. Erdblick owns a latest-only hover queue below, so remove Deck's duplicate path.
         eventManager?.off("pointermove", deckInternals._onPointerMove);
         eventManager?.off("pointerleave", deckInternals._onPointerMove);
-        this.gpuScene = new GpuScene(
-            this.deckDevice!,
-            reason => this.requestGpuSceneRender(reason),
+        const scene = this.gpu.attach(
+            this.deckDevice!, this._viewIndex, this.sceneMode === SceneMode.SCENE2D,
+            semanticCompositingEnabled, this.viewSettings.showOccludedVerticesState.getValue(this._viewIndex),
             error => this.invalidateGpuScene(error)
         );
-        this.gpuVectorDisabledPickIndices.clear();
-        if (semanticCompositingEnabled) {
-            this.semanticZIndex.bindScene(
-                this.gpuScene,
-                this.sceneMode === SceneMode.SCENE2D,
-                this.gpuVectorDisabledPickIndices
-            );
-        }
         this.layerController.setDeckPresentationDiagnosticsProvider(() => ({
             layers: this.layerRegistry.size,
-            scene: this.gpuScene?.snapshot() ?? {
-                generation: 0,
-                revision: 0,
-                materialCount: 0,
-                activeContributionCount: 0,
-                activeOriginCount: 0,
-                pickingHighWater: 0,
-                pickingFragmentation: 0,
-                zIndexHighWater: 0,
-                zIndexUpdateMs: 0,
-                lastContributionLookupRows: 0,
-                lastZIndexLookupRows: 0,
-                lookupUploadedBytes: 0,
-                lookupUploadCount: 0,
-                lookupGrowthCount: 0,
-                fatalPresentationFailures: 0,
-                labels: 0,
-                stores: []
-            }
+            scene: scene.snapshot()
         }));
-        this.gpuVectorLayers = createErdblickVectorLayers(
-            `builtin/gpu-vector-${this._viewIndex}`,
-            this.gpuScene,
-            this.sceneMode === SceneMode.SCENE2D,
-            this.gpuVectorDisabledPickIndices
-        );
-        this.gpuTextLayerHost = createGpuTextLayerHost(
-            `builtin/gpu-text-${this._viewIndex}`,
-            this.gpuScene,
-            this.sceneMode === SceneMode.SCENE2D
-        );
-        this.gpuMaskController = new GpuSceneMaskController(
-            this.deckDevice!,
-            this.gpuScene,
-            this.interactionOutline,
-            this.sceneMode === SceneMode.SCENE2D
-        );
-        this.layerRegistry.upsert(
-            this.gpuVectorLayers[0].id,
-            this.gpuVectorLayers[0],
-            350
-        );
-        this.layerRegistry.upsert(
-            this.gpuVectorLayers[1].id,
-            this.gpuVectorLayers[1],
-            400
-        );
-        this.layerRegistry.upsert(
-            this.gpuVectorLayers[2].id,
-            this.gpuVectorLayers[2],
-            4_000
-        );
-        this.layerRegistry.upsert(
-            this.gpuVectorLayers[3].id,
-            this.gpuVectorLayers[3],
-            4_001
-        );
-        this.layerRegistry.upsert(
-            this.gpuTextLayerHost.id,
-            this.gpuTextLayerHost,
-            475
-        );
 
         this.setupSubscriptions();
         this.cancelViewportUpdateScheduling();
@@ -638,31 +654,24 @@ export abstract class DeckMapView implements IRenderView {
     async destroy(): Promise<void> {
         this.flushPendingViewStatePush();
         this.layerController.setCameraInteracting(false);
+        this.cancelDrawingAcquisition();
+        this.mapViewState.drawingViewBounds.delete(this.viewId);
+        this.mapViewState.drawingViewGeometry.delete(this.viewId);
         this.subscriptions.forEach(sub => sub.unsubscribe());
         this.subscriptions.length = 0;
         this.stopTickLoop();
         this.cancelViewportUpdateScheduling();
-        this.cancelCanvasResizeScheduling();
-        this.cancelLayoutResizeRestore();
-        this.cancelGpuSceneRedraw();
+        this.canvasLayout.dispose();
         this.picking.destroy();
         this.firstPersonSession = null;
         this.firstPersonViewActive.next(false);
         this.background.destroy();
         this.tileOverlay.destroy();
+        this.extentOverlay.destroy();
         this.searchOverlay.destroy();
         this.locationOverlay.destroy();
         this.tickCallbacks.clear();
-        this.gpuMaskController?.destroy();
-        this.gpuMaskController = null;
-        this.semanticZIndex.unbindScene();
-        this.gpuVectorDisabledPickIndices.clear();
-        for (const layer of this.gpuVectorLayers) {
-            this.layerRegistry.remove(layer.id);
-        }
-        if (this.gpuTextLayerHost) {
-            this.layerRegistry.remove(this.gpuTextLayerHost.id);
-        }
+        this.gpu.detachLayers();
         this.layerRegistry.destroy();
         if (this.deck) {
             this.deck.props._framebuffer = null;
@@ -671,8 +680,7 @@ export abstract class DeckMapView implements IRenderView {
         this.contactShading = null;
         // Persistent scene buffers and lookup textures belong to the same
         // device as Deck's models. Retire them before releasing that device.
-        this.gpuScene?.destroy();
-        this.gpuScene = null;
+        this.gpu.releaseBuffers();
         this.layerController.clearDeckPresentationDiagnostics();
         if (this.deckDevice) {
             // Atlas textures belong to the still-live luma device and must be
@@ -686,8 +694,13 @@ export abstract class DeckMapView implements IRenderView {
             );
             this.deck.getCanvas()?.removeEventListener(
                 "pointermove",
-                this.deckCanvasPointerMove
+                this.deckCanvasPointerMove,
+                true
             );
+            this.deckCanvasPointerCancel();
+            this.deck.getCanvas()?.removeEventListener("pointerup", this.deckCanvasPointerUp, true);
+            this.deck.getCanvas()?.removeEventListener("pointercancel", this.deckCanvasPointerCancel);
+            this.deck.getCanvas()?.removeEventListener("lostpointercapture", this.deckCanvasPointerCancel);
             this.deck.getCanvas()?.removeEventListener(
                 "pointerdown",
                 this.deckCanvasPointerDown,
@@ -708,13 +721,9 @@ export abstract class DeckMapView implements IRenderView {
             this.deck.finalize();
             this.deck = null;
         }
-        this.gpuVectorLayers = [];
-        this.gpuTextLayerHost = null;
         this.releaseDeckDevice();
         this.navigationTargetOverlay?.destroy();
         this.navigationTargetOverlay = null;
-        this.lastCanvasCssSize = undefined;
-        this.clippedLayoutCanvasCssSize = undefined;
         this.rendererInvalidated.complete();
         // A splitter rebuild can already have mounted a replacement container with the same id.
         // Clear only the element captured by this renderer, never its successor found via document.
@@ -745,7 +754,7 @@ export abstract class DeckMapView implements IRenderView {
         if (!this.deck) {
             return;
         }
-        const shell = this.gpuVectorLayers[0] ?? this.gpuTextLayerHost;
+        const shell = this.gpu.vectors[0] ?? this.gpu.text;
         if (shell) {
             shell.setNeedsRedraw();
             return;
@@ -773,157 +782,9 @@ export abstract class DeckMapView implements IRenderView {
         return { canvas, dataUrl: copy.toDataURL('image/png') };
     }
 
-    /**
-     * Present streamed scene mutations after a short quiet period with a hard latency bound.
-     *
-     * Packet admission runs independently of rendering. Waiting briefly lets many
-     * uploads land before Chrome draws from the shared buffers, while the deadline
-     * keeps large or continuous loads visibly progressive.
-     */
-    private requestGpuSceneRender(reason: string): void {
-        const now = performance.now();
-        if (this.gpuSceneRedrawBurstStartedAtMs === 0) {
-            this.gpuSceneRedrawBurstStartedAtMs = now;
-        }
-        this.gpuSceneRedrawReason = reason;
-        const dueAt = Math.min(
-            now + DeckMapView.GPU_SCENE_REDRAW_QUIET_MS,
-            this.gpuSceneRedrawBurstStartedAtMs + DeckMapView.GPU_SCENE_REDRAW_MAX_LATENCY_MS
-        );
-        if (this.gpuSceneRedrawTimer) {
-            clearTimeout(this.gpuSceneRedrawTimer);
-        }
-        this.gpuSceneRedrawTimer = setTimeout(
-            () => this.flushGpuSceneRender(),
-            Math.max(0, dueAt - now)
-        );
-    }
-
-    /** Publish one coherent scene generation after pending admissions or their latency deadline. */
-    private flushGpuSceneRender(): void {
-        this.gpuSceneRedrawTimer = null;
-        this.gpuSceneRedrawBurstStartedAtMs = 0;
-        const published = this.gpuScene?.publishPresentation() ?? false;
-        if (!published) {
-            return;
-        }
-        for (const layer of this.gpuVectorLayers) {
-            layer.sceneChanged();
-        }
-        this.gpuTextLayerHost?.sceneChanged();
-        this.gpuMaskController?.sceneChanged();
-        this.semanticZIndex.sceneChanged();
-        // Keep the previous lookup generation alive through one complete
-        // follow-up frame. Optional post-processing can make Deck draw again
-        // before every retained model has observed the new presentation.
-        this.gpuSceneRetirementFramesRemaining = 2;
-        this.requestRender(this.gpuSceneRedrawReason);
-    }
-
-    /** Cancels a delayed scene redraw when the view and its GPU resources are retired. */
-    private cancelGpuSceneRedraw(): void {
-        if (this.gpuSceneRedrawTimer) {
-            clearTimeout(this.gpuSceneRedrawTimer);
-            this.gpuSceneRedrawTimer = null;
-        }
-        this.gpuSceneRedrawBurstStartedAtMs = 0;
-    }
-
-    /**
-     * Keeps the rendered map stationary while the right dock changes the available layout width.
-     *
-     * A camera correction cannot preserve a pitched scene because different elevations project at
-     * different depths. Instead, a shrinking dock clips the existing viewport at the right edge.
-     * Closing the dock restores percentage sizing once the original viewport fits again.
-     */
-    prepareForLayoutResize(targetCssSize: { width: number; height: number }): void {
-        if (!this.deck) {
-            return;
-        }
-        const nextSize = this.normalizedCanvasCssSize(targetCssSize.width, targetCssSize.height);
-        if (!Number.isFinite(nextSize.width) || !Number.isFinite(nextSize.height)
-            || nextSize.width <= 0 || nextSize.height <= 0) {
-            return;
-        }
-
-        const previousSize = this.clippedLayoutCanvasCssSize ?? this.lastCanvasCssSize;
-        const startsRightEdgeClip = !this.clippedLayoutCanvasCssSize
-            && previousSize
-            && nextSize.width < previousSize.width
-            && nextSize.height === previousSize.height;
-        const keepsRightEdgeClip = this.clippedLayoutCanvasCssSize
-            && nextSize.width < this.clippedLayoutCanvasCssSize.width
-            && nextSize.height === this.clippedLayoutCanvasCssSize.height;
-        if (startsRightEdgeClip || keepsRightEdgeClip) {
-            const clippedSize = this.clippedLayoutCanvasCssSize ?? previousSize!;
-            this.clippedLayoutCanvasCssSize = clippedSize;
-            this.cancelLayoutResizeRestore();
-            this.cancelCanvasResizeScheduling();
-            const clippedStyle = this.canvasStyleAtFixedSize(clippedSize);
-            this.deck.setProps({
-                width: clippedSize.width,
-                height: clippedSize.height,
-                style: clippedStyle
-            });
-            Object.assign(this.deck.getCanvas()?.style ?? {}, clippedStyle);
-            this.deckDevice?.getDefaultCanvasContext().setDrawingBufferSize(
-                clippedSize.width,
-                clippedSize.height
-            );
-            this.requestRender("Clip map for layout resize");
-            return;
-        }
-
-        this.clippedLayoutCanvasCssSize = undefined;
-        this.lastCanvasCssSize = nextSize;
-        this.cancelCanvasResizeScheduling();
-        const fixedStyle = this.canvasStyleAtFixedSize(nextSize);
-        this.deck.setProps({
-            width: nextSize.width,
-            height: nextSize.height,
-            style: fixedStyle
-        });
-        Object.assign(this.deck.getCanvas()?.style ?? {}, fixedStyle);
-        this.deckDevice?.getDefaultCanvasContext().setDrawingBufferSize(
-            nextSize.width,
-            nextSize.height
-        );
-        this.cancelLayoutResizeRestore();
-        this.layoutResizeRestoreRaf = window.requestAnimationFrame(() => {
-            this.layoutResizeRestoreRaf = undefined;
-            this.deck?.setProps({
-                width: "100%",
-                height: "100%",
-                style: DeckMapView.CANVAS_STYLE
-            });
-            this.requestRender("Layout resized");
-        });
-        this.requestRender("Prepare layout resize");
-    }
-
-    /** Uses the visible map area for an explicit jump after a dock clipped the old projection. */
-    private prepareForNavigation(): void {
-        if (!this.clippedLayoutCanvasCssSize) {
-            return;
-        }
-        const container = document.getElementById(this.canvasId);
-        if (!container || container.clientWidth <= 0 || container.clientHeight <= 0) {
-            return;
-        }
-        // Resizing alone preserves the old scene. A requested jump instead centers its target
-        // inside the available area, rather than under the dock in the old, wider canvas.
-        this.clippedLayoutCanvasCssSize = undefined;
-        this.lastCanvasCssSize = this.normalizedCanvasCssSize(container.clientWidth, container.clientHeight);
-        this.prepareForLayoutResize(this.lastCanvasCssSize);
-    }
-
-    /** Returns the absolute canvas style used while a side-dock resize clips the old projection. */
-    private canvasStyleAtFixedSize(size: { width: number; height: number }): Partial<CSSStyleDeclaration> {
-        return {
-            ...DeckMapView.CANVAS_STYLE,
-            width: `${size.width}px`,
-            height: `${size.height}px`
-        };
+    /** Keep the existing projection still while a side panel changes width. */
+    prepareForLayoutResize(size: {width: number; height: number}): void {
+        this.canvasLayout.prepareForLayoutResize(size);
     }
 
     /** Returns the current canvas client rect, or an empty rect if the renderer is unavailable. */
@@ -961,26 +822,9 @@ export abstract class DeckMapView implements IRenderView {
         return this.sceneMode;
     }
 
-    /** Normalizes browser-reported CSS canvas dimensions to the pixel grid deck viewports use. */
-    private normalizedCanvasCssSize(cssWidth: number, cssHeight: number): { width: number; height: number } {
-        return {
-            width: Math.max(1, Math.floor(cssWidth)),
-            height: Math.max(1, Math.floor(cssHeight))
-        };
-    }
-
-    /** Creates the absolute-positioned canvas deck will render into. */
-    private createDeckCanvas(container: HTMLDivElement): HTMLCanvasElement {
-        const canvas = document.createElement("canvas");
-        Object.assign(canvas.style, DeckMapView.CANVAS_STYLE);
-        container.appendChild(canvas);
-        return canvas;
-    }
-
     /** Requests view recreation after an unsafe partial GPU scene publication. */
     private invalidateGpuScene(error: unknown): void {
         console.error("GPU scene publication failed; recreating the renderer.", error);
-        this.cancelGpuSceneRedraw();
         this.rendererInvalidated.next();
     }
 
@@ -989,102 +833,6 @@ export abstract class DeckMapView implements IRenderView {
         event.preventDefault();
         this.rendererInvalidated.next();
     };
-
-    /** Creates the WebGL2 context and reports useful diagnostics when Chromium rejects it. */
-    private createWebGl2Context(canvas: HTMLCanvasElement, container: HTMLDivElement): WebGL2RenderingContext {
-        let contextCreationStatus = "";
-        const onContextCreationError: EventListener = (event) => {
-            const statusMessage = "statusMessage" in event ? event.statusMessage : "";
-            contextCreationStatus = typeof statusMessage === "string" && statusMessage
-                ? statusMessage
-                : "Browser did not provide a WebGL creation status.";
-        };
-        const attributes: WebGLContextAttributes = {
-            alpha: true,
-            antialias: this.viewSettings.deckAntialiasingEnabled,
-            depth: true,
-            stencil: false,
-            preserveDrawingBuffer: false,
-            powerPreference: "high-performance",
-            failIfMajorPerformanceCaveat: false
-        };
-
-        canvas.addEventListener("webglcontextcreationerror", onContextCreationError);
-        const gl = canvas.getContext("webgl2", attributes);
-        canvas.removeEventListener("webglcontextcreationerror", onContextCreationError);
-        if (gl) {
-            return gl;
-        }
-
-        const diagnostics = [
-            `WebGL2 context for #${this.canvasId} could not be created.`,
-            `container=${container.clientWidth}x${container.clientHeight}`,
-            `drawingBuffer=${canvas.width}x${canvas.height}`,
-            `webgl2Global=${typeof window !== "undefined" && "WebGL2RenderingContext" in window}`,
-            `status=${contextCreationStatus || "none"}`,
-            `userAgent=${typeof navigator !== "undefined" ? navigator.userAgent : "unknown"}`
-        ];
-        canvas.remove();
-        throw new Error(diagnostics.join(" "));
-    }
-
-    /** Keeps the WebGL drawing buffer in sync with the CSS size and configured device-pixel policy. */
-    private setCanvasDrawingBufferSize(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number): void {
-        const width = Math.max(1, Math.round(cssWidth * DeckMapView.CANVAS_USE_DEVICE_PIXELS));
-        const height = Math.max(1, Math.round(cssHeight * DeckMapView.CANVAS_USE_DEVICE_PIXELS));
-        if (canvas.width === width && canvas.height === height) {
-            return;
-        }
-        canvas.width = width;
-        canvas.height = height;
-    }
-
-    /** Debounces drawing-buffer resizes so live DOM layout changes do not thrash WebGL state. */
-    private scheduleCanvasResize(cssWidth: number, cssHeight: number): void {
-        this.cancelCanvasResizeScheduling();
-        this.canvasResizeTimer = setTimeout(() => {
-            this.canvasResizeTimer = null;
-            this.applyCanvasResize(cssWidth, cssHeight);
-        }, DeckMapView.CANVAS_RESIZE_DEBOUNCE_MS);
-    }
-
-    /** Applies the pending drawing-buffer resize using the deck device when available. */
-    private applyCanvasResize(cssWidth: number, cssHeight: number): void {
-        const width = Math.max(1, Math.round(cssWidth * DeckMapView.CANVAS_USE_DEVICE_PIXELS));
-        const height = Math.max(1, Math.round(cssHeight * DeckMapView.CANVAS_USE_DEVICE_PIXELS));
-        const canvasContext = this.deckDevice?.getDefaultCanvasContext();
-        if (canvasContext) {
-            const [currentWidth, currentHeight] = canvasContext.getDrawingBufferSize();
-            if (currentWidth === width && currentHeight === height) {
-                return;
-            }
-            canvasContext.setDrawingBufferSize(width, height);
-            this.requestRender("Canvas resized");
-            return;
-        }
-        const canvas = this.deck?.getCanvas();
-        if (!canvas) {
-            return;
-        }
-        this.setCanvasDrawingBufferSize(canvas, cssWidth, cssHeight);
-        this.requestRender("Canvas resized");
-    }
-
-    /** Cancels any pending debounced canvas resize. */
-    private cancelCanvasResizeScheduling(): void {
-        if (this.canvasResizeTimer !== null) {
-            clearTimeout(this.canvasResizeTimer);
-            this.canvasResizeTimer = null;
-        }
-    }
-
-    /** Cancels any queued restoration of deck's percentage-sized canvas. */
-    private cancelLayoutResizeRestore(): void {
-        if (this.layoutResizeRestoreRaf !== undefined) {
-            window.cancelAnimationFrame(this.layoutResizeRestoreRaf);
-            this.layoutResizeRestoreRaf = undefined;
-        }
-    }
 
     /** Returns the renderer-agnostic scene handle passed to tile visualizations. */
     getSceneHandle(): IRenderSceneHandle {
@@ -1096,10 +844,10 @@ export abstract class DeckMapView implements IRenderView {
                 interactionOutline: this.interactionOutline,
                 sceneMode: this.sceneMode,
                 device: this.deckDevice,
-                gpuScene: this.gpuScene,
-                gpuVectorLayers: this.gpuVectorLayers,
-                gpuTextLayerHost: this.gpuTextLayerHost,
-                gpuMaskController: this.gpuMaskController
+                gpuScene: this.gpu.scene,
+                gpuVectorLayers: this.gpu.vectors,
+                gpuTextLayerHost: this.gpu.text,
+                gpuMaskController: this.gpu.mask
             }
         };
     }
@@ -1134,12 +882,12 @@ export abstract class DeckMapView implements IRenderView {
         const next: DeckCameraState = {
             longitude: cameraData.destination.lon,
             latitude: cameraData.destination.lat,
-            zoom: this.altitudeToZoom(cameraData.destination.alt, cameraData.destination.lat),
+            zoom: altitudeToZoom(cameraData.destination.alt, cameraData.destination.lat, this.getViewportHeightPixels()),
             pitch: this.allowPitchAndBearing
                 ? Math.max(0, Math.min(maxPitch, GeoMath.toDegrees(cameraData.orientation.pitch) + 90))
                 : 0,
             bearing: this.allowPitchAndBearing
-                ? this.normalizeDegrees(GeoMath.toDegrees(cameraData.orientation.heading))
+                ? normalizeDegrees(GeoMath.toDegrees(cameraData.orientation.heading))
                 : 0,
             maxPitch,
             position: this.useOrthographicProjection
@@ -1229,7 +977,7 @@ export abstract class DeckMapView implements IRenderView {
             return;
         }
         const localTarget: NavigationAnchor = [
-            this.normalizeLongitude(target.position[0]),
+            normalizeLongitude(target.position[0]),
             target.position[1],
             target.position[2]
         ];
@@ -1244,6 +992,7 @@ export abstract class DeckMapView implements IRenderView {
         this.cancelViewportUpdateScheduling();
         this.updateViewport();
         this.tileOverlay.scheduleUpdate();
+        this.extentOverlay.scheduleUpdate();
         this.searchOverlay.scheduleUpdate();
         this.requestRender("Enter first-person view");
     }
@@ -1261,6 +1010,7 @@ export abstract class DeckMapView implements IRenderView {
         this.updateViewport();
         this.updateBackgroundLayer();
         this.tileOverlay.scheduleUpdate();
+        this.extentOverlay.scheduleUpdate();
         this.searchOverlay.scheduleUpdate();
         this.requestRender("Exit first-person view");
     }
@@ -1356,8 +1106,8 @@ export abstract class DeckMapView implements IRenderView {
         this.mapViewState.setViewport(
             this._viewIndex,
             viewport,
-            this.zoomToAltitude(this.viewState.zoom, 0),
-            this.metersPerPixelAtZoom(
+            zoomToAltitude(this.viewState.zoom, 0, this.getViewportHeightPixels()),
+            metersPerPixelAtZoom(
                 this.viewState.zoom,
                 this.viewState.latitude
             )
@@ -1371,6 +1121,7 @@ export abstract class DeckMapView implements IRenderView {
         }
         this.viewportUpdateRaf = window.requestAnimationFrame(() => {
             this.viewportUpdateRaf = null;
+            this.updateMapScale();
             this.updateViewport();
         });
     }
@@ -1402,6 +1153,37 @@ export abstract class DeckMapView implements IRenderView {
      * Most subscriptions only schedule overlay work so rapid bursts collapse into one frame.
      */
     private setupSubscriptions(): void {
+        this.subscriptions.push(this.viewSettings.mapSymbolScaleState.pipe(distinctUntilChanged()).subscribe(factor => {
+            this.mapSymbolScale.setScale(factor);
+            this.interactionOutline.symbolScale = factor;
+            this.tileOverlay.scheduleUpdate();
+            this.updateNavigationPivotOverlay();
+            this.requestRender("Map symbol scale changed");
+        }));
+        this.subscriptions.push(combineLatest([
+            this.inspectionSelection.geometryPreview,
+            this.inspectionSelection.hoverIdsTopic,
+            this.stateService.observe(() => this.viewSettings.showOccludedVerticesState.getValue(this._viewIndex))
+        ]).subscribe(([geometry, hovered, seeThrough]) => {
+            if (this.gpu.scene && this.gpu.scene.showOccludedVertices !== seeThrough) {
+                this.gpu.scene.showOccludedVertices = seeThrough;
+                this.requestRender("Vertex occlusion changed");
+            }
+            const vertex = hovered[0]?.vertexPosition;
+            const positions = geometry?.length ? geometry : vertex && new Float64Array(vertex);
+            if (!positions) {
+                this.layerRegistry.remove(VERTEX_HOVER_LAYER_ID);
+                return;
+            }
+            const layer = vertexHoverLayer(positions, !geometry?.length, this.sceneMode === SceneMode.SCENE2D, seeThrough);
+            this.layerRegistry.upsert(VERTEX_HOVER_LAYER_ID, layer, 10000);
+        }));
+
+        this.subscriptions.push(this.viewSettings.viewScaleState.subscribe(this.viewId, () => this.updateMapScale()));
+        this.subscriptions.push(this.mapViewState.drawingChanged.subscribe(() => {
+            this.updateDrawingInteraction(); this.updateDrawingHandles();
+        }));
+        this.updateDrawingInteraction();
         this.subscriptions.push(this.mapViewState.clearLocationHighlightTopic.subscribe(index => {
             if (index === this._viewIndex) {
                 this.locationOverlay.stopLocationAreaHighlight();
@@ -1451,23 +1233,11 @@ export abstract class DeckMapView implements IRenderView {
             })
         );
 
-        this.subscriptions.push(
-            this.viewSettings.backgroundState.pipe(this._viewIndex).subscribe(() => {
-                this.updateBackgroundLayer();
-            })
-        );
-
-        this.subscriptions.push(
-            this.viewSettings.mode2dState.pipe(this._viewIndex).subscribe(() => {
-                this.updateBackgroundLayer();
-            })
-        );
-
-        this.subscriptions.push(
-            this.configService.config$.subscribe(() => {
-                this.updateBackgroundLayer();
-            })
-        );
+        this.subscriptions.push(merge(
+            this.viewSettings.backgroundState.pipe(this._viewIndex),
+            this.viewSettings.mode2dState.pipe(this._viewIndex),
+            this.configService.config$
+        ).subscribe(() => this.updateBackgroundLayer()));
 
         this.subscriptions.push(
             this.viewSettings.mapZoomStepState.pipe(distinctUntilChanged()).subscribe(() => {
@@ -1497,46 +1267,24 @@ export abstract class DeckMapView implements IRenderView {
             })
         );
 
+        const gridPaint = this.stateService.observe(() => [
+            this.viewSettings.viewTileGridColorState.getValue(this.viewId),
+            this.viewSettings.viewTileGridOpacityState.getValue(this.viewId)
+        ] as const, deepEquals);
+        this.subscriptions.push(merge(
+            this.viewSettings.viewTileBordersState.pipe(this._viewIndex, distinctUntilChanged()),
+            this.viewSettings.viewTileGridModeState.pipe(this._viewIndex, distinctUntilChanged()),
+            this.viewSettings.viewTileGridLevelState.pipe(this._viewIndex, distinctUntilChanged()),
+            this.viewSettings.viewTileGridAutoLevelState.pipe(this._viewIndex, distinctUntilChanged()),
+            gridPaint,
+            this.layerState.layerVisibilityState.pipe(this._viewIndex),
+            this.layerState.layerZoomLevelState.pipe(this._viewIndex),
+            this.mapInfo.maps$
+        ).subscribe(() => this.tileOverlay.scheduleUpdate()));
         this.subscriptions.push(
-            this.viewSettings.viewTileBordersState
-                .pipe(this._viewIndex, distinctUntilChanged())
-                .subscribe(() => this.tileOverlay.scheduleUpdate())
-        );
-        this.subscriptions.push(
-            this.viewSettings.viewTileGridModeState
-                .pipe(this._viewIndex, distinctUntilChanged())
-                .subscribe(() => this.tileOverlay.scheduleUpdate())
-        );
-        this.subscriptions.push(
-            this.viewSettings.viewTileGridLevelState
-                .pipe(this._viewIndex, distinctUntilChanged())
-                .subscribe(() => this.tileOverlay.scheduleUpdate())
-        );
-        this.subscriptions.push(
-            this.viewSettings.viewTileGridAutoLevelState
-                .pipe(this._viewIndex, distinctUntilChanged())
-                .subscribe(() => this.tileOverlay.scheduleUpdate())
-        );
-        this.subscriptions.push(
-            this.stateService.observe(() => [
-                this.viewSettings.viewTileGridColorState.getValue(this.viewId),
-                this.viewSettings.viewTileGridOpacityState.getValue(this.viewId)
-            ] as const, deepEquals).subscribe(([color, opacity]) => {
-                this.tileOverlay.scheduleUpdate();
-            })
-        );
-        this.subscriptions.push(
-            this.layerState.layerVisibilityState
-                .pipe(this._viewIndex)
-                .subscribe(() => this.tileOverlay.scheduleUpdate())
-        );
-        this.subscriptions.push(
-            this.layerState.layerZoomLevelState
-                .pipe(this._viewIndex)
-                .subscribe(() => this.tileOverlay.scheduleUpdate())
-        );
-        this.subscriptions.push(
-            this.mapInfo.maps$.subscribe(() => this.tileOverlay.scheduleUpdate())
+            this.mapInfo.dataSourceInfoChanged.subscribe(mapIds => this.extentOverlay.invalidateMaps(mapIds)),
+            merge(this.mapInfo.layerStateChanged, this.mapViewState.viewStateChanged, this.mapInfo.maps$,
+                gridPaint).subscribe(() => this.extentOverlay.scheduleUpdate())
         );
         this.subscriptions.push(
             this.layerController.occupancyChanged.subscribe(() =>
@@ -1554,12 +1302,17 @@ export abstract class DeckMapView implements IRenderView {
                 }
                 this.locationOverlay.stopLocationAreaHighlight();
                 this.locationOverlay.stopLocationLabel();
-                this.prepareForNavigation();
-                const alt = value.z ?? this.zoomToAltitude(this.viewState.zoom, value.y);
+                this.canvasLayout.prepareForNavigation();
+                // Deck aims at a coordinate on the target plane. Elevating only the
+                // camera leaves the ground under a tall landmark at screen centre.
+                const feature = "viewingDistance" in value;
+                const alt = feature ? value.viewingDistance : value.z ?? zoomToAltitude(this.viewState.zoom, value.y, this.getViewportHeightPixels());
+                const elevation = feature && !this.useOrthographicProjection ? value.targetHeight : 0;
                 this.viewSettings.setView(
                     this._viewIndex,
                     Cartographic.fromDegrees(value.x, value.y, alt),
-                    this.viewSettings.getCameraOrientation(this._viewIndex)
+                    this.viewSettings.getCameraOrientation(this._viewIndex),
+                    [0, 0, elevation]
                 );
             })
         );
@@ -1580,21 +1333,14 @@ export abstract class DeckMapView implements IRenderView {
                 }
                 this.locationOverlay.stopLocationAreaHighlight();
                 this.locationOverlay.stopLocationLabel();
-                this.prepareForNavigation();
+                this.canvasLayout.prepareForNavigation();
                 this.exitFirstPersonView();
-                const centerLon = (value.rectangle.west + value.rectangle.east) / 2;
-                const centerLat = (value.rectangle.south + value.rectangle.north) / 2;
-                const maxSpan = Math.max(
-                    Math.abs(value.rectangle.east - value.rectangle.west),
-                    Math.abs(value.rectangle.north - value.rectangle.south)
-                );
-                const zoom = Math.max(0, Math.min(22, 8 - Math.log2(Math.max(1e-6, maxSpan))));
-                this.updateViewState({
-                    ...this.viewState,
-                    longitude: centerLon,
-                    latitude: centerLat,
-                    zoom
-                }, true, true);
+                const rect = this.getCanvasClientRect();
+                const fitted = fitLocationArea(value.rectangle, this.viewState, rect.width, rect.height, this.useOrthographicProjection, this.allowPitchAndBearing ? value.heightBounds : undefined);
+                if (!fitted) return;
+                this.clearNavigationPivots();
+                this.updateViewState({...this.viewState, ...fitted}, true, true);
+                this.pushViewStateToAppState();
                 this.locationOverlay.startJumpAreaHighlight(value.rectangle);
             })
         );
@@ -1607,6 +1353,7 @@ export abstract class DeckMapView implements IRenderView {
 
         this.updateLocationMarkerOverlay();
         this.tileOverlay.scheduleUpdate();
+        this.extentOverlay.scheduleUpdate();
         this.searchOverlay.scheduleUpdate();
     }
 
@@ -1642,21 +1389,18 @@ export abstract class DeckMapView implements IRenderView {
             this.flushPendingViewStatePush();
             this.scheduleViewportUpdate();
             this.tileOverlay.scheduleUpdate();
+            this.extentOverlay.scheduleUpdate();
             this.searchOverlay.scheduleUpdate();
         }
     }
 
     /** Displays only the live hover or actively locked feature pivot. */
     private updateNavigationPivotOverlay(): void {
-        const position = this.activeNavigationPivot
-            ?? this.hoverNavigationPivot;
-        const surfaceNormal = this.activeNavigationPivot
-            ? this.activeNavigationSurfaceNormal
-            : this.hoverNavigationSurfaceNormal;
-        const origin = this.activeNavigationPivot
-            ? this.activeNavigationOrigin
-            : this.hoverNavigationOrigin;
-        if (!this.allowPitchAndBearing || this.firstPersonSession || !position) {
+        const target = this.activeTarget ?? this.hoverTarget;
+        // An original vertex already marks its own position. Keep the physical pivot
+        // for navigation and show the reticle again when the user starts an orbit.
+        const vertexHover = !this.activeTarget && this.picking.hoveredFeatureIds.value[0]?.vertexPosition;
+        if (this.drawingCursor || !this.allowPitchAndBearing || this.firstPersonSession || !target || vertexHover) {
             this.navigationTargetOverlay?.clear();
             return;
         }
@@ -1666,51 +1410,37 @@ export abstract class DeckMapView implements IRenderView {
             return;
         }
         this.navigationTargetOverlay?.update(
-            {
-                position,
-                ...(surfaceNormal ? { surfaceNormal } : {}),
-                origin: origin ?? "unknown"
-            },
+            target,
             viewport,
-            this.activeNavigationPivot ? "active" : "hover"
+            this.activeTarget ? "active" : "hover",
+            this.viewSettings.mapSymbolScaleState.value
         );
     }
 
     /** Clears all transient navigation-pivot phases and removes their shared overlay. */
     private clearNavigationPivots(): void {
+        this.picking.releaseWheelAnchor();
         this.targetNavigationAdapter.reset(false);
-        this.hoverNavigationPivot = null;
-        this.hoverNavigationSurfaceNormal = null;
-        this.hoverNavigationOrigin = null;
-        this.activeNavigationPivot = null;
-        this.activeNavigationSurfaceNormal = null;
-        this.activeNavigationOrigin = null;
-        this.retainedNavigationPivot = null;
-        this.retainedNavigationSurfaceNormal = null;
-        this.retainedNavigationOrigin = null;
+        this.hoverTarget = null;
+        this.activeTarget = null;
+        this.retainedTarget = null;
         this.updateNavigationPivotOverlay();
     }
 
     /** Replaces the current hover candidate and refreshes the shared pivot overlay. */
     private setHoverNavigationPivot(target: NavigationVisualTarget | null): void {
-        this.hoverNavigationPivot = target?.position ?? null;
-        this.hoverNavigationSurfaceNormal = target?.surfaceNormal ?? null;
-        this.hoverNavigationOrigin = target?.origin ?? null;
+        this.hoverTarget = target;
         this.updateNavigationPivotOverlay();
     }
 
-    /** Resolves one fresh physical or forward-ground target at controller acquisition time. */
+    /** Resolve at the pointer or the center for pointerless commands. */
     private resolveControllerNavigationTarget(
         context: Readonly<InteractionTargetContext<WebMercatorViewport>>
     ): NavigationVisualTarget | null {
         const screenPosition: [number, number] = context.screenPosition
             ? [...context.screenPosition]
             : [context.viewport.width / 2, context.viewport.height / 2];
-        return this.picking.pickControllerNavigationTarget(context, screenPosition)
-            ?? this.picking.groundNavigationTarget(
-                { x: screenPosition[0], y: screenPosition[1] },
-                context.viewport
-            );
+        return this.picking.controllerTarget(context, screenPosition);
     }
 
     /** Tracks the frozen gesture pivot and retains successful targets for pointerless commands. */
@@ -1718,18 +1448,10 @@ export abstract class DeckMapView implements IRenderView {
         target: NavigationVisualTarget,
         active: boolean
     ): void {
-        const pivot = target.position;
-        const surfaceNormal = target.surfaceNormal ?? null;
-        const origin = target.origin ?? "unknown";
-        this.activeNavigationPivot = active ? [...pivot] : null;
-        this.activeNavigationSurfaceNormal = active ? surfaceNormal : null;
-        this.activeNavigationOrigin = active ? origin : null;
-        this.retainedNavigationPivot = [...pivot];
-        this.retainedNavigationSurfaceNormal = surfaceNormal;
-        this.retainedNavigationOrigin = origin;
-        this.hoverNavigationPivot = active ? null : [...pivot];
-        this.hoverNavigationSurfaceNormal = active ? null : surfaceNormal;
-        this.hoverNavigationOrigin = active ? null : origin;
+        const acquired: NavigationVisualTarget = {...target, position: [...target.position]};
+        this.activeTarget = active ? acquired : null;
+        this.retainedTarget = acquired;
+        this.hoverTarget = !active && this.picking.pointerInside ? acquired : null;
         this.updateNavigationPivotOverlay();
     }
 
@@ -1765,6 +1487,16 @@ export abstract class DeckMapView implements IRenderView {
             const cartographic = this.firstPersonSession
                 ? undefined
                 : this.pickCartographic(position);
+            const serial=++this.drawingMoveSerial;
+            void this.drawingPosition(position.x,position.y,false,undefined,point=>{
+                if(serial===this.drawingMoveSerial)this.mapViewState.drawingInput?.move(this.viewId,point,event.shiftKey);
+            }).catch(error=>this.drawingAcquisitionError(error));
+            // This viewer owns hover scheduling and disables Deck's built-in tooltip path.
+            // A native canvas title identifies coverage without another GPU readback.
+            if (event.currentTarget instanceof HTMLCanvasElement) {
+                event.currentTarget.title = cartographic && !event.buttons && !this.hoveredFeatureIds.value.length
+                    ? this.extentOverlay.label(cartographic.lon, cartographic.lat) ?? "" : "";
+            }
             if (cartographic) {
                 this.coordinatesService.mouseMoveCoordinates.next(
                     Cartographic.fromDegrees(cartographic.lon, cartographic.lat, cartographic.alt)
@@ -1776,6 +1508,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Handles primary-click drill inspection, marker placement, and background deselection. */
     private async onClick(info: PickingInfo, event: DeckGestureEventLike): Promise<void> {
+        if (this.drawingClickConsumed) return;
         if (environment.visualizationOnly) {
             return;
         }
@@ -1783,16 +1516,21 @@ export abstract class DeckMapView implements IRenderView {
         if (srcEvent && Number.isInteger(srcEvent.button) && srcEvent.button !== 0) {
             return;
         }
+        // Pointerdown owns focus. A delayed Deck click must not reclaim a former view.
+        if(this.viewSettings.focusedView!==this._viewIndex)return;
         // A background click also supersedes a foreign locate still in flight.
         const pickSerial = ++this.clickPickSerial;
-        this.viewSettings.focusedView = this._viewIndex;
         if (!info || !Number.isFinite(info.x) || !Number.isFinite(info.y)) {
             this.inspectionState.unsetUnlockedSelections();
             this.menuService.tileOutline.next(null);
             return;
         }
 
-        const screenPosition = { x: info.x, y: info.y };
+        const screenPosition={x:info.x,y:info.y};
+        const drawing=this.mapViewState.drawingInput?.configuration(this.viewId);
+        // Placement belongs to native pointerup. Deck may deliver a deferred click
+        // after Pause/Resume; replaying it here would add an extra position.
+        if(!srcEvent?.ctrlKey&&drawing?.placing)return;
         const deck = this.deck;
         // Selection arrays can change in place while foreign identity is being
         // resolved. Observe publication rather than comparing array identities.
@@ -1807,8 +1545,14 @@ export abstract class DeckMapView implements IRenderView {
         } finally {
             guard.unsubscribe();
         }
-        if (deck !== this.deck || pickSerial !== this.clickPickSerial || selectionChanged) return;
+        const currentDrawing=this.mapViewState.drawingInput?.configuration(this.viewId);
+        if (deck !== this.deck || pickSerial !== this.clickPickSerial || selectionChanged ||
+            drawing?.epoch!==currentDrawing?.epoch || drawing?.active!==currentDrawing?.active || drawing?.placing!==currentDrawing?.placing) return;
         const {featureIds, markerPosition: featurePosition} = picked;
+        // Segment editing uses the actual drawing-surface hit. Vector picks can
+        // identify a feature without providing a navigation-marker anchor.
+        const drawingPickPosition=featurePosition?featurePosition as DrawingPosition:undefined;
+        if(await this.mapViewState.drawingInput?.select?.(this.viewId,featureIds,drawingPickPosition)) return;
         const markerPosition = this.coordinatesService.state.marker ? featurePosition : null;
         const cartographic = markerPosition
             ? { lon: markerPosition[0], lat: markerPosition[1], alt: markerPosition[2] }
@@ -1820,17 +1564,22 @@ export abstract class DeckMapView implements IRenderView {
         }
 
         if (!featureIds.length) {
+            const extent = cartographic ? this.extentOverlay.hit(cartographic.lon, cartographic.lat) : null;
+            if (extent) {
+                this.mapViewState.moveToRectangleTopic.next({targetView: this._viewIndex, rectangle: extent});
+                return;
+            }
             this.inspectionState.unsetUnlockedSelections();
             this.menuService.tileOutline.next(null);
             return;
         }
 
-        this.inspectionSelection.inspectFeatureIds(featureIds, !!srcEvent?.ctrlKey);
+        this.inspectionSelection.inspectFeatureIds(featureIds, !!srcEvent?.ctrlKey, this.viewId);
     }
 
     /** Applies a sanitized camera state to deck and optionally refreshes viewport-dependent overlays. */
     private updateViewState(nextState: DeckCameraState, setDeckProps: boolean, updateViewport: boolean): void {
-        const sanitized = this.sanitizeViewState(nextState);
+        const sanitized = sanitizeViewState(nextState, this.viewState, this.allowPitchAndBearing);
         const cameraChanged =
             sanitized.longitude !== this.viewState.longitude
             || sanitized.latitude !== this.viewState.latitude
@@ -1839,11 +1588,11 @@ export abstract class DeckMapView implements IRenderView {
             || sanitized.bearing !== this.viewState.bearing
             || sanitized.position.some((value, index) =>
                 value !== this.viewState.position[index]);
+        this.viewState = sanitized;
         if (cameraChanged) {
             this.picking.cameraChanged();
         }
-        this.viewState = sanitized;
-        if (cameraChanged && this.activeNavigationPivot) {
+        if (cameraChanged && this.activeTarget) {
             this.updateNavigationPivotOverlay();
         }
         if (this.deck && setDeckProps) {
@@ -1856,13 +1605,9 @@ export abstract class DeckMapView implements IRenderView {
             this.updateBackgroundLayer();
             this.scheduleViewportUpdate();
             this.tileOverlay.scheduleUpdate();
+            this.extentOverlay.scheduleUpdate();
             this.searchOverlay.scheduleUpdate();
         }
-    }
-
-    /** Returns the controlled camera object that belongs to the currently installed deck view. */
-    private activeDeckViewState(): DeckCameraState | DeckFirstPersonCameraState {
-        return this.firstPersonSession?.viewState ?? this.viewState;
     }
 
     /** Swaps the view/controller pair on the existing Deck instance without rebuilding scene layers. */
@@ -1997,7 +1742,7 @@ export abstract class DeckMapView implements IRenderView {
             destination: {
                 lon: state.longitude,
                 lat: state.latitude,
-                alt: this.zoomToAltitude(state.zoom, state.latitude)
+                alt: zoomToAltitude(state.zoom, state.latitude, this.getViewportHeightPixels())
             },
             orientation: {
                 heading: GeoMath.toRadians(state.bearing),
@@ -2049,7 +1794,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Converts a settled target-relative camera into its equivalent ground-centered state. */
     private groundCenteredViewState(state: DeckCameraState): DeckCameraState {
-        const size = this.lastCanvasCssSize;
+        const size = this.canvasLayout.cssSize;
         return size
             ? viewStateWithGroundCenter(
                 state,
@@ -2058,30 +1803,6 @@ export abstract class DeckMapView implements IRenderView {
                 this.useOrthographicProjection
             )
             : state;
-    }
-
-    /** Clamps and normalizes the deck camera state before it becomes authoritative. */
-    private sanitizeViewState(next: DeckCameraState): DeckCameraState {
-        const longitude = Number.isFinite(next.longitude) ? next.longitude : this.viewState.longitude;
-        const latitude = Number.isFinite(next.latitude) ? next.latitude : this.viewState.latitude;
-        const zoom = Number.isFinite(next.zoom) ? next.zoom : this.viewState.zoom;
-        const pitch = Number.isFinite(next.pitch) ? next.pitch : this.viewState.pitch;
-        const bearing = Number.isFinite(next.bearing) ? next.bearing : this.viewState.bearing;
-        const maxPitch = Number.isFinite(next.maxPitch) ? next.maxPitch : this.viewState.maxPitch;
-        const position = next.position?.length === 3 && next.position.every(Number.isFinite)
-            ? [...next.position] as [number, number, number]
-            : [...this.viewState.position] as [number, number, number];
-        return {
-            longitude: this.normalizeLongitude(longitude),
-            latitude: Math.max(-85.05113, Math.min(85.05113, latitude)),
-            zoom: Math.max(DeckMapView.MIN_MAP_ZOOM, Math.min(DeckMapView.MAX_MAP_ZOOM, zoom)),
-            minZoom: DeckMapView.MIN_MAP_ZOOM,
-            maxZoom: DeckMapView.MAX_MAP_ZOOM,
-            pitch: this.allowPitchAndBearing ? Math.max(0, Math.min(maxPitch, pitch)) : 0,
-            bearing: this.allowPitchAndBearing ? this.normalizeDegrees(bearing) : 0,
-            maxPitch: this.allowPitchAndBearing ? Math.max(0, maxPitch) : 0,
-            position
-        };
     }
 
     /** Creates a `WebMercatorViewport` for the current canvas and controlled deck camera state. */
@@ -2127,7 +1848,7 @@ export abstract class DeckMapView implements IRenderView {
         if (!this.deck) return null;
         const viewIndex = this._viewIndex;
         return {
-            layers: this.featureSearchService.getSearchResultOverlayLayers()
+            layers: this.featureSearchService.getSearchResultOverlayLayers(viewIndex)
                 .filter(layer => featureSearchVisibleInView(layer, viewIndex)),
             markerAtlas: () => this.featureSearchService.markerGraphics(),
             showsTile: (mapId, layerId, tileId) =>
@@ -2137,6 +1858,208 @@ export abstract class DeckMapView implements IRenderView {
             densityTargetLevel: (maxVisibleLevel, maxVisibleTiles) =>
                 this.mapViewState.searchResultDensityTargetLevel(viewIndex, maxVisibleLevel, maxVisibleTiles)
         };
+    }
+
+    /** Sample ground distance at the scale bar, clear of the mirrored navigation column. */
+    private updateMapScale(): void {
+        // A resize frame can run before Deck creates its view manager. The
+        // initial scale subscription samples again when the device is ready.
+        if (!this.deck?.isInitialized) return;
+        const viewport = this.deck.getViewports()[0];
+        if (!viewport || !this.viewSettings.viewScaleState.getValue(this.viewId) || this.firstPersonSession) {
+            this.mapScale.set(undefined);
+            return;
+        }
+        const mirrored = this.viewSettings.viewIds.length > 1 && this.viewSettings.viewIds[0] === this.viewId;
+        const bounds=this.deckContainer?.getBoundingClientRect();
+        const control=document.querySelector(`.view-ui-container[data-view-index="${this._viewIndex}"] .scene-mode-toggle`)?.getBoundingClientRect();
+        const edge=bounds&&control?(mirrored?control.right-bounds.left:control.left-bounds.left):(mirrored?80:viewport.width-80);
+        const x=Math.max(0,Math.min(viewport.width-100,mirrored?edge+15:edge-115));
+        const y=bounds&&control?Math.min(viewport.height-1,control.bottom-bounds.top-6):viewport.height-10;
+        const start = viewport.unproject([x, y], {targetZ: 0}), end = viewport.unproject([x + 100, y], {targetZ: 0});
+        if ([...start, ...end].some(value => !Number.isFinite(value)) || Math.abs(start[1]) > 85.05113 || Math.abs(end[1]) > 85.05113) {
+            this.mapScale.set(undefined);
+            return;
+        }
+        // Deck unprojects into the visible world copy, which can extend past ±180°.
+        // Normalize only the distance samples so the camera stays on that copy.
+        const length = coreLib.drawingDistance(
+            normalizeLongitude(start[0]), start[1], normalizeLongitude(end[0]), end[1]);
+        if (!(length > 0)) return;
+        const power = 10 ** Math.floor(Math.log10(length)), ratio = length / power;
+        const meters = (ratio >= 5 ? 5 : ratio >= 2 ? 2 : 1) * power;
+        this.mapScale.set({width: 100 * meters / length, meters});
+    }
+
+    // Canvas listeners can outlive the view manager during startup or disposal.
+    // Deck asserts on getViewports() in either state.
+    private drawingViewport() {
+        return this.deck?.isInitialized ? this.deck.getViewports()[0] : undefined;
+    }
+
+    /** Drawing and hit testing use the same visible controls and projected grip anchors. */
+    private visibleDrawingHandles() {
+        const viewport = this.drawingViewport();
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        const data: DrawingHandle[] = [];
+        const grips: {handle: DrawingHandle; position: DrawingPosition}[] = [];
+        if (viewport && config) for (const handle of config.handles) {
+            const position = this.drawingDisplayPosition(handle.position);
+            const [x, y] = viewport.project(position as number[]);
+            if (x < 0 || y < 0 || x > viewport.width || y > viewport.height) continue;
+            data.push(handle);
+            if (config.heightHandles && (!handle.kind || handle.kind === 'vertex' || handle.kind === 'annotation')) {
+                const anchor = drawingHeightHandle(viewport, position);
+                if (anchor) grips.push({handle, position: anchor});
+            }
+            if (data.length === 10000) break;
+        }
+        return {data, grips};
+    }
+
+    private drawingHandle(x: number, y: number): DrawingHandle | undefined {
+        const viewport = this.drawingViewport();
+        if (!viewport) return;
+        const {data, grips} = this.visibleDrawingHandles();
+        let best: DrawingHandle | undefined, distance = 10;
+        const test = (handle: DrawingHandle, position: DrawingPosition, height = false) => {
+            const pixel = viewport.project(position as number[]);
+            const d = Math.hypot(pixel[0] - x, pixel[1] - y);
+            if (d < distance) {
+                best = height ? {...handle, kind: 'height'} : handle;
+                distance = d;
+            }
+        };
+        for (const handle of data) test(handle, this.drawingDisplayPosition(handle.position));
+        for (const grip of grips) test(grip.handle, grip.position, true);
+        return best;
+    }
+    private snappedDrawing?: GeometrySnapCandidate;
+    /** One acquisition path governs eligible positions, line interiors and physical surfaces. */
+    private drawingAcquisitionError(error:unknown):void{this.mapViewState.drawingInput?.diagnostic?.(String(error));}
+    /** Hover coalesces; clicks and releases retain their own coordinates and source query. */
+    private drawingPosition(x:number,y:number,accepted=false,handle?:DrawingHandle,apply?:(point:DrawingPosition|undefined)=>void):Promise<DrawingPosition|undefined>{
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        // A visible handle can capture a click while the drawing tool is inactive.
+        // Its release still needs to finish the selection, without a new snap query.
+        if (!config || !(config.active || (accepted && config.capturing))) return Promise.resolve(undefined);
+        const epoch = this.drawingAcquisitionEpoch, inputEpoch = config.epoch;
+        const deck = this.deck;
+        const camera = this.drawingViewport()?.viewProjectionMatrix.join(',');
+        if (!camera) return Promise.resolve(undefined);
+        const current=()=>epoch===this.drawingAcquisitionEpoch&&inputEpoch===this.mapViewState.drawingInput?.configuration(this.viewId)?.epoch&&
+            deck === this.deck && camera === this.drawingViewport()?.viewProjectionMatrix.join(',');
+        return this.drawingAcquisition.request(async()=>{
+            if(!current())return undefined;
+            const position=await this.acquireDrawingPosition(x,y,handle,current);
+            if(!current())return undefined;
+            apply?.(position);return position;
+        },accepted);
+    }
+    private async acquireDrawingPosition(x:number,y:number,handle:DrawingHandle|undefined,current:()=>boolean):Promise<DrawingPosition|undefined>{
+        const config=this.mapViewState.drawingInput?.configuration(this.viewId),deck=this.deck;
+        if(!config?.active||!deck)return undefined;
+        const viewport = this.drawingViewport();
+        if (!viewport) return undefined;
+        const hint=(message:string)=>this.mapViewState.drawingInput?.placementHint?.(message);
+        if(config.heightDrag&&this.drawingHeightStart){
+            const result=drawingHeightPosition(viewport,[x,y],this.drawingHeightStart,config.heightDrag);
+            hint(result?'Adjusting vertex height':'Height axis unavailable — edit altitude in the vertex popover');return result;
+        }
+        const eligibleHandle=handle?!['curve','segment','height'].includes(handle.kind??'vertex'):config.snapEligible;
+        let best:GeometrySnapCandidate|undefined;
+        if(config.snap&&eligibleHandle&&this.gpu.scene){
+            const result = await this.picking.pickGeometry([x,y], {
+                radius: config.tolerance, flattenZ: !this.allowPitchAndBearing,
+                previousKey: this.snappedDrawing?.key, current,
+                accept: targets => !targets.some(target => {
+                    const mapId = coreLib.parseMapPartitionKey(target.mapTileKey)[0];
+                    return mapId === config.previewMapId || config.excludeEditedObject &&
+                        mapId === config.excludeMapId && target.featureId?.split(':')[0] === config.excludeFeatureId;
+                })
+            });
+            if (!current() || result.cancelled) return undefined;
+            best = result.candidate;
+            this.mapViewState.drawingInput?.diagnostic?.(result.limited ?
+                'Snapping reached its geometry limit. Zoom closer or use the coordinate helper.' : '');
+        }
+        this.snappedDrawing=best;this.updateDrawingHandles();
+        this.mapViewState.drawingInput?.snapTarget?.(best?best.key.endsWith(':cloud')?'Point cloud':best.key.endsWith(':surface')?'Surface':/:v\d+$/.test(best.key)?'Vertex':'Line':'');
+        if(best){hint('Map geometry');return this.allowPitchAndBearing?best.position:[best.position[0],best.position[1]];}
+        const height=this.allowPitchAndBearing?(handle?.position[2]??config.fallbackHeight):0;
+        const point=viewport.unproject([x,y],{targetZ:height});
+        const common=viewport.projectPosition(point);
+        if(point.some(value=>!Number.isFinite(value))||Math.abs(point[1])>85.0511287798066||!closestVisibleProjectedSegmentPoint(viewport.pixelProjectionMatrix,common,common,[x,y])){hint('Position is outside the visible map');return undefined;}
+        hint('');return[point[0],point[1],height];
+    }
+    private drawingDisplayPosition(position:DrawingPosition):DrawingPosition { return this.allowPitchAndBearing ? position : [position[0],position[1],0]; }
+    private updateDrawingHandles(): void {
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        const {data: handles, grips} = this.visibleDrawingHandles();
+        const data = handles.map(handle => ({...handle, position: this.drawingDisplayPosition(handle.position)}));
+        if (this.snappedDrawing) data.push({path:'snap',position:this.snappedDrawing.position});
+        const guides: {path: DrawingPosition[]}[] = grips.map(({handle, position}) => ({path: [handle.position, position]}));
+        // Preserve the same CSS-pixel size as the hit area at every pitch and elevation.
+        const extensions = [new ScreenSpaceSizeExtension()];
+        const arrow = {
+            url: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 1 4 9H10V15H4L12 23 20 15H14V9H20Z" fill="#0877b8" stroke="white" stroke-width="1.5" stroke-linejoin="round"/></svg>'),
+            width: 24, height: 24
+        };
+        this.layerRegistry.upsert('drawing-height-handles', new IconLayer({
+            id: 'drawing-height-handles', data: grips, getPosition: item => item.position,
+            getIcon: () => arrow, getSize: 22, sizeUnits: 'pixels', billboard: true, extensions,
+            pickable: false, parameters: {depthWriteEnabled: false}
+        }), 4500);
+        for (const handle of config?.handles ?? []) {
+            if(handle.kind!=='curve'||!handle.endpoints)continue;
+            const endpoint=handle.endpoints[Number(handle.path.split('/').at(-1))===0?0:1];
+            guides.push({path:[this.drawingDisplayPosition(endpoint),this.drawingDisplayPosition(handle.position)]});
+        }
+        this.layerRegistry.upsert('drawing-guides', new PathLayer({id:'drawing-guides',data:guides,getPath:item=>item.path,getColor:[100,150,230,140],getWidth:1,widthUnits:'pixels',billboard:true,pickable:false}),4499);
+        // A nine-pixel diamond is three times the bundled drawing line width;
+        // hit testing retains a larger ten-pixel radius for comfortable selection.
+        this.layerRegistry.upsert('drawing-segment-handles', new IconLayer({id:'drawing-segment-handles',data:data.filter(item=>item.kind==='segment'),
+            getPosition:item=>item.position, getIcon:()=>({url:'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M12 1 23 12 12 23 1 12Z" fill="white" stroke="#1e64e6" stroke-width="3"/></svg>'),width:24,height:24}),
+            getSize:item=>item.focused?14:item.selected?12:9,sizeUnits:'pixels',billboard:true,extensions,pickable:false,parameters:{depthWriteEnabled:false}}),4500);
+        this.layerRegistry.upsert('drawing-handles', new ScatterplotLayer({id: 'drawing-handles', data:data.filter(item=>item.kind!=='segment'), billboard:true, extensions,
+            getPosition: (item: {position: DrawingPosition}) => item.position as [number, number, number],
+            getRadius:item=>item.focused?8:item.selected?6:5, radiusUnits: 'pixels', getFillColor: item=>item.focused?[255,185,40,255]:item.selected?[30,100,230,255]:[255,255,255,255], getLineColor: [30,100,230,255],
+            stroked: true, getLineWidth: 2, lineWidthUnits: 'pixels', pickable: false, parameters: {depthWriteEnabled: false}}), 4500);
+    }
+
+    /** Apply tool ownership immediately, including for a stationary pointer or late inspection pick. */
+    private updateDrawingInteraction(): void {
+        const config = this.mapViewState.drawingInput?.configuration(this.viewId);
+        const cursor = config?.active ? config.cursor ?? 'crosshair' : undefined;
+        if (!config?.capturing && this.drawingPointer !== undefined) {
+            const id = this.drawingPointer, canvas = this.deck?.getCanvas();
+            this.drawingPointer = undefined;
+            this.drawingClickConsumed=true;this.drawingClickStart=undefined;this.drawingHeightStart=undefined;
+            if (canvas?.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+        }
+        if (cursor === this.drawingCursor) return;
+        this.drawingCursor = cursor;
+        ++this.clickPickSerial;
+        if(!config?.capturing)this.drawingClickStart = undefined;
+        this.snappedDrawing = undefined;
+        this.picking.setToolCursor(cursor);
+        this.updateNavigationPivotOverlay();
+    }
+
+    /** Resolve enabled readable layers at their effective display/discovery levels. */
+    private spatialExtentFrame(): SpatialExtentFrame | null {
+        const viewport = this.deck ? this.computeViewport() : null;
+        if (!viewport) return null;
+        const layers: SpatialExtentFrame["layers"] = [];
+        for (const layer of this.mapInfo.mapgetLayers()) {
+            if (!layer.info.canRead || !this.mapInfo.spatialExtentSettings(this._viewIndex, layer.mapId).showSpatialExtent ||
+                !this.mapInfo.maps.getMapLayerVisibility(this._viewIndex, layer.mapId, layer.layerId)) continue;
+            const level = layer.partitionKind === "object" ? layer.tileAssociationLevel :
+                this.mapViewState.getEffectiveMapLayerLevel(this._viewIndex, layer.mapId, layer.layerId);
+            if (level !== null && Number.isFinite(level)) layers.push({mapId: layer.mapId, layerId: layer.layerId,
+                level, revision: this.mapInfo.mapMetadataGeneration(layer.mapId)});
+        }
+        return {viewport, layers};
     }
 
     /** Resolve visibility and configuration once at the renderer's application boundary. */
@@ -2159,7 +2082,8 @@ export abstract class DeckMapView implements IRenderView {
             autoLevel: this.mapInfo.maps.getViewTileGridAutoLevel(this._viewIndex),
             lineColor: tileGridRgba(this.mapInfo.maps.getViewTileGridColor(this._viewIndex),
                 this.mapInfo.maps.getViewTileGridOpacity(this._viewIndex)),
-            altitude: this.zoomToAltitude(this.viewState.zoom, 0),
+            symbolScale: this.viewSettings.mapSymbolScaleState.value,
+            altitude: zoomToAltitude(this.viewState.zoom, 0, this.getViewportHeightPixels()),
             tileLimit: this.tileLimitPerView()
         };
     }
@@ -2219,7 +2143,7 @@ export abstract class DeckMapView implements IRenderView {
         if (!this.locationState.locationBoundariesEnabled) return;
         this.locationOverlay.stopLocationAreaHighlight();
         this.locationOverlay.stopLocationLabel();
-        this.prepareForNavigation();
+        this.canvasLayout.prepareForNavigation();
         this.exitFirstPersonView();
         const rect = this.getCanvasClientRect();
         const fitted = fitLocationArea(area.rectangle, this.viewState, rect.width, rect.height, this.useOrthographicProjection);
@@ -2236,55 +2160,6 @@ export abstract class DeckMapView implements IRenderView {
             && pixel[0] >= 0 && pixel[0] <= rect.width && pixel[1] >= 0 && pixel[1] <= rect.height
             ? representative : [this.viewState.longitude, this.viewState.latitude];
         this.startLocationLabel({ x: anchor[0], y: anchor[1], label: area.label });
-    }
-
-    /** Normalizes longitude into the conventional [-180, 180] range. */
-    private normalizeLongitude(lon: number): number {
-        return ((lon + 180) % 360 + 360) % 360 - 180;
-    }
-
-    /** Normalizes an angle to [0, 360). */
-    private normalizeDegrees(value: number): number {
-        return (value % 360 + 360) % 360;
-    }
-
-    /** Estimates deck zoom from altitude using the current latitude and an assumed vertical FOV. */
-    private altitudeToZoom(altitude: number, latitude: number): number {
-        const safeAltitude = Math.max(1, altitude);
-        const viewportHeight = this.getViewportHeightPixels();
-        const latitudeCos = Math.max(0.01, Math.cos(GeoMath.toRadians(latitude)));
-        const visibleHeightMeters = 2 * safeAltitude * Math.tan(DeckMapView.ASSUMED_VERTICAL_FOV_RADIANS / 2);
-        const metersPerPixel = Math.max(1e-6, visibleHeightMeters / viewportHeight);
-        const worldMetersAtLatitude = latitudeCos * 2 * Math.PI * DeckMapView.EARTH_RADIUS_METERS;
-        return Math.max(
-            DeckMapView.MIN_MAP_ZOOM,
-            Math.min(
-                DeckMapView.MAX_MAP_ZOOM,
-                Math.log2(worldMetersAtLatitude / (DeckMapView.WEB_MERCATOR_TILE_SIZE * metersPerPixel))
-            )
-        );
-    }
-
-    /** Estimates altitude from zoom using the current latitude and an assumed vertical FOV. */
-    private zoomToAltitude(zoom: number, latitude: number = this.viewState.latitude): number {
-        const viewportHeight = this.getViewportHeightPixels();
-        const metersPerPixel = this.metersPerPixelAtZoom(zoom, latitude);
-        const visibleHeightMeters = metersPerPixel * viewportHeight;
-        const altitude =
-            visibleHeightMeters / (2 * Math.tan(DeckMapView.ASSUMED_VERTICAL_FOV_RADIANS / 2));
-        return Math.max(1, altitude);
-    }
-
-    /** Estimate the horizontal world-space size represented by one screen pixel. */
-    private metersPerPixelAtZoom(zoom: number, latitude: number): number {
-        const latitudeCos = Math.max(
-            0.01,
-            Math.cos(GeoMath.toRadians(latitude))
-        );
-        const worldMetersAtLatitude = latitudeCos * 2 * Math.PI *
-            DeckMapView.EARTH_RADIUS_METERS;
-        return worldMetersAtLatitude /
-            (DeckMapView.WEB_MERCATOR_TILE_SIZE * Math.pow(2, zoom));
     }
 
     /** Returns the current viewport height in pixels, with DOM-based fallbacks during initialization. */
@@ -2311,23 +2186,21 @@ export abstract class DeckMapView implements IRenderView {
         if (!viewport) {
             return null;
         }
-        if (this.retainedNavigationPivot) {
+        if (this.retainedTarget) {
             const localPivot: NavigationAnchor = [
-                longitudeInNearestWorld(this.retainedNavigationPivot[0], viewport.longitude),
-                this.retainedNavigationPivot[1],
-                this.retainedNavigationPivot[2]
+                longitudeInNearestWorld(this.retainedTarget.position[0], viewport.longitude),
+                this.retainedTarget.position[1],
+                this.retainedTarget.position[2]
             ];
             const projected = viewport.project(localPivot);
             if (isNavigationAnchorUsable(viewport, localPivot, true)) {
                 return {
                     pivot: localPivot,
                     pixel: [projected[0], projected[1]],
-                    origin: this.retainedNavigationOrigin ?? "unknown"
+                    origin: this.retainedTarget.origin ?? "unknown"
                 };
             }
-            this.retainedNavigationPivot = null;
-            this.retainedNavigationSurfaceNormal = null;
-            this.retainedNavigationOrigin = null;
+            this.retainedTarget = null;
         }
         const centerPixel: [number, number] = [viewport.width / 2, viewport.height / 2];
         const centerFeature = this.pickNavigationTarget({ x: centerPixel[0], y: centerPixel[1] });
@@ -2355,7 +2228,7 @@ export abstract class DeckMapView implements IRenderView {
         nextState: DeckCameraState,
         pixelOffset: [number, number] = [0, 0]
     ): void {
-        const sanitizedNext = this.sanitizeViewState(nextState);
+        const sanitizedNext = sanitizeViewState(nextState, this.viewState, this.allowPitchAndBearing);
         const anchor = this.commandNavigationAnchor();
         let anchoredState = sanitizedNext;
         if (anchor) {
@@ -2392,7 +2265,7 @@ export abstract class DeckMapView implements IRenderView {
 
     /** Returns whether a semantic target is an actual rendered feature rather than ground. */
     private isFeatureNavigationOrigin(origin: NavigationTargetOrigin | undefined): boolean {
-        return origin === "feature" || origin === "path" || origin === "gltf-proxy";
+        return origin === "feature";
     }
 
     /** Samples the current feature clearance once when deck.gl acquires a target session. */

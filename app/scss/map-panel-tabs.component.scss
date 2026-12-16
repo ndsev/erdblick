@@ -1,3 +1,12 @@
+.maps-views {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--maps-bar-height);
+  container-type: size;
+}
+
 .map-tab {
   .grid-controls {
     gap: 1em;
@@ -50,24 +59,49 @@
     }
   }
 
-  .p-accordionheader {
-    padding: 0.25em !important;
+  // Keep the headers and bodies in one scroll context. A panel wrapper
+  // with a box would release its sticky header at the end of its own tree.
+  display: contents;
 
-    .maps-header {
+  .maps-header {
+    position: sticky;
+    // In a split layout each view has a slot at either edge. Leave enough
+    // space for the tree even when restoring many views on a short screen.
+    --slot: min(var(--maps-bar-height), max(0px, (100cqh - 2 * var(--maps-bar-height)) / var(--view-count)));
+    top: calc(var(--view-index) * var(--slot));
+    bottom: calc((var(--view-count) - var(--view-index) - 1) * var(--slot));
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    height: var(--maps-bar-height);
+    padding-inline: 0.5rem;
+    background: var(--maps-toolbar-background);
+    gap: 0.5rem;
+
+    .maps-view-title, .maps-view-toggle, .maps-config {
       display: flex;
-      flex-direction: row;
       align-items: center;
-      justify-content: space-between;
-      width: 100%;
+      gap: 0.25em;
+    }
 
-      & > div {
-        display: flex;
-        flex-direction: row;
-        gap: 0.25em;
-        align-items: center
-      }
+    .maps-view-title, .maps-view-toggle {
+      color: inherit;
+      background: none;
+      border: none;
+      cursor: pointer;
+      height: 100%;
+      padding: 0;
+      font: inherit;
+    }
+
+    .maps-view-toggle { padding-inline: 0.25rem; }
+    .maps-view-title {
+      flex: 1;
+      font-weight: bold;
 
       .p-tag {
+        font-weight: inherit;
         width: 5.5em;
         justify-content: flex-start;
 
@@ -84,11 +118,44 @@
       width: 1.75em !important;
       height: 1.75em !important;
     }
+
+    map-display-options {
+      display: inline-flex;
+
+      button {
+        padding: 0;
+        border-radius: 0;
+      }
+
+      button + button {
+        border-inline-start: 1px solid var(--p-content-background);
+      }
+
+      button:focus-visible { z-index: 1; }
+
+      .map-display-toggle:first-of-type {
+        border-start-start-radius: var(--p-button-border-radius);
+        border-end-start-radius: var(--p-button-border-radius);
+      }
+
+      .material-symbols-outlined { font-size: 1.2em; }
+
+      .map-display-chevron {
+        width: 1.5em !important;
+        display: grid;
+        place-items: center;
+        border-start-end-radius: var(--p-button-border-radius);
+        border-end-end-radius: var(--p-button-border-radius);
+        svg { display: block; width: 0.75em; height: 0.75em; }
+      }
+    }
   }
 
-  .p-accordioncontent-content {
-    padding: 0 !important;
-    font-size: 0.9em
+  .map-view-content { font-size: 0.9em; }
+
+  // Let a short last tree scroll up under the pinned titles.
+  &:last-child:not(:only-child) .map-view-content:not(:empty) {
+    min-height: calc(100cqh - var(--view-count) * var(--maps-bar-height));
   }
 
   .maps-container {
@@ -125,76 +192,44 @@
     padding-top: 0;
   }
 
-  .p-tree-node-content:has(.map-option-row.style-option-group-highlight) {
-    background: var(--p-highlight-background);
+  // PrimeNG renders the heading and each option as siblings. Join them into
+  // one continuous surface, ending at the next sheet or the end of the layer.
+  .p-tree-node-content:has(.style-preset-row, .map-option-row) {
+    // Hide the tree's reserved leaf toggle. The sheet supplies its own
+    // expand button at the layer checkbox, with its options directly below.
+    > .p-tree-node-toggle-button { display: none; }
+    margin-inline-start: calc(var(--maps-tree-toggle-size) + var(--p-tree-node-gap));
+    background: color-mix(in srgb, #8962ca 12%, transparent);
+    border-radius: 0;
   }
 
-  .map-option-row {
-    align-items: center;
-    display: flex;
-    min-width: 0;
-    width: 100%;
+  .p-tree-node-content:has(.style-preset-row) {
+    margin-top: 0.2rem;
+    border-start-start-radius: 0.4rem;
+    border-start-end-radius: 0.4rem;
+  }
 
-    .checkbox-entry {
-      flex: 1 1 auto;
-    }
-
-    .style-option-edit-button {
-      display: none;
-      flex: 0 0 auto;
-
-      .p-button {
-        height: 1.45rem;
-        padding: 0;
-        width: 1.45rem;
-      }
-
-      .material-symbols-outlined {
-        font-size: 1rem;
-      }
-    }
-
-    &.style-option-group-highlight .style-option-edit-button {
-      display: inline-flex;
-    }
+  p-treenode:is(:last-child, :has(+ p-treenode .style-preset-row))
+    > .p-tree-node > .p-tree-node-content:has(.style-preset-row, .map-option-row) {
+    border-end-start-radius: 0.4rem;
+    border-end-end-radius: 0.4rem;
   }
 
   .style-preset-row {
     align-items: center;
     display: flex;
-    gap: 0.25em;
+    gap: 0.25rem;
     min-width: 0;
     min-height: 2em;
     width: 100%;
 
-    .style-preset-select {
-      flex: 1 1 auto;
+    .style-preset-name {
+      font-style: italic;
+      flex: 1;
       min-width: 0;
-    }
-
-    .p-select {
-      min-width: 0;
-      width: 100%;
-    }
-
-    .p-select-label {
-      padding-block: 0.25em;
-      font-size: 1em;
-    }
-
-    .style-preset-expand-button,
-    .style-option-edit-button {
-      flex: 0 0 auto;
-
-      .p-button {
-        height: 1.55rem;
-        padding: 0;
-        width: 1.55rem;
-      }
-
-      .material-symbols-outlined {
-        font-size: 1rem;
-      }
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
     }
   }
 
@@ -219,7 +254,6 @@
     box-sizing: border-box;
     display: flex;
     overflow: hidden;
-    padding-right: 0.75em;
   }
 
   .p-tree-node-label > span {
@@ -236,19 +270,6 @@
     padding-left: 0 !important;
   }
 
-  .p-tree-node-content:not(:has(.flex-container)):not(:has(.oblique)) .p-tree-node-label > span > div {
-    gap: 0.25em;
-    min-width: 0;
-    overflow: hidden;
-
-    label {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-  }
-
   .flex-container {
     padding: 0;
     display: grid;
@@ -258,22 +279,6 @@
     width: 100%;
     min-width: 0;
     min-height: 1.82em;
-
-    &:hover {
-      &.map-layer-row {
-        grid-template-columns: minmax(0, 1fr) max-content;
-      }
-
-      .tree-node-controls {
-        display: flex;
-        opacity: 1;
-        transition: opacity 0.25s;
-      }
-
-      .level-indicator {
-        display: none;
-      }
-    }
 
     .map-tree-title,
     .layer-tree-title {
@@ -307,113 +312,189 @@
       }
     }
 
-    .level-indicator {
-      display: block;
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      margin: 0;
-      order: 2;
-      width: 2em;
-      flex: 0 0 2em;
-      text-align: center;
-      height: 1.55em;
-      padding: 0;
+  }
+
+  // Every nested row sizes its right-hand columns from the same tree width.
+  .p-tree { container: map-tree / inline-size; }
+  .p-tree-root {
+    overflow-x: hidden;
+    --row-control-height: 1.45rem;
+    --preset-width: clamp(5rem, 27cqi, 7.5rem);
+  }
+
+  // The label gets all space to the left of the controls currently in flow.
+  .row-controls {
+    display: flex;
+    position: relative;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .row-preset.p-select {
+    box-sizing: border-box;
+    flex: none;
+    width: var(--preset-width);
+    min-width: 0;
+    height: var(--row-control-height);
+    align-items: center;
+    .p-select-label { min-width: 0; padding: 0 0.35em; }
+    .p-select-dropdown { width: 1.25rem; }
+
+    &.p-disabled {
+      background: transparent;
+      color: var(--p-text-muted-color);
+      border-color: color-mix(in srgb, var(--p-form-field-border-color) 45%, transparent);
+      box-shadow: none;
     }
+  }
 
-    .tree-node-controls {
-      display: none;
-      align-items: center;
-      gap: 0.25em;
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      width: max-content;
-      flex: 0 0 auto;
-      justify-content: flex-end;
-      min-width: 0;
-      opacity: 0;
-      transition: opacity 0s;
+  .p-tree-node-content:has(.flex-container):hover {
+    background: color-mix(in srgb, var(--p-primary-color) 7%, transparent);
+  }
 
-      button {
-        width: 1.45rem;
-        height: 1.45rem;
-        box-shadow: none;
+  .row-quick-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    &:empty { display: none; }
+  }
+
+  .style-preset-row .row-preset { order: 1; }
+
+  .style-preset-row button.p-button,
+  .row-actions-trigger.p-button,
+  .row-quick-actions > button.p-button,
+  .coverage-flags button.p-button {
+    flex: none;
+    width: var(--row-control-height);
+    height: var(--row-control-height);
+    padding: 0;
+    box-shadow: none;
+    .material-symbols-outlined { font-size: 1rem; }
+    .pi { font-size: 0.78rem; }
+  }
+
+  .coverage-flags {
+    display: inline-flex;
+    gap: 1px;
+    button { border-radius: 0; }
+    button:first-child { border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius); }
+    button:last-child { border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0; }
+  }
+
+  // Dim the whole group together, including the text in the preset and
+  // level fields. Keyboard focus restores contrast just like pointer hover.
+  .p-tree-node-content:not(:hover, :focus-within) :is(.row-controls, .style-preset-row .row-preset, .style-option-edit-button) {
+    opacity: 0.62;
+  }
+
+  // Keep the flag state legible without colouring a whole column of idle tools.
+  .p-tree-node-content :is(.row-controls, .style-preset-row) {
+    :is(.p-button, .p-inputnumber-button) {
+      color: color-mix(in srgb, var(--p-form-field-color) 72%, transparent);
+      background: color-mix(in srgb, var(--p-form-field-background) 48%, transparent);
+      border: 1px solid color-mix(in srgb, var(--p-form-field-border-color) 65%, transparent);
+      &[aria-pressed=true] {
+        color: color-mix(in srgb, var(--p-green-500) 55%, var(--p-form-field-color));
+        background: color-mix(in srgb, var(--p-green-500) 12%, var(--p-form-field-background));
+        border-color: color-mix(in srgb, var(--p-green-500) 40%, var(--p-form-field-border-color));
       }
+    }
+  }
 
-      p-button {
-        line-height: 0;
+  .p-tree-node-content:hover :is(.row-controls, .style-preset-row) {
+    :is(.p-button, .p-inputnumber-button):enabled {
+      color: var(--p-button-primary-color);
+      background: var(--p-button-primary-background);
+      border-color: var(--p-button-primary-border-color);
+      &[aria-pressed=true] {
+        background: var(--p-button-success-background);
+        border-color: var(--p-button-success-border-color);
+        color: var(--p-button-success-color);
       }
-
-      input {
-        margin: 0;
-        border-radius: 0;
-        width: 2em;
-        text-align: center;
-        height: 1.45rem;
-        padding: 0;
+      &.p-button-danger {
+        background: var(--p-button-danger-background);
+        border-color: var(--p-button-danger-border-color);
+        color: var(--p-button-danger-color);
       }
+      &:hover { filter: brightness(1.12); }
+    }
+  }
 
-      .p-inputnumber-button {
-        width: 1.45rem;
-        text-align: center;
-        height: 1.45rem;
-        font-size: 0.9em;
-        padding: 0;
+  // Leave presets at the right edge. Reveal groups in order of use. Keep the
+  // overflow trigger next to the preset until the last action fits.
+  @container map-tree (width < 26rem) {
+    .map-controls .row-quick-actions { display: none; }
+  }
+  @container map-tree (width < 28rem) {
+    .map-controls .edit-geojson { display: none; }
+  }
+  // The final action can replace the menu in its existing slot.
+  @container map-tree (width < 30rem) {
+    .map-controls :is(.coverage-flags, .service-metadata, .edit-drawing, .export-drawing, .p-button-danger) { display: none; }
+  }
+  @container map-tree (min-width: 30rem) {
+    .map-controls .row-actions-trigger { display: none; }
+  }
+
+  .layer-level-controls {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+    .p-inputnumber { display: inline-flex; }
+    .p-inputnumber-input, .p-inputnumber-button, .auto-level {
+      height: var(--row-control-height);
+      padding: 0;
+      box-shadow: none;
+      border-radius: 0;
+      justify-content: center;
+      gap: 0;
+    }
+    .p-inputnumber-input { width: 2em; text-align: center; font-variant-numeric: tabular-nums; }
+    .p-inputnumber-button {
+      width: var(--row-control-height);
+      .pi { font-size: 0.8rem; }
+    }
+    .p-inputnumber-decrement-button { border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius); }
+    .auto-level {
+      width: 3.75em;
+      font-size: 0.85rem;
+      border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0;
+    }
+  }
+
+  @container map-tree (width < 31rem) {
+    .layer-level-controls {
+      .p-inputnumber {
+        display: grid;
+        grid-template-areas: "level up" "level down";
+        grid-template-rows: repeat(2, calc(var(--row-control-height) / 2));
       }
-
-      .p-inputnumber-decrement-button {
+      .p-inputnumber-input {
+        grid-area: level;
+        // Match three map buttons, the space between groups and the flag divider.
+        width: calc(var(--row-control-height) + 0.25rem + 1px);
         border-radius: var(--p-button-border-radius) 0 0 var(--p-button-border-radius);
       }
-
+      .p-inputnumber-button {
+        height: 100%;
+        border-radius: 0;
+        .pi { font-size: 0; }
+        .pi::before { font-size: 0.53rem; }
+      }
       .p-inputnumber-increment-button {
-        border-radius: 0 var(--p-button-border-radius) var(--p-button-border-radius) 0;
+        grid-area: up;
+        .pi::before { content: "\e933"; }
+      }
+      .p-inputnumber-decrement-button {
+        grid-area: down;
+        .pi::before { content: "\e930"; }
+      }
+      .auto-level {
+        width: var(--row-control-height);
+        span { display: none; }
       }
     }
-
-    .map-controls {
-      display: flex;
-      gap: 0.25em;
-      grid-column: 2;
-      grid-row: 1;
-      justify-self: end;
-      width: auto;
-      flex: 0 0 auto;
-      justify-content: flex-end;
-
-      .map-preset-select {
-        flex: 1 1 7em;
-        min-width: 5em;
-      }
-
-      .p-select-label {
-        font-size: 0.9em;
-        padding-block: 0.2em;
-      }
-
-      button {
-        width: 1.55em;
-        height: 1.55em;
-        box-shadow: none;
-      }
-    }
-  }
-
-  .map-tree-row {
-    grid-template-columns: minmax(0, 1fr) max-content;
-  }
-
-  .map-tree-row.has-map-presets {
-    grid-template-columns: minmax(0, 1fr) minmax(8em, 13em);
-
-    .map-controls {
-      width: min(13em, 45vw);
-      flex: 0 1 13em;
-    }
-  }
-
-  .map-layer-row {
-    grid-template-columns: minmax(0, 1fr) 2em;
   }
 
   .map-group-row {
@@ -421,10 +502,16 @@
   }
 
   .map-option-row {
+    width: 100%;
     display: flex;
     align-items: center;
     min-width: 0;
     min-height: 1.82em;
+    .checkbox-entry { flex: 1 1 auto; }
+    p-colorpicker + input {
+      padding-block: 0.15em;
+      padding-inline: 0.5em;
+    }
   }
 
   .p-tree-node-label > span .checkbox-entry.oblique {
@@ -450,24 +537,27 @@
   }
 }
 
-.metadata-layer-popover {
-  width: min(30rem, calc(100vw - 1rem));
+// PrimeNG appends the list to the body, outside the panel's type scale.
+.map-tab .row-preset.p-select .p-select-label,
+.map-preset-options .p-select-option {
+  font-size: 0.8rem;
+}
 
-  .p-popover-content {
-    padding: 0.35rem;
-  }
+.map-row-menu {
+  font-size: 0.9rem;
+  max-width: calc(100vw - 0.5rem);
 
-  .metadata-layer-listbox,
-  .p-listbox {
-    width: 100%;
-    border: 0;
-  }
+  .p-tieredmenu-item-link { align-items: center; }
+  .p-tieredmenu-item-icon.material-symbols-outlined { font-size: 1.05rem; }
+  .menu-check { display: inline-flex; pointer-events: none; }
+  .metadata-search input { width: 100%; min-width: 0; }
+  .metadata-search { gap: 0.5rem; }
 
-  .metadata-layer-option {
-    display: block;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  &.map-metadata-menu .p-tieredmenu-root-list, .metadata-submenu .p-tieredmenu-submenu {
+    min-width: min(16rem, calc(100vw - 1rem));
+    max-width: min(30rem, calc(100vw - 1rem));
+    max-height: min(24rem, 55dvh);
+    overflow: auto;
+    .p-tieredmenu-item-label { overflow-wrap: anywhere; }
   }
 }

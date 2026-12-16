@@ -66,6 +66,19 @@ function acceptedInstall(valueVersion = 1) {
 describe("FilterSubscriptionRef", () => {
     afterEach(() => vi.restoreAllMocks());
 
+    it("refreshes viewport-dependent local decorations without changing object coverage", () => {
+        const owner={updateFilterSubscription:vi.fn(),releaseFilterSubscription:vi.fn()};
+        const partitions=[objectPartition('0')];
+        const drawingViewport={west:0,south:0,width:1,height:1,camPosLon:0,camPosLat:0,metersPerPixel:10,measurementBasis:'ground' as const};
+        const ref=new FilterSubscriptionRef(owner,'local',definition(),{partitions,drawingViewport},{onTile:acceptedInstall()});
+        ref.setCoverage({partitions,drawingViewport:{...drawingViewport}});
+        expect(ref.generation).toBe(1);expect(owner.updateFilterSubscription).not.toHaveBeenCalled();
+        ref.setCoverage({partitions,drawingViewport:{...drawingViewport,west:40,metersPerPixel:1}});
+        expect(ref.generation).toBe(2);
+        expect(ref.requestJson()).toMatchObject({partitions,drawingViewport:{west:40,metersPerPixel:1}});
+        expect(owner.updateFilterSubscription).toHaveBeenCalledWith(ref,true);
+    });
+
     it("projects only pending outputs while keeping priorities and roots aligned", () => {
         const updateFilterSubscription = vi.fn();
         const onTile = acceptedInstall();
@@ -298,6 +311,31 @@ describe("FilterSubscriptionRef", () => {
         expect(updateFilterSubscription).toHaveBeenCalledWith(ref, true);
     });
 
+    it("keeps new-generation demand when an install observer synchronously refreshes the filter", () => {
+        const owner = {updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn(), updateFilterPartitionExpiry: vi.fn()};
+        const ref = new FilterSubscriptionRef(owner, "styled", definition(), {partitions: [tile(1)]}, {
+            onTile: () => {
+                ref.refresh();
+                return {status: "accepted", valueVersion: 1};
+            }
+        });
+        expect(ref.accept(delivery(1, 1))).toBe("benign-rejection");
+        expect(ref.generation).toBe(2);
+        expect(ref.pendingPartitionCount).toBe(1);
+        expect(owner.updateFilterPartitionExpiry).not.toHaveBeenCalled();
+    });
+
+    it("gives other pending work a turn ahead of a priority partition that arrived already expired", () => {
+        const owner = {updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn()};
+        const ref = new FilterSubscriptionRef(owner, "styled", definition(),
+            {partitions: [tile(1), tile(2)], priorityPartitions: [tile(1)]}, {onTile: acceptedInstall()});
+        expect([...ref.pendingOutputs()]).toEqual([tile(1), tile(2)]);
+        const original = ref.pendingToken("tile:1");
+        ref.accept(delivery(1, 1, {conversionTimestampMs: 1, ttlMs: 1}));
+        expect(ref.pendingToken("tile:1")).not.toBe(original);
+        expect([...ref.pendingOutputs()]).toEqual([tile(2), tile(1)]);
+    });
+
     it("keeps an already-expired accepted value pending and forces reconciliation", () => {
         vi.spyOn(Date, "now").mockReturnValue(2_000);
         const updateFilterSubscription = vi.fn();
@@ -362,6 +400,35 @@ describe("FilterSubscriptionRef", () => {
         expect(ref.requestJson()).toMatchObject({partitions: [tile(1)]});
         expect(onPartitionsPending).toHaveBeenCalledWith([tile(1)], ref.generation);
         expect(updateFilterSubscription).toHaveBeenCalledWith(ref, true);
+    });
+
+    it("settles a returning tile when the renderer still holds its unexpired value", () => {
+        const state = new FilterTileState("Map", "Layer", tile(1), "Features:Map:Layer:1", 1);
+        const ref = new FilterSubscriptionRef(
+            {updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn()},
+            "styled",
+            definition(),
+            {partitions: [tile(1)]},
+            {
+                onTile: (value, remainsPending): FilterTileInstallResult =>
+                    state.install(value, remainsPending)
+                        ? {status: "accepted", valueVersion: state.valueVersion}
+                        : {status: "superseded"}
+            }
+        );
+        const first = delivery(1, 1);
+        expect(ref.accept(first)).toBe("accepted");
+        ref.setCoverage({partitions: []});
+        ref.setCoverage({partitions: [tile(1)]});
+        state.markPending(ref.generation);
+        expect(ref.pendingPartitionCount).toBe(1);
+
+        expect(ref.accept(delivery(1, 1))).toBe("accepted");
+        expect(ref.pendingPartitionCount).toBe(0);
+        expect(state.backendPending).toBe(false);
+        expect(state.subsetBlob).toBe(first.blob);
+        expect(state.valueVersion).toBe(1);
+        expect(ref.accept(delivery(1, 1))).toBe("benign-rejection");
     });
 
     it("retains the freshest concurrent refresh value in either arrival order", () => {
@@ -473,5 +540,20 @@ describe("FilterSubscriptionRef", () => {
                 "Features:Map:Layer:object/18446744073709551615"
         })).toBe("accepted");
         expect(ref.pendingPartitionCount).toBe(0);
+    });
+});
+
+describe("spatial exclusion status", () => {
+    it("settles exclusions without a payload or TTL and ignores predecessor generations", () => {
+        const cancelFilterPartitionExpiries = vi.fn();
+        const ref = new FilterSubscriptionRef({updateFilterSubscription: vi.fn(), releaseFilterSubscription: vi.fn(),
+            cancelFilterPartitionExpiries}, "extent", definition(),
+            {partitions: [tile(1), tile(2)]}, {onTile: acceptedInstall()});
+        ref.acceptStatus({type:"mapget.filter.status",mapId:"Map",layerId:"Layer",filterId:"extent",generation:0,state:"Success",excludedPartitions:[{kind:"tile",id:1}]});
+        expect(ref.isPending(tile(1))).toBe(true);
+        ref.acceptStatus({type:"mapget.filter.status",mapId:"Map",layerId:"Layer",filterId:"extent",generation:1,state:"Success",excludedPartitions:[{kind:"tile",id:1}]});
+        expect(ref.isPending(tile(1))).toBe(false); expect(ref.isPending(tile(2))).toBe(true);
+        expect(cancelFilterPartitionExpiries).toHaveBeenCalled();
+        ref.release();
     });
 });

@@ -1,3 +1,4 @@
+import {DrawingDocumentsService} from './drawing/drawing-documents.service';
 import { DiagnosticsState } from "./diagnostics/diagnostics.state";
 import { HttpClient } from "@angular/common/http";
 import {
@@ -45,9 +46,9 @@ declare let window: DebugWindow;
     template: `
         <dockable-layout></dockable-layout>
         @if (!environment.visualizationOnly) {
-            <datasources></datasources>
-            <advanced-preferences></advanced-preferences>
-            <map-panel></map-panel>
+            <editor-workspace/>
+            <drawing-workspace/>
+            <map-panel (generalPreferencesRequested)="preferences.openTab('general')"></map-panel>
             @if (layout.isDialogOpen(cacheResetDialogLayoutId)) {
                 <cache-reset-dialog></cache-reset-dialog>
             }
@@ -93,13 +94,14 @@ export class AppComponent implements AfterViewInit, OnDestroy {
     protected readonly diagnosticsExportDialogLayoutId = DIAGNOSTICS_EXPORT_DIALOG_LAYOUT_ID;
     protected readonly featureSearchExportDialogLayoutId = FEATURE_SEARCH_EXPORT_DIALOG_LAYOUT_ID;
 
-    @ViewChild('preferences') private preferences?: Pick<PreferencesComponent, 'openRendering'>;
-    protected readonly notificationActions: InfoMessageActions = {
+    @ViewChild('preferences') private preferences?: Pick<PreferencesComponent, 'openTab'>;
+    protected get notificationActions(): InfoMessageActions { return {
+        ...this.drawingDocuments.messageActions,
         [GPU_BUFFER_RENDERING_ACTION]: () => {
             if (!this.preferences) throw new Error('Rendering preferences are unavailable.');
-            this.preferences.openRendering();
+            this.preferences.openTab("rendering");
         }
-    };
+    }; }
     private readonly configurationNotices: InfoMessageRef[] = [];
     private readonly releaseAlertContainer: () => void;
     private destroyed = false;
@@ -116,7 +118,7 @@ export class AppComponent implements AfterViewInit, OnDestroy {
      * Install application-wide dialog behavior, diagnostics and debug access on
      * the root component; domain startup remains in the app initializer.
      */
-    constructor(public stateService: AppStateService,
+    constructor(private readonly drawingDocuments: DrawingDocumentsService, public stateService: AppStateService,
         private httpClient: HttpClient,
         private mapInfo: MapDataService,
         private tileStream: MapTileStreamService,
@@ -186,9 +188,9 @@ export class AppComponent implements AfterViewInit, OnDestroy {
         this.detachDialogDragEndListener?.();
     }
 
-    /** Keeps dialogs and the omnibar wrapper in a deterministic z-order based on focus clicks. */
+    /** Keeps mouse and keyboard activation in the same dialog/omnibar stacking order. */
     private bindDialogFocusStacking() {
-        const handler = (event: MouseEvent) => {
+        const handler = (event: Event) => {
             const target = event.target as HTMLElement | null;
             if (!target) {
                 return;
@@ -210,7 +212,9 @@ export class AppComponent implements AfterViewInit, OnDestroy {
 
             const mainBar = target.closest('.main-bar') as HTMLElement | null;
             const omnibarWrapper = target.closest('.omnibar-wrapper') as HTMLElement | null;
-            if (mainBar) {
+            // PrimeNG restores focus to the hamburger after a mobile command. Promoting
+            // the entire menubar here would put its tray above the dialog just opened.
+            if (mainBar && !(event.type === 'focusin' && target.closest('.p-menubar-button[aria-expanded="false"]'))) {
                 this.dialogStack.bringToFront(mainBar);
             }
             if (omnibarWrapper) {
@@ -218,8 +222,10 @@ export class AppComponent implements AfterViewInit, OnDestroy {
             }
         };
         document.addEventListener('mousedown', handler, true);
+        document.addEventListener('focusin', handler, true);
         this.detachDialogFocusListener = () => {
             document.removeEventListener('mousedown', handler, true);
+            document.removeEventListener('focusin', handler, true);
         };
     }
 

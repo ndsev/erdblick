@@ -1,13 +1,15 @@
+import type {PointCloudSampleRange,PointCloudSampleLookup} from './tile-subset-layer-render.worker.protocol';
 /**
  * Retained render contributions and their GPU representation for one scene.
  * The current Deck view owns the scene lifetime; contribution replacement
  * coordinates uploaded buffers, picking records, labels and retirement.
  */
 import { Texture, type Device } from "@luma.gl/core";
-import type { TileFeatureId } from "../../inspection/inspection.model";
-import { featurePickIdentityKey, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
+import type { HoveredFeature, TileFeatureId } from "../../inspection/inspection.model";
+import { featurePickIdentityKey, stripFeatureInspectionTarget, type FeaturePickIdentity, type FeaturePickTarget } from "../../inspection/feature-identity.model";
 import { sipHash64Hex } from "../../utils/hash.util";
 import {
+    GpuMaterialFlag,
     GpuRenderPacketView,
     type GpuLabelRecordView,
     type GpuPickRecordView,
@@ -20,184 +22,12 @@ import {
   type GpuPrimitiveStoreSnapshot,
 } from "./gpu-primitive-store.util";
 import { GpuRangeAllocator, type GpuRecordRange } from "./gpu-range-allocator.model";
+import { GpuSceneOrder, type GpuLookupUpdate } from "./gpu-scene-order.model";
 
-const LOOKUP_TEXTURE_WIDTH = 1024;
+/** All scene lookup textures grow vertically. Vertex programs use this same fixed row stride. */
+export const GPU_SCENE_LOOKUP_WIDTH = 1024;
 const MAX_PICKING_INDEX = 0x00ff_fffe;
 const MAX_ACTIVATION_TOKEN = 0x00ff_ffff;
-// A 24-bit depth buffer still has multiple representable values per logical
-// step across MAX_LOCAL_CLIP_SPACE_BIAS at this budget.
-const TARGET_DEPTH_STEPS = 4096;
-const PREFERRED_BAND_GAP_STEPS = 8;
-// Keep synchronized with kGpuDepthTieBucketCount: packets retain exactly the
-// hash bits consumed by this power-of-two allocator.
-const MAX_TIE_BUCKETS = 32;
-// Keep authored ordering local. Primitive kinds use draw order rather than a
-// fixed clip-space interval so lower-deck paths cannot cross upper surfaces.
-const MAX_LOCAL_CLIP_SPACE_BIAS = 0.0008;
-
-interface DepthRankAllocation {
-  firstSlot: number;
-  tieBucketCount: number;
-}
-
-/**
- * Compress authored ranks into the safe depth budget and spend spare slots on ties.
- *
- * A global tie lattice wastes the same number of slots on every unique z-index.
- * Dense Classic styles then exhaust the safe depth budget before repeated ranks
- * receive even a second slot. Power-of-two per-rank buckets retain the hash's
- * spatial low-bit distribution while spending the remaining budget on the most
- * heavily contended ranks first. When authored ranks alone overflow the budget,
- * distant semantic bands share it independently so a dense source-order band
- * cannot collapse every casing/fill rank in a sparse band.
- */
-function allocateDepthRanks(
-  orderedZIndices: readonly number[],
-  tieBreakersByZIndex: ReadonlyMap<number, ReadonlyMap<number, number>>,
-): { allocations: Map<number, DepthRankAllocation>; slotCount: number } {
-  if (orderedZIndices.length > TARGET_DEPTH_STEPS) {
-    // A 24-bit depth buffer cannot represent an unbounded exact lattice inside
-    // the deliberately tiny local bias interval. Allocate the budget fairly
-    // between authored bands so a sparse high band (for example Road)
-    // keeps its internal casing/fill ranks instead of being swallowed by a
-    // dense low band (for example BMD source order).
-    const bands: Array<{
-      values: number[];
-      slotCount: number;
-    }> = [];
-    for (const value of orderedZIndices) {
-      const band = bands.at(-1);
-      if (!band || value - band.values.at(-1)! > 1) {
-        bands.push({ values: [value], slotCount: 1 });
-      } else {
-        band.values.push(value);
-      }
-    }
-    const allocations = new Map<number, DepthRankAllocation>();
-    if (bands.length > TARGET_DEPTH_STEPS) {
-      orderedZIndices.forEach((value, index) => {
-        allocations.set(value, {
-          firstSlot: Math.floor(
-            (index * (TARGET_DEPTH_STEPS - 1)) /
-              (orderedZIndices.length - 1),
-          ),
-          tieBucketCount: 1,
-        });
-      });
-      return { allocations, slotCount: TARGET_DEPTH_STEPS };
-    }
-
-    const transitionCount = bands.length - 1;
-    const extraGap = transitionCount > 0
-      ? Math.min(
-          PREFERRED_BAND_GAP_STEPS - 1,
-          Math.floor(
-            (TARGET_DEPTH_STEPS - bands.length) / transitionCount,
-          ),
-        )
-      : 0;
-    const valueSlotBudget = TARGET_DEPTH_STEPS - transitionCount * extraGap;
-    // Water-fill the smallest bands first: sparse semantic bands retain every
-    // authored rank while dense source-order bands share the remaining slots.
-    let remainingSlots = valueSlotBudget;
-    const bandsBySize = [...bands].sort(
-      (left, right) => left.values.length - right.values.length,
-    );
-    bandsBySize.forEach((band, index) => {
-      band.slotCount = Math.min(
-        band.values.length,
-        Math.floor(remainingSlots / (bandsBySize.length - index)),
-      );
-      remainingSlots -= band.slotCount;
-    });
-
-    let firstBandSlot = 0;
-    for (const [bandIndex, band] of bands.entries()) {
-      firstBandSlot += bandIndex === 0 ? 0 : extraGap;
-      // Dense tiled datasets commonly repeat their lowest rank as a backing
-      // plane. Preserve its semantic tie buckets and a gap before compressing
-      // the remaining ranks, otherwise the backing and first detail rank fight.
-      const leadingTieCount =
-        tieBreakersByZIndex.get(band.values[0])?.size ?? 0;
-      const maximumLeadingBuckets = band.slotCount < band.values.length
-        ? Math.min(
-            MAX_TIE_BUCKETS,
-            band.slotCount - PREFERRED_BAND_GAP_STEPS,
-          )
-        : 1;
-      const leadingTieBucketCount =
-        leadingTieCount > 1 && maximumLeadingBuckets >= 2
-        ? Math.min(
-            2 ** Math.ceil(Math.log2(leadingTieCount)),
-            2 ** Math.floor(Math.log2(maximumLeadingBuckets)),
-          )
-        : 1;
-      const leadingReservation = leadingTieBucketCount > 1
-        ? leadingTieBucketCount + PREFERRED_BAND_GAP_STEPS - 1
-        : 0;
-      const rankSlotCount = band.slotCount - leadingReservation;
-      band.values.forEach((value, index) => {
-        const ordinal = rankSlotCount === 1
-          ? 0
-          : Math.floor(
-              (index * (rankSlotCount - 1)) / (band.values.length - 1),
-            );
-        allocations.set(value, {
-          firstSlot:
-            firstBandSlot + (index === 0 ? 0 : leadingReservation + ordinal),
-          tieBucketCount: index === 0 ? leadingTieBucketCount : 1,
-        });
-      });
-      firstBandSlot += band.slotCount;
-    }
-    return { allocations, slotCount: Math.max(1, firstBandSlot) };
-  }
-
-  const bucketCounts = new Map<number, number>(
-    orderedZIndices.map((value) => [value, 1]),
-  );
-  let slotCount = Math.max(1, orderedZIndices.length);
-  if (slotCount < TARGET_DEPTH_STEPS) {
-    const candidates = orderedZIndices
-      .map((value, rank) => ({
-        value,
-        rank,
-        tieCount: tieBreakersByZIndex.get(value)?.size ?? 0,
-      }))
-      .filter(({ tieCount }) => tieCount > 1);
-    for (
-      let nextBucketCount = 2;
-      nextBucketCount <= MAX_TIE_BUCKETS;
-      nextBucketCount *= 2
-    ) {
-      candidates.sort(
-        (left, right) =>
-          right.tieCount - left.tieCount || left.rank - right.rank,
-      );
-      for (const candidate of candidates) {
-        const currentBucketCount = bucketCounts.get(candidate.value)!;
-        if (
-          currentBucketCount * 2 !== nextBucketCount ||
-          candidate.tieCount <= currentBucketCount ||
-          slotCount + currentBucketCount > TARGET_DEPTH_STEPS
-        ) {
-          continue;
-        }
-        bucketCounts.set(candidate.value, nextBucketCount);
-        slotCount += currentBucketCount;
-      }
-    }
-  }
-
-  const allocations = new Map<number, DepthRankAllocation>();
-  let firstSlot = 0;
-  for (const value of orderedZIndices) {
-    const tieBucketCount = bucketCounts.get(value)!;
-    allocations.set(value, { firstSlot, tieBucketCount });
-    firstSlot += tieBucketCount;
-  }
-  return { allocations, slotCount: Math.max(1, firstSlot) };
-}
 
 interface OriginEntry {
   identity: string;
@@ -223,9 +53,12 @@ interface ContributionEntry {
 interface InstalledSpan {
   store: GpuPrimitiveStore;
   range: GpuRecordRange;
+  sourceFirstRecord:number;
+  sourceMaterialKey:string;
 }
 
 interface InstalledContribution {
+  presentationDomain: GpuPresentationDomain;
   identity: string;
   revision: number;
   contributionSlot: number;
@@ -241,6 +74,11 @@ interface InstalledContribution {
   labels: GpuSceneLabel[];
   pickTables: GpuRetainedPickTable[];
   resolvedPickIndices: number[];
+  /** Targets whose marker, label and other matching rows have all been looked up in this revision. */
+  indexedInteractionTargets?: Set<string>;
+  snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
 }
@@ -264,6 +102,7 @@ interface StagedRender {
 }
 
 interface ReservedContribution {
+  presentationDomain: GpuPresentationDomain;
   identity: string;
   key: bigint;
   slot: number;
@@ -271,6 +110,9 @@ interface ReservedContribution {
   revision: number;
   mapTileKey: string;
   styleOrder: number;
+  snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick: GpuScenePickResolver;
   findPickReferences: GpuScenePickFinder;
   installed: boolean;
@@ -292,10 +134,14 @@ export interface GpuSceneRenderReservation {
 
 /** One independently replaceable subset/style input prepared for a render task. */
 export interface GpuSceneContributionInput {
+  presentationDomain?: GpuPresentationDomain;
   identity: string;
   mapTileKey: string;
   styleOrder: number;
   lod: number;
+  snapGeometry?: (reference: GpuScenePickReference) => string;
+  cloudRanges?:()=>readonly PointCloudSampleRange[];
+  cloudPoint?:(lookup:PointCloudSampleLookup)=>Promise<[number,number,number]|undefined>;
   resolvePick?: GpuScenePickResolver;
   findPickReferences?: GpuScenePickFinder;
 }
@@ -307,10 +153,17 @@ export interface GpuScenePickReference {
   endpointRole: number;
 }
 
+/** A vertex carries its original coordinate even when the picked glyph is an offset label or tangent. */
+export interface GpuVertexPick {
+  vertexId: string;
+  pointValues?: HoveredFeature["pointValues"];
+  position: NonNullable<HoveredFeature["vertexPosition"]>;
+}
+
 /** Resolve one picked source row against the exact immutable subset which produced it. */
 export type GpuScenePickResolver = (
   reference: GpuScenePickReference,
-) => FeaturePickIdentity | readonly FeaturePickIdentity[] | undefined;
+) => FeaturePickIdentity | readonly FeaturePickIdentity[] | GpuVertexPick | undefined;
 
 /** Find source rows corresponding to one persisted semantic inspection target. */
 export type GpuScenePickFinder = (
@@ -322,8 +175,15 @@ const NO_PICK_REFERENCES: GpuScenePickFinder = () => [];
 
 /** Deck text datum retained outside the direct vector-buffer upload path. */
 export interface GpuSceneLabel extends GpuLabelRecordView {
+  presentationDomain?: GpuPresentationDomain;
   globalPickIndex: number | null;
   styleOrder: number;
+}
+
+/** A transient contribution replaces one accepted feature's text in this view. */
+export interface GpuLabelReplacement {
+  target: TileFeatureId;
+  previewMapTileKey: string;
 }
 
 /** Small result returned after atomically installing a validated packet. */
@@ -346,6 +206,7 @@ export interface GpuSceneSnapshot {
   zIndexHighWater: number;
   zIndexUpdateMs: number;
   lastContributionLookupRows: number;
+  /** Distinct shared depth rows written at the last publication. */
   lastZIndexLookupRows: number;
   lookupUploadedBytes: number;
   lookupUploadCount: number;
@@ -357,6 +218,7 @@ export interface GpuSceneSnapshot {
 
 /** One persistent primitive/material buffer consumed by the vector layer. */
 export interface GpuSceneMaterialStore {
+  presentationDomain?: GpuPresentationDomain;
   kind: number;
   flags: number;
   styleOrder: number;
@@ -366,6 +228,9 @@ export interface GpuSceneMaterialStore {
   atlasPage: number;
   store: GpuPrimitiveStore;
 }
+
+/** Browser presentation ownership; packet/model formats remain unchanged. */
+export type GpuPresentationDomain = "map" | "drawing";
 
 /** One exact semantic scene object selected for a transient GPU mask. */
 export interface GpuSceneInteractionPick {
@@ -378,13 +243,14 @@ interface ScenePickRecord {
   contributionIdentity: string;
   mapTileKey: string;
   featureIds: readonly FeaturePickIdentity[];
+  vertexPosition?: HoveredFeature["vertexPosition"];
+  pointValues?: HoveredFeature["pointValues"];
 
   /** Canonical target-map identities learned after an interacted foreign pick was located. */
   locatedTargets?: Map<string, TileFeatureId[]>;
 
   /** Exact persisted targets which resolve to this canonical merged scene row. */
   interactionAliases?: Set<string>;
-  navigationAltitude?: number;
 }
 
 interface OwnedPackedPick {
@@ -394,17 +260,12 @@ interface OwnedPackedPick {
 
 type ScenePickIndices = number | Set<number>;
 
-interface FloatLookupUpdate {
-  firstSlot: number;
-  values: ArrayLike<number>;
-}
-
 /** Coalesce independently dirtied one-texel rows into contiguous uploads. */
 function coalesceLookupRows(
   rows: ReadonlyMap<number, Float32Array>,
-): FloatLookupUpdate[] {
+): GpuLookupUpdate[] {
   const slots = [...rows.keys()].sort((left, right) => left - right);
-  const updates: FloatLookupUpdate[] = [];
+  const updates: GpuLookupUpdate[] = [];
   for (let firstIndex = 0; firstIndex < slots.length; ) {
     let lastIndex = firstIndex;
     while (
@@ -421,22 +282,6 @@ function coalesceLookupRows(
     firstIndex = lastIndex + 1;
   }
   return updates;
-}
-
-/** Return a stable key for every input that can affect one z-index lookup row. */
-function zIndexOrderSignature(entry: GpuZIndexEntryView): string {
-  const authored = Number.isFinite(entry.value);
-  const normalized = authored && entry.value !== 0 ? entry.value : 0;
-  const tieBreaker = authored ? entry.tieBreaker >>> 0 : 0;
-  return `${authored ? "a" : "u"}:${normalized}:${tieBreaker}:${entry.semanticGroup >>> 0}`;
-}
-
-/** Compare already-rounded GPU lookup rows without allocating another view. */
-function lookupRowsEqual(
-  left: Float32Array | undefined,
-  right: Float32Array,
-): boolean {
-  return !!left && left.every((value, index) => value === right[index]);
 }
 
 /**
@@ -461,11 +306,12 @@ class FloatLookupTable {
     private readonly device: Device,
     private readonly id: string,
     readonly texelsPerSlot: number,
+    private readonly componentsPerTexel: 1 | 4 = 4,
   ) {}
 
   /** Replace one slot and upload only its tightly packed texels when possible. */
   set(slot: number, values: readonly number[]): void {
-    if (values.length !== this.texelsPerSlot * 4) {
+    if (values.length !== this.texelsPerSlot * this.componentsPerTexel) {
       throw new Error(`Lookup slot '${this.id}' has an invalid value count.`);
     }
     this.setRange(slot, values);
@@ -477,8 +323,8 @@ class FloatLookupTable {
   }
 
   /** Validate a batch before its first potentially visible texture write. */
-  validateRanges(updates: readonly FloatLookupUpdate[]): void {
-    const valuesPerSlot = this.texelsPerSlot * 4;
+  validateRanges(updates: readonly GpuLookupUpdate[]): void {
+    const valuesPerSlot = this.texelsPerSlot * this.componentsPerTexel;
     for (const { firstSlot, values } of updates) {
       if (!Number.isSafeInteger(firstSlot) || firstSlot < 0) {
         throw new Error(`Lookup range '${this.id}' has an invalid first slot.`);
@@ -496,51 +342,62 @@ class FloatLookupTable {
   }
 
   /** Apply validated ranges directly, growing the allocation only when needed. */
-  setRanges(updates: readonly FloatLookupUpdate[]): void {
+  setRanges(updates: readonly GpuLookupUpdate[]): void {
     if (!updates.length) {
       return;
     }
     this.validateRanges(updates);
-    const valuesPerSlot = this.texelsPerSlot * 4;
+    const valuesPerSlot = this.texelsPerSlot * this.componentsPerTexel;
     let requiredSlots = this.capacitySlots;
-    const normalized = updates.map(({ firstSlot, values }) => {
-      const source =
-        values instanceof Float32Array ? values : Float32Array.from(values);
-      requiredSlots = Math.max(
-        requiredSlots,
-        firstSlot + source.length / valuesPerSlot,
-      );
-      return { firstSlot, source };
-    });
-    this.ensureCapacity(requiredSlots);
-    for (const { firstSlot, source } of normalized) {
-      const slotCount = source.length / valuesPerSlot;
-      if (slotCount === 0) {
-        continue;
-      }
-      let texelOffset = firstSlot * this.texelsPerSlot;
-      let remainingTexels = slotCount * this.texelsPerSlot;
-      let sourceValue = 0;
-      while (remainingTexels > 0) {
-        const x = texelOffset % LOOKUP_TEXTURE_WIDTH;
-        const y = Math.floor(texelOffset / LOOKUP_TEXTURE_WIDTH);
-        const width = Math.min(
-          remainingTexels,
-          LOOKUP_TEXTURE_WIDTH - x,
-        );
-        this.gpuTexture!.writeData(
-          source.subarray(sourceValue, sourceValue + width * 4),
-          { x, y, width, height: 1 },
-        );
-        this._uploadedBytes += width * 4 * Float32Array.BYTES_PER_ELEMENT;
-        this._uploadCount += 1;
-        texelOffset += width;
-        sourceValue += width * 4;
-        remainingTexels -= width;
-      }
-      this.values.set(source, firstSlot * valuesPerSlot);
+    for (const { firstSlot, values } of updates) {
+      requiredSlots = Math.max(requiredSlots, firstSlot + values.length / valuesPerSlot);
     }
+    this.ensureCapacity(requiredSlots);
+
+    // Updating the CPU mirror in submission order preserves overlapping writes.
+    // Upload nearby spans together: luma and the browser both pay per call,
+    // even for a single four-byte order address. Intervening texels stay intact.
+    for (const { firstSlot, values } of updates) {
+      this.values.set(values, firstSlot * valuesPerSlot);
+    }
+    const sorted = updates.length > 1
+      ? [...updates].sort((a, b) => a.firstSlot - b.firstSlot)
+      : updates;
+    const maxGap = 64 / this.componentsPerTexel; // At most 256 extra bytes per join.
+    let first = 0;
+    let end = 0;
+    for (const { firstSlot, values } of sorted) {
+      if (!values.length) continue;
+      const start = firstSlot * this.texelsPerSlot;
+      if (end && start > end + maxGap) {
+        this.uploadTexels(first, end);
+        first = start;
+      } else if (!end) {
+        first = start;
+      }
+      end = Math.max(end, start + values.length / this.componentsPerTexel);
+    }
+    if (end) this.uploadTexels(first, end);
     this._revision += 1;
+  }
+
+  /** Send a contiguous interval in at most three writes: head, full rows, tail. */
+  private uploadTexels(first: number, end: number): void {
+    while (first < end) {
+      const x = first % GPU_SCENE_LOOKUP_WIDTH;
+      const width = Math.min(end - first, GPU_SCENE_LOOKUP_WIDTH - x);
+      const height = width === GPU_SCENE_LOOKUP_WIDTH
+        ? Math.floor((end - first) / GPU_SCENE_LOOKUP_WIDTH)
+        : 1;
+      const next = first + width * height;
+      const data = this.values.subarray(first * this.componentsPerTexel, next * this.componentsPerTexel);
+      this.gpuTexture!.writeData(data, {
+        x, y: Math.floor(first / GPU_SCENE_LOOKUP_WIDTH), width, height,
+      });
+      this._uploadedBytes += data.byteLength;
+      this._uploadCount += 1;
+      first = next;
+    }
   }
 
   /** Mark a recycled slot inactive while preserving the texture allocation. */
@@ -548,7 +405,7 @@ class FloatLookupTable {
     if (slot >= this.capacitySlots) {
       return;
     }
-    this.set(slot, new Array(this.texelsPerSlot * 4).fill(0));
+    this.set(slot, new Array(this.texelsPerSlot * this.componentsPerTexel).fill(0));
   }
 
   /** Destroy the context-owned texture and all small CPU lookup state. */
@@ -614,16 +471,16 @@ class FloatLookupTable {
     }
     const requiredTexels = requiredSlots * this.texelsPerSlot;
     let height = Math.max(1, this.gpuTexture?.height ?? 1);
-    while (height * LOOKUP_TEXTURE_WIDTH < requiredTexels) {
+    while (height * GPU_SCENE_LOOKUP_WIDTH < requiredTexels) {
       height *= 2;
     }
-    const nextValues = new Float32Array(height * LOOKUP_TEXTURE_WIDTH * 4);
+    const nextValues = new Float32Array(height * GPU_SCENE_LOOKUP_WIDTH * this.componentsPerTexel);
     nextValues.set(this.values);
     const nextTexture = this.device.createTexture({
       id: this.id,
       dimension: "2d",
-      format: "rgba32float",
-      width: LOOKUP_TEXTURE_WIDTH,
+      format: this.componentsPerTexel === 1 ? "r32float" : "rgba32float",
+      width: GPU_SCENE_LOOKUP_WIDTH,
       height,
       usage: Texture.SAMPLE | Texture.COPY_DST,
       sampler: {
@@ -635,7 +492,7 @@ class FloatLookupTable {
     });
     try {
       nextTexture.writeData(nextValues, {
-        width: LOOKUP_TEXTURE_WIDTH,
+        width: GPU_SCENE_LOOKUP_WIDTH,
         height,
       });
       this._uploadedBytes += nextValues.byteLength;
@@ -649,7 +506,7 @@ class FloatLookupTable {
     this.gpuTexture = nextTexture;
     this.values = nextValues;
     this.capacitySlots = Math.floor(
-      (height * LOOKUP_TEXTURE_WIDTH) / this.texelsPerSlot,
+      (height * GPU_SCENE_LOOKUP_WIDTH) / this.texelsPerSlot,
     );
     this._revision += 1;
   }
@@ -676,6 +533,9 @@ class FloatLookupTable {
  * on the main thread.
  */
 export class GpuScene {
+  /** Per-view policy for generic vertex marks, applied equally to screen and pick passes. */
+  showOccludedVertices = true;
+
   private static nextGeneration = 0;
 
   readonly generation = ++GpuScene.nextGeneration;
@@ -686,6 +546,7 @@ export class GpuScene {
       kind: number;
       flags: number;
       styleOrder: number;
+      presentationDomain: GpuPresentationDomain;
       renderOrder: number;
       stride: number;
       glowColor: [number, number, number, number];
@@ -704,30 +565,11 @@ export class GpuScene {
   private readonly contributionSlots = new GpuRangeAllocator();
   private readonly pickingRanges = new GpuRangeAllocator();
   private readonly zIndexRanges = new GpuRangeAllocator();
-  private readonly zIndexReferenceCounts = new Map<number, number>();
-  private readonly tieBreakerReferenceCountsByZIndex = new Map<
-    number,
-    Map<number, number>
-  >();
-  private readonly semanticZIndexReferenceCounts = new Map<
-    number,
-    Map<number, number>
-  >();
+  private readonly sceneOrder = new GpuSceneOrder();
   private readonly pendingContributionLookupRows = new Map<
     number,
     Float32Array
   >();
-  private readonly zIndexEntryBySignature = new Map<
-    string,
-    GpuZIndexEntryView
-  >();
-  private readonly zIndexSlotsBySignature = new Map<string, Set<number>>();
-  private readonly zIndexSignatureBySlot = new Map<number, string>();
-  private readonly encodedZIndexRowsBySignature = new Map<
-    string,
-    Float32Array
-  >();
-  private readonly pendingZIndexLookupSlots = new Set<number>();
   private pickOwnerSlots = new Uint32Array();
   private readonly activeContributionBySlot = new Map<
     number,
@@ -742,18 +584,22 @@ export class GpuScene {
   private readonly originLookup: FloatLookupTable;
   private readonly contributionLookup: FloatLookupTable;
   private readonly zIndexLookup: FloatLookupTable;
+  private readonly orderAddressLookup: FloatLookupTable;
   private readonly stagedRenderByReservation = new WeakMap<
     GpuSceneRenderReservation,
     StagedRender
   >();
   private readonly presentationReleases: InstalledContribution[] = [];
+  // Worker packets echo these opaque keys alongside the scene generation.
+  // Tiles share an owner while it is retained. Reopening a retired identity
+  // gets a fresh key, even if the allocator reuses its previous physical slot.
+  private nextOwnerKey = 0n;
   private packetSequence = 0;
   private nextActivationToken = 0;
   private _revision = 0;
   private _presentationRevision = 0;
+  private presentedMaterialFlags = 0;
   private labelCount = 0;
-  private authoredZIndexReferenceCount = 0;
-  private sceneOrderDirty = false;
   private lastZIndexUpdateMs = 0;
   private lastContributionLookupRows = 0;
   private lastZIndexLookupRows = 0;
@@ -776,6 +622,9 @@ export class GpuScene {
       device,
       "erdblick-gpu-contribution-table",
       1,
+    );
+    this.orderAddressLookup = new FloatLookupTable(
+      device, "erdblick-gpu-order-addresses", 1, 1,
     );
     this.zIndexLookup = new FloatLookupTable(
       device,
@@ -860,6 +709,8 @@ export class GpuScene {
           revision: entry.expectedRevision,
           mapTileKey: input.mapTileKey,
           styleOrder: input.styleOrder,
+          presentationDomain: input.presentationDomain ?? "map",
+          snapGeometry: input.snapGeometry,cloudRanges:input.cloudRanges,cloudPoint:input.cloudPoint,
           resolvePick: input.resolvePick ?? NO_RESOLVED_PICK,
           findPickReferences: input.findPickReferences ?? NO_PICK_REFERENCES,
           installed: false,
@@ -1021,6 +872,7 @@ export class GpuScene {
               activationToken: descriptor.activationToken,
               mapTileKey: reserved.mapTileKey,
               styleOrder: reserved.styleOrder,
+              presentationDomain: reserved.presentationDomain,
               lod: entry.lod,
               origin,
               spans: [],
@@ -1030,6 +882,7 @@ export class GpuScene {
               labels: [],
               pickTables: [],
               resolvedPickIndices: [],
+              snapGeometry: reserved.snapGeometry,cloudRanges:reserved.cloudRanges,cloudPoint:reserved.cloudPoint,
               resolvePick: reserved.resolvePick,
               findPickReferences: reserved.findPickReferences,
             },
@@ -1045,7 +898,7 @@ export class GpuScene {
         }
         for (const span of descriptor.spans) {
           const stream = packet.streams[span.streamIndex];
-          const store = this.storeFor(stream, reserved.styleOrder);
+          const store = this.storeFor(stream, reserved.styleOrder, reserved.presentationDomain);
           const previousBufferRevision = store.bufferRevision;
           const range = store.allocate(span.recordCount);
           if (store.bufferRevision !== previousBufferRevision) {
@@ -1056,7 +909,8 @@ export class GpuScene {
             this._revision += 1;
             this.requestRedraw("GPU material buffer replaced");
           }
-          item.installed.spans.push({ store, range });
+          const sourceFirstRecord=item.installed.spans.filter(span=>span.store===store).reduce((sum,span)=>sum+span.range.recordCount,0);
+          item.installed.spans.push({store,range,sourceFirstRecord,sourceMaterialKey:stream.materialKey.toString()});
           const firstByte = span.firstRecord * stream.recordStride;
           store.write(
             range,
@@ -1148,6 +1002,7 @@ export class GpuScene {
         item.installed.labels = item.labels.map((label) => ({
           ...label,
           styleOrder: item.reserved.styleOrder,
+          presentationDomain: item.reserved.presentationDomain,
           globalPickIndex:
             item.installed.pickingRange &&
             label.localPickIndex < item.installed.pickingRange.recordCount
@@ -1158,6 +1013,11 @@ export class GpuScene {
       let labelsChanged = false;
       for (const item of ready) {
         item.installed.lod = item.entry.lod;
+        // Take the new references first. Identical orders survive a tile refresh
+        // even when that tile was their only owner.
+        if (item.installed.zIndexRange) {
+          this.sceneOrder.add(item.installed.zIndexRange.firstRecord, item.installed.zIndices, item.installed.presentationDomain);
+        }
         const previous = item.entry.active;
         if (previous) {
           // Keep the predecessor active until the same publication that raises
@@ -1165,10 +1025,11 @@ export class GpuScene {
           // slot during admission would create a tile-shaped hole in unrelated
           // Deck frames that still draw the previous buffer generation.
           this.presentationReleases.push(previous);
-          this.changeSceneOrderReferences(previous, -1);
+          if (previous.zIndexRange) {
+            this.sceneOrder.remove(previous.zIndexRange.firstRecord);
+          }
           this.queueContributionLookupClear(previous.contributionSlot);
         }
-        this.changeSceneOrderReferences(item.installed, 1);
         this.queueContributionLookupUpdate(item.installed);
         item.reserved.installed = true;
         item.entry.active = item.installed;
@@ -1267,7 +1128,9 @@ export class GpuScene {
       if (entry.active) {
         labelsChanged ||= entry.active.labels.length > 0;
         this.presentationReleases.push(entry.active);
-        this.changeSceneOrderReferences(entry.active, -1);
+        if (entry.active.zIndexRange) {
+          this.sceneOrder.remove(entry.active.zIndexRange.firstRecord);
+        }
         this.queueContributionLookupClear(entry.active.contributionSlot);
         entry.active = null;
         sceneChanged = true;
@@ -1313,7 +1176,7 @@ export class GpuScene {
       return [];
     }
     return selected.featureIds.map(identity => typeof identity === "string"
-      ? {mapTileKey: selected.mapTileKey, featureId: identity}
+      ? {mapTileKey: selected.mapTileKey, featureId: identity, ...(selected.vertexPosition && {vertexPosition: selected.vertexPosition, pointValues: selected.pointValues})}
       : {mapTileKey: selected.mapTileKey, ...identity});
   }
 
@@ -1343,21 +1206,77 @@ export class GpuScene {
     }
   }
 
-  /** Return the representative physical altitude of one rendered pick. */
-  navigationAltitude(globalPickIndex: number): number | undefined {
-    const cached = this.picks.get(globalPickIndex)?.navigationAltitude;
-    if (cached !== undefined) {
-      return cached;
+  /** Original subset geometry from the still-installed owner; no requests or stylized offsets. */
+  snapGeometry(globalPickIndex: number): string {
+    const owned = this.ownedSnapPick(globalPickIndex);
+    return owned?.installed.snapGeometry?.(owned.record) ?? '{"parts":[],"surface":false,"surfaceHasHeight":false}';
+  }
+
+  /** Small material windows for a second, sample-ordinal pick pass. */
+  cloudSampleStores(globalPickIndex:number):{key:bigint;first:number;end:number}[]{
+    const owned=this.ownedSnapPick(globalPickIndex);if(!owned)return [];
+    const ranges=owned.installed.cloudRanges?.().filter(range=>range.channelOrdinal===owned.record.channelOrdinal&&range.entryOrdinal===owned.record.entryOrdinal&&range.endpointRole===owned.record.endpointRole)??[];
+    const stores=new Map<bigint,{key:bigint;first:number;end:number}>();
+    for(const span of owned.installed.spans){
+      if(!ranges.some(range=>range.materialKey===span.sourceMaterialKey&&range.firstRecord<span.sourceFirstRecord+span.range.recordCount&&range.firstRecord+range.recordCount>span.sourceFirstRecord))continue;
+      const key=span.store.materialKey,previous=stores.get(key),first=span.range.firstRecord,end=first+span.range.recordCount;
+      stores.set(key,{key,first:Math.min(previous?.first??first,first),end:Math.max(previous?.end??end,end)});
     }
-    const altitude =
-      this.ownedPackedPick(globalPickIndex)?.record.navigationAltitude;
-    return Number.isFinite(altitude) ? altitude : undefined;
+    return [...stores.values()];
+  }
+
+  /** Resolve one GPU ordinal against the still-installed contribution and source generation. */
+  async cloudSample(
+    globalPickIndex: number,
+    materialKey: bigint,
+    record: number
+  ): Promise<[number, number, number] | undefined> {
+    const owned = this.ownedSnapPick(globalPickIndex);
+    if (!owned) return undefined;
+    const span = owned.installed.spans.find(
+      span =>
+        span.store.materialKey === materialKey &&
+        record >= span.range.firstRecord &&
+        record < span.range.firstRecord + span.range.recordCount
+    );
+    if (!span) return undefined;
+    const sourceRecord = span.sourceFirstRecord + record - span.range.firstRecord;
+    const range = owned.installed
+      .cloudRanges?.()
+      .find(
+        range =>
+          range.materialKey === span.sourceMaterialKey &&
+          range.channelOrdinal === owned.record.channelOrdinal &&
+          range.entryOrdinal === owned.record.entryOrdinal &&
+          range.endpointRole === owned.record.endpointRole &&
+          sourceRecord >= range.firstRecord &&
+          sourceRecord < range.firstRecord + range.recordCount
+      );
+    if (!range) return undefined;
+    const position = await owned.installed.cloudPoint?.({
+      ...range,
+      ordinal: sourceRecord - range.firstRecord
+    });
+    return this.ownedSnapPick(globalPickIndex)?.installed === owned.installed ? position : undefined;
+  }
+
+  /**
+   * Key snap geometry by immutable publication identity so it survives unrelated preview updates.
+   */
+  snapGeometryOwner(globalPickIndex: number): object | undefined {
+    return this.ownedSnapPick(globalPickIndex)?.installed;
+  }
+
+  /** Retired buffers can outlive their logical source until the next GPU publication. */
+  private ownedSnapPick(index: number): OwnedPackedPick | undefined {
+    const owned=this.ownedPackedPick(index);
+    return owned && this.contributionByIdentity.get(owned.installed.identity)?.active===owned.installed ? owned : undefined;
   }
 
   /** Return the authored z-index and fixed primitive pass of one rendered pick. */
   pickOrder(
     globalPickIndex: number,
-  ): { zIndex: number; primitiveOrder: number } | undefined {
+  ): { zIndex: number; primitiveOrder: number; styleOrder: number; presentationOrder?: number } | undefined {
     const owned = this.ownedPackedPick(globalPickIndex);
     if (!owned) {
       return undefined;
@@ -1376,6 +1295,8 @@ export class GpuScene {
     return {
       zIndex: Number.isFinite(zIndex) ? (zIndex === 0 ? 0 : zIndex) : 0,
       primitiveOrder: record.presentationPrimitiveOrder,
+      styleOrder: installed.styleOrder,
+      ...(installed.presentationDomain === "drawing" ? {presentationOrder: 1} : {}),
     };
   }
 
@@ -1402,25 +1323,20 @@ export class GpuScene {
     );
   }
 
-  /** Resolve exact overlay targets into sparse scene-global picking indices. */
+  /** Resolve sparse overlay targets and collect the materials that could draw them. */
   interactionPicks(
     contributionIdentities: ReadonlySet<string>,
     targets: readonly TileFeatureId[],
+    materialKeys?: Set<bigint>,
   ): GpuSceneInteractionPick[] {
     const result = new Map<number, GpuSceneInteractionPick>();
     for (const target of targets) {
-      let indices = this.pickIndicesByTileAndFeature
+      // A pointer pick may already have indexed one marker. A separate style
+      // channel or contribution can draw another marker or label for it.
+      this.findInteractionTarget(contributionIdentities, target);
+      const indices = this.pickIndicesByTileAndFeature
         .get(target.mapTileKey)
         ?.get(target.featureId);
-      if (
-        indices === undefined ||
-        !this.pickIndicesIncludeContribution(indices, contributionIdentities)
-      ) {
-        this.findInteractionTarget(contributionIdentities, target);
-        indices = this.pickIndicesByTileAndFeature
-          .get(target.mapTileKey)
-          ?.get(target.featureId);
-      }
       if (indices === undefined) {
         continue;
       }
@@ -1428,6 +1344,7 @@ export class GpuScene {
         const selected = this.currentContributionPick(
           globalPickIndex,
           contributionIdentities,
+          materialKeys,
         );
         if (!selected) {
           continue;
@@ -1456,7 +1373,6 @@ export class GpuScene {
       globalPickIndex,
       installed,
       installed.resolvePick(record),
-      record.navigationAltitude,
     );
   }
 
@@ -1505,9 +1421,16 @@ export class GpuScene {
   private cacheScenePick(
     globalPickIndex: number,
     installed: InstalledContribution,
-    featureIds: FeaturePickIdentity | readonly FeaturePickIdentity[] | undefined,
-    navigationAltitude: number,
+    resolved: ReturnType<GpuScenePickResolver>,
   ): ScenePickRecord | undefined {
+    let vertexPosition: HoveredFeature["vertexPosition"];
+    let pointValues: HoveredFeature["pointValues"];
+    if (typeof resolved === "object" && "vertexId" in resolved) {
+      vertexPosition = resolved.position;
+      pointValues = resolved.pointValues;
+      resolved = resolved.vertexId;
+    }
+    const featureIds = resolved;
     if (featureIds === undefined || featureIds === "") {
       return undefined;
     }
@@ -1518,7 +1441,7 @@ export class GpuScene {
       contributionIdentity: installed.identity,
       mapTileKey: installed.mapTileKey,
       featureIds: [...new Map(identities.map(identity => [featurePickIdentityKey(identity), identity])).values()],
-      ...(Number.isFinite(navigationAltitude) ? { navigationAltitude } : {}),
+      ...(vertexPosition && {vertexPosition, pointValues}),
     };
     this.picks.set(globalPickIndex, selected);
     installed.resolvedPickIndices.push(globalPickIndex);
@@ -1530,10 +1453,9 @@ export class GpuScene {
   }
 
   /**
-   * Resolve a persisted target by scanning only relevant packed contributions.
-   *
-   * Ordinary pointer hover already decoded the exact Deck pick, so this slower
-   * path is reserved for URL-restored selections and externally supplied targets.
+   * Resolve all matching pick references once per target and installed revision.
+   * A replacement contribution starts with its own empty lookup cache, even if it
+   * uses the same tile identity. Unrequested rows keep their packed representation.
    */
   private findInteractionTarget(
     contributionIdentities: ReadonlySet<string>,
@@ -1542,65 +1464,74 @@ export class GpuScene {
     for (const identity of contributionIdentities) {
       const installed = this.contributionByIdentity.get(identity)?.active;
       const range = installed?.pickingRange;
-      if (!installed || !range || installed.mapTileKey !== target.mapTileKey) {
+      if (!installed || !range || installed.mapTileKey !== target.mapTileKey ||
+          installed.indexedInteractionTargets?.has(target.featureId)) {
         continue;
       }
-      const references = installed.findPickReferences(target.featureId);
-      if (references.length === 0) {
-        continue;
-      }
-      for (let local = 0; local < range.recordCount; ++local) {
-        const globalPickIndex = range.firstRecord + local;
-        const record = this.packedPick(installed, local);
-        // Native filtering retains source-row tuples even when an admitted
-        // rule emits no primitive. Only materialized rows receive the finite
-        // navigation-altitude sentinel while the primitive is appended.
-        if (!Number.isFinite(record.navigationAltitude)) {
-          continue;
-        }
-        if (
-          !references.some(
-            (reference) =>
-              reference.channelOrdinal === record.channelOrdinal &&
-              reference.entryOrdinal === record.entryOrdinal &&
-              reference.endpointRole === record.endpointRole,
-          )
-        ) {
-          continue;
-        }
-        const selected = this.picks.get(globalPickIndex) ??
-          this.cacheScenePick(
-            globalPickIndex,
-            installed,
-            installed.resolvePick(record),
-            record.navigationAltitude,
-          );
-        if (!selected) {
-          continue;
-        }
-        const canonicalTarget = selected.featureIds.includes(target.featureId);
-        if (!canonicalTarget &&
-            !selected.interactionAliases?.has(target.featureId)) {
-          (selected.interactionAliases ??= new Set()).add(target.featureId);
-          this.addPickIndex(
-            selected.mapTileKey,
-            target.featureId,
-            globalPickIndex,
-          );
+      for (const reference of installed.findPickReferences(target.featureId)) {
+        for (const table of installed.pickTables) {
+          for (const record of table.matchingRecords(reference)) {
+            this.indexInteractionPick(installed, range.firstRecord + record.localPickIndex, record, target.featureId);
+          }
         }
       }
+      (installed.indexedInteractionTargets ??= new Set()).add(target.featureId);
     }
   }
 
-  /** Return all active labels as one logical snapshot for the bounded TextLayer host. */
-    labels(): GpuSceneLabel[] {
+  /** Index a rendered primitive under its canonical identity and any matched relation endpoint. */
+  private indexInteractionPick(
+    installed: InstalledContribution,
+    globalPickIndex: number,
+    record: GpuPickRecordView,
+    targetFeatureId: string,
+  ): void {
+    // A source row can match the filter and still draw nothing. Only emitted
+    // primitives, labels and glTF proxies can contribute a highlight.
+    if (record.presentationPrimitiveOrder === 0 && !record.hasNonVectorPresentation) {
+      return;
+    }
+    const selected = this.picks.get(globalPickIndex) ??
+      this.cacheScenePick(globalPickIndex, installed, installed.resolvePick(record));
+    if (selected && !selected.featureIds.includes(targetFeatureId) && !selected.interactionAliases?.has(targetFeatureId)) {
+      (selected.interactionAliases ??= new Set()).add(targetFeatureId);
+      this.addPickIndex(selected.mapTileKey, targetFeatureId, globalPickIndex);
+    }
+  }
+
+  private readonly labelExclusions = new WeakMap<InstalledContribution, {featureId: string; indices: Set<number>}>();
+
+  /** Resolve one replacement per accepted contribution, never once per pointer/preview revision. */
+  private excludedLabels(active: InstalledContribution, target: TileFeatureId): Set<number> {
+    let cached = this.labelExclusions.get(active);
+    if (cached?.featureId !== target.featureId) {
+      const indices = new Set<number>();
+      // Resolve decorations through attribute-validity picks. Decode accepted labels once and reuse
+      // the set across preview revisions.
+      for (const label of active.labels) {
+        const index = label.globalPickIndex;
+        if (index !== null && this.scenePick(index)?.featureIds.some(id =>
+          typeof id === 'string' && stripFeatureInspectionTarget(id) === target.featureId)) indices.add(index);
+      }
+      cached = {featureId: target.featureId, indices};
+      this.labelExclusions.set(active, cached);
+    }
+    return cached.indices;
+  }
+
+  /** One snapshot replaces accepted text only while its preview is actually admitted. */
+    labels(domain?: GpuPresentationDomain, replacement?: GpuLabelReplacement): GpuSceneLabel[] {
         const result: GpuSceneLabel[] = [];
+        const replacing = replacement && [...this.contributionByIdentity.values()].some(entry =>
+            entry.active?.mapTileKey === replacement.previewMapTileKey && (!domain || entry.active.presentationDomain === domain));
         for (const entry of this.contributionByIdentity.values()) {
             const active = entry.active;
-            if (active) {
+            if (active && (!domain || active.presentationDomain === domain)) {
+                const excluded = replacing && active.mapTileKey === replacement.target.mapTileKey
+                    ? this.excludedLabels(active, replacement.target) : undefined;
                 result.push(
                     ...active.labels.filter(
-                        (label) => label.minLod <= Math.ceil(active.lod),
+                        (label) => label.minLod <= Math.ceil(active.lod) && !excluded?.has(label.globalPickIndex ?? -1),
                     ),
                 );
             }
@@ -1614,6 +1545,7 @@ export class GpuScene {
       return;
     }
     this.destroyed = true;
+    this.presentedMaterialFlags = 0;
     for (const store of this.storesByMaterial.values()) {
       store.destroy();
     }
@@ -1621,21 +1553,13 @@ export class GpuScene {
     this.originLookup.destroy();
     this.contributionLookup.destroy();
     this.zIndexLookup.destroy();
+    this.orderAddressLookup.destroy();
+    this.sceneOrder.clear();
     this.originsByIdentity.clear();
     this.originsByKey.clear();
     this.contributionByIdentity.clear();
     this.contributionByKey.clear();
-    this.zIndexReferenceCounts.clear();
-    this.tieBreakerReferenceCountsByZIndex.clear();
-    this.semanticZIndexReferenceCounts.clear();
     this.pendingContributionLookupRows.clear();
-    this.zIndexEntryBySignature.clear();
-    this.zIndexSlotsBySignature.clear();
-    this.zIndexSignatureBySlot.clear();
-    this.encodedZIndexRowsBySignature.clear();
-    this.pendingZIndexLookupSlots.clear();
-    this.authoredZIndexReferenceCount = 0;
-    this.sceneOrderDirty = false;
     this.activeContributionBySlot.clear();
     this.presentationReleases.length = 0;
     this.pickOwnerSlots = new Uint32Array();
@@ -1650,6 +1574,16 @@ export class GpuScene {
   /** Revision of the material-buffer generation currently visible to Deck models. */
   get presentationRevision(): number {
     return this._presentationRevision;
+  }
+
+  /**
+   * An overlay can contribute a visible or pickable pixel only if its support
+   * surface is also drawn. Keep this in step with the published buffer bounds
+   * so every screen and picking pass can answer it without walking the tiles.
+   */
+  get hasSemanticOverlays(): boolean {
+    const pair = GpuMaterialFlag.SemanticSupport | GpuMaterialFlag.SemanticOverlay;
+    return (this.presentedMaterialFlags & pair) === pair;
   }
 
   /** Publish admitted material buffers as one coherent model-visible scene revision. */
@@ -1667,12 +1601,18 @@ export class GpuScene {
         this.releaseInstalled(installed);
       }
       this.presentationReleases.length = 0;
-      for (const store of this.storesByMaterial.values()) {
+      let flags = 0;
+      for (const [key, store] of this.storesByMaterial) {
         store.publish();
+        if (store.presentedHighWaterRecord > 0) {
+          flags |= this.streamLayoutByMaterial.get(key)!.flags;
+        }
       }
       this.originLookup.publish();
       this.contributionLookup.publish();
       this.zIndexLookup.publish();
+      this.orderAddressLookup.publish();
+      this.presentedMaterialFlags = flags;
       this._presentationRevision = this._revision;
       return true;
     } catch (error) {
@@ -1693,6 +1633,7 @@ export class GpuScene {
     this.originLookup.releaseRetiredTextures();
     this.contributionLookup.releaseRetiredTextures();
     this.zIndexLookup.releaseRetiredTextures();
+    this.orderAddressLookup.releaseRetiredTextures();
     // Contribution ranges are released during publication, after the earlier
     // removal-time prune. Reclaim empty stores only once models have rebound.
     if (this.pruneEmptyStores()) {
@@ -1709,12 +1650,12 @@ export class GpuScene {
     return this.contributionLookup.texture;
   }
 
-  get zIndexTexture(): Texture | null {
-    return this.zIndexLookup.texture;
+  get orderAddressTexture(): Texture | null {
+    return this.orderAddressLookup.texture;
   }
 
-  get lookupTextureWidth(): number {
-    return LOOKUP_TEXTURE_WIDTH;
+  get zIndexTexture(): Texture | null {
+    return this.zIndexLookup.texture;
   }
 
   /** Exclusive scene-global picking bound required by sparse target textures. */
@@ -1723,14 +1664,16 @@ export class GpuScene {
   }
 
   /** Expose live material stores and immutable layouts to the vector layer. */
-  materialStores(): readonly GpuSceneMaterialStore[] {
+  materialStores(domain?: GpuPresentationDomain): readonly GpuSceneMaterialStore[] {
     const result: GpuSceneMaterialStore[] = [];
     for (const [materialKey, store] of this.storesByMaterial) {
       const layout = this.streamLayoutByMaterial.get(materialKey);
       if (!layout) {
         throw new Error("GPU material store has no stream layout.");
       }
+      if (domain && layout.presentationDomain !== domain) continue;
       result.push({
+        presentationDomain: layout.presentationDomain,
         kind: layout.kind,
         flags: layout.flags,
         styleOrder: layout.styleOrder,
@@ -1765,15 +1708,15 @@ export class GpuScene {
       lookupUploadedBytes:
         this.originLookup.uploadedBytes +
         this.contributionLookup.uploadedBytes +
-        this.zIndexLookup.uploadedBytes,
+        this.zIndexLookup.uploadedBytes + this.orderAddressLookup.uploadedBytes,
       lookupUploadCount:
         this.originLookup.uploadCount +
         this.contributionLookup.uploadCount +
-        this.zIndexLookup.uploadCount,
+        this.zIndexLookup.uploadCount + this.orderAddressLookup.uploadCount,
       lookupGrowthCount:
         this.originLookup.growthCount +
         this.contributionLookup.growthCount +
-        this.zIndexLookup.growthCount,
+        this.zIndexLookup.growthCount + this.orderAddressLookup.growthCount,
       fatalPresentationFailures: this.fatalPresentationFailures,
       labels: this.labelCount,
       stores: [...this.storesByMaterial.values()].map((store) =>
@@ -1809,6 +1752,7 @@ export class GpuScene {
   private storeFor(
     stream: GpuRenderPacketView["streams"][number],
     styleOrder: number,
+    presentationDomain: GpuPresentationDomain,
   ): GpuPrimitiveStore {
     if (
       !Number.isSafeInteger(styleOrder) ||
@@ -1821,7 +1765,10 @@ export class GpuScene {
     // order is a separate bounded draw bucket: unlike tiles, it must remain a
     // model boundary because no-depth and translucent records cannot recover
     // authored paint order from clip-space bias alone.
-    const drawMaterialKey = (stream.materialKey << 32n) | BigInt(styleOrder);
+    // A physical store cannot mix records consumed by different visible hosts.
+    // The additional bit is browser-local, above the native uint64 material key.
+    const drawMaterialKey = (stream.materialKey << 32n) | BigInt(styleOrder) |
+      (presentationDomain === "drawing" ? 1n << 96n : 0n);
     const existingLayout = this.streamLayoutByMaterial.get(drawMaterialKey);
     if (
       existingLayout &&
@@ -1851,6 +1798,7 @@ export class GpuScene {
         kind: stream.kind,
         flags: stream.flags,
         styleOrder,
+        presentationDomain,
         renderOrder: stream.renderOrder,
         stride: stream.recordStride,
         glowColor: [...stream.glowColor],
@@ -2021,251 +1969,25 @@ export class GpuScene {
     this.pendingContributionLookupRows.set(slot, new Float32Array(4));
   }
 
-  /**
-   * Maintain ordering-domain counts and reverse references as contributions change.
-   *
-   * A newly allocated row is always dirty. Existing rows are revisited only
-   * when an authored value, tie bucket, or semantic group enters or leaves the
-   * active domain and therefore may change its encoded mapping.
-   */
-  private changeSceneOrderReferences(
-    installed: InstalledContribution,
-    delta: -1 | 1,
-  ): void {
-    let domainChanged = false;
-    let mappingRequired = false;
-    const update = (references: Map<number, number>, key: number): void => {
-      const previous = references.get(key) ?? 0;
-      const next = previous + delta;
-      if (next < 0) {
-        throw new Error("GPU scene z-index references are unbalanced.");
-      }
-      if (next === 0) {
-        references.delete(key);
-      } else {
-        references.set(key, next);
-      }
-      if (previous === 0 || next === 0) {
-        domainChanged = true;
-      }
-    };
-    const hadAuthoredZIndex = this.authoredZIndexReferenceCount > 0;
-    if (
-      installed.zIndices.length > 0 &&
-      (!installed.zIndexRange ||
-        installed.zIndexRange.recordCount !== installed.zIndices.length)
-    ) {
-      throw new Error("GPU scene contribution has an invalid z-index range.");
-    }
-    installed.zIndices.forEach((entry, index) => {
-      const slot = installed.zIndexRange!.firstRecord + index;
-      const signature = zIndexOrderSignature(entry);
-      if (delta > 0) {
-        if (this.zIndexSignatureBySlot.has(slot)) {
-          throw new Error("GPU scene z-index slot is already active.");
-        }
-        this.zIndexSignatureBySlot.set(slot, signature);
-        let slots = this.zIndexSlotsBySignature.get(signature);
-        if (!slots) {
-          slots = new Set<number>();
-          this.zIndexSlotsBySignature.set(signature, slots);
-          this.zIndexEntryBySignature.set(signature, entry);
-        }
-        slots.add(slot);
-        this.pendingZIndexLookupSlots.add(slot);
-        mappingRequired ||= !this.encodedZIndexRowsBySignature.has(signature);
-      } else {
-        if (this.zIndexSignatureBySlot.get(slot) !== signature) {
-          throw new Error("GPU scene z-index slot references are unbalanced.");
-        }
-        this.zIndexSignatureBySlot.delete(slot);
-        this.pendingZIndexLookupSlots.delete(slot);
-        const slots = this.zIndexSlotsBySignature.get(signature);
-        if (!slots?.delete(slot)) {
-          throw new Error("GPU scene z-index signature is missing its slot.");
-        }
-        if (slots.size === 0) {
-          this.zIndexSlotsBySignature.delete(signature);
-          this.zIndexEntryBySignature.delete(signature);
-          this.encodedZIndexRowsBySignature.delete(signature);
-        }
-      }
-      const authored = Number.isFinite(entry.value);
-      const normalized = authored ? entry.value : 0;
-      const value = normalized === 0 ? 0 : normalized;
-      update(this.zIndexReferenceCounts, value);
-      if (authored) {
-        this.authoredZIndexReferenceCount += delta;
-        let tieBreakers =
-          this.tieBreakerReferenceCountsByZIndex.get(value);
-        if (!tieBreakers) {
-          if (delta < 0) {
-            throw new Error("GPU scene z-index tie references are missing.");
-          }
-          tieBreakers = new Map<number, number>();
-          this.tieBreakerReferenceCountsByZIndex.set(value, tieBreakers);
-        }
-        update(tieBreakers, entry.tieBreaker >>> 0);
-        if (tieBreakers.size === 0) {
-          this.tieBreakerReferenceCountsByZIndex.delete(value);
-        }
-      }
-      const semanticGroup = entry.semanticGroup >>> 0;
-      if (semanticGroup !== 0) {
-        let semanticValues =
-          this.semanticZIndexReferenceCounts.get(semanticGroup);
-        if (!semanticValues) {
-          if (delta < 0) {
-            throw new Error("GPU scene semantic z-index references are missing.");
-          }
-          semanticValues = new Map<number, number>();
-          this.semanticZIndexReferenceCounts.set(
-            semanticGroup,
-            semanticValues,
-          );
-        }
-        update(semanticValues, value);
-        if (semanticValues.size === 0) {
-          this.semanticZIndexReferenceCounts.delete(semanticGroup);
-        }
-      }
-    });
-    if (this.authoredZIndexReferenceCount < 0) {
-      throw new Error("GPU scene authored z-index references are unbalanced.");
-    }
-    domainChanged ||=
-      hadAuthoredZIndex !== (this.authoredZIndexReferenceCount > 0);
-    this.sceneOrderDirty ||= domainChanged || mappingRequired;
-  }
-
-  /**
-   * Publish only lookup rows changed by the next coherent presentation.
-   *
-   * Tile-local ranks are invalid once contributions share persistent material
-   * buffers: the same authored value can otherwise receive a different depth in
-   * each tile and let lower geometry occlude its neighbors. Domain changes still
-   * resolve globally, but reverse references limit uploads to signatures whose
-   * encoded rows actually changed.
-   */
+  /** Publish activation tokens, packet-local addresses and shared depths together. */
   private updateSceneOrderLookups(): void {
-    const domainWasDirty = this.sceneOrderDirty;
     const startedAt = performance.now();
-    const contributionUpdates = coalesceLookupRows(
-      this.pendingContributionLookupRows,
-    );
-    const dirtyZIndexSlots = new Set(this.pendingZIndexLookupSlots);
-    const nextEncodedRows = domainWasDirty
-      ? this.resolveEncodedZIndexRows()
-      : null;
-    if (nextEncodedRows) {
-      for (const [signature, row] of nextEncodedRows) {
-        if (
-          lookupRowsEqual(
-            this.encodedZIndexRowsBySignature.get(signature),
-            row,
-          )
-        ) {
-          continue;
-        }
-        for (const slot of this.zIndexSlotsBySignature.get(signature) ?? []) {
-          dirtyZIndexSlots.add(slot);
-        }
-      }
-    }
-    const encodedRows = nextEncodedRows ?? this.encodedZIndexRowsBySignature;
-    const zIndexRows = new Map<number, Float32Array>();
-    for (const slot of dirtyZIndexSlots) {
-      const signature = this.zIndexSignatureBySlot.get(slot);
-      if (!signature) {
-        continue;
-      }
-      const row = encodedRows.get(signature);
-      if (!row) {
-        throw new Error("GPU scene z-index signature has no encoded row.");
-      }
-      zIndexRows.set(slot, row);
-    }
-    const zIndexUpdates = coalesceLookupRows(zIndexRows);
+    const contributions = coalesceLookupRows(this.pendingContributionLookupRows);
+    const { addresses, ranks } = this.sceneOrder.takeUpdates();
+    const rankUpdates = coalesceLookupRows(ranks);
+    this.contributionLookup.validateRanges(contributions);
+    this.orderAddressLookup.validateRanges(addresses);
+    this.zIndexLookup.validateRanges(rankUpdates);
 
-    // Validate both tables before the first in-place write. GPU failures after
-    // this point poison the scene instead of invoking an expensive rollback.
-    this.contributionLookup.validateRanges(contributionUpdates);
-    this.zIndexLookup.validateRanges(zIndexUpdates);
-    this.contributionLookup.setRanges(contributionUpdates);
-    this.zIndexLookup.setRanges(zIndexUpdates);
-
-    this.lastContributionLookupRows =
-      this.pendingContributionLookupRows.size;
-    this.lastZIndexLookupRows = zIndexRows.size;
+    this.contributionLookup.setRanges(contributions);
+    this.orderAddressLookup.setRanges(addresses);
+    this.zIndexLookup.setRanges(rankUpdates);
+    this.lastContributionLookupRows = this.pendingContributionLookupRows.size;
+    this.lastZIndexLookupRows = ranks.size;
     this.pendingContributionLookupRows.clear();
-    this.pendingZIndexLookupSlots.clear();
-    if (nextEncodedRows) {
-      this.encodedZIndexRowsBySignature.clear();
-      for (const [signature, row] of nextEncodedRows) {
-        this.encodedZIndexRowsBySignature.set(signature, row);
-      }
-      this.sceneOrderDirty = false;
-    }
-    if (domainWasDirty || zIndexRows.size > 0) {
+    if (ranks.size || addresses.length) {
       this.lastZIndexUpdateMs = performance.now() - startedAt;
     }
-  }
-
-  /** Resolve each unique active order signature into its rounded GPU row. */
-  private resolveEncodedZIndexRows(): Map<string, Float32Array> {
-    const orderedZIndices = [...this.zIndexReferenceCounts.keys()].sort(
-      (left, right) => left - right,
-    );
-    const depthRanks = allocateDepthRanks(
-      orderedZIndices,
-      this.tieBreakerReferenceCountsByZIndex,
-    );
-    const compactSemanticGroups = new Map(
-      [...this.semanticZIndexReferenceCounts.keys()]
-        .sort((left, right) => left - right)
-        .map((group, index) => [group, index + 1]),
-    );
-    const semanticDepthByGroup = new Map<number, Map<number, number>>();
-    for (const [group, references] of
-      this.semanticZIndexReferenceCounts) {
-      const ordered = [...references.keys()].sort(
-        (left, right) => left - right,
-      );
-      const depths = new Map<number, number>();
-      ordered.forEach((value, rank) => {
-        depths.set(value, 1 - (rank + 1) / (ordered.length + 1));
-      });
-      semanticDepthByGroup.set(group, depths);
-    }
-    const step = this.authoredZIndexReferenceCount > 0
-      ? MAX_LOCAL_CLIP_SPACE_BIAS / depthRanks.slotCount
-      : 0;
-    const result = new Map<string, Float32Array>();
-    for (const [signature, entry] of this.zIndexEntryBySignature) {
-      const authored = Number.isFinite(entry.value);
-      const normalized = authored ? entry.value : 0;
-      const value = normalized === 0 ? 0 : normalized;
-      const allocation = depthRanks.allocations.get(value);
-      if (!allocation) {
-        throw new Error("GPU scene z-index value has no depth allocation.");
-      }
-      // The renderer puts a Morton tile phase in the low bits. Power-of-two
-      // masking preserves that spatial coloring instead of randomly letting
-      // neighboring tile-edge geometry collide in the same depth bucket.
-      const tieOrdinal = authored
-        ? (entry.tieBreaker >>> 0) & (allocation.tieBucketCount - 1)
-        : 0;
-      const row = new Float32Array(4);
-      row[0] = (allocation.firstSlot + tieOrdinal) * step;
-      const semanticGroup = entry.semanticGroup >>> 0;
-      if (semanticGroup !== 0) {
-        row[1] = compactSemanticGroups.get(semanticGroup) ?? 0;
-        row[2] =
-          semanticDepthByGroup.get(semanticGroup)?.get(value) ?? 0.5;
-      }
-      result.set(signature, row);
-    }
-    return result;
   }
 
   /** Remove one semantic pick from both sparse target and dense index tables. */
@@ -2358,6 +2080,7 @@ export class GpuScene {
   private currentContributionPick(
     globalPickIndex: number,
     contributionIdentities: ReadonlySet<string>,
+    materialKeys?: Set<bigint>,
   ): ScenePickRecord | undefined {
     const selected = this.picks.get(globalPickIndex);
     if (!selected ||
@@ -2367,11 +2090,16 @@ export class GpuScene {
     const active = this.contributionByIdentity
       .get(selected.contributionIdentity)?.active;
     const range = active?.pickingRange;
-    return range &&
-      globalPickIndex >= range.firstRecord &&
-      globalPickIndex < range.firstRecord + range.recordCount
-      ? selected
-      : undefined;
+    if (!range || globalPickIndex < range.firstRecord ||
+        globalPickIndex >= range.firstRecord + range.recordCount) {
+      return undefined;
+    }
+    // A pick can contribute to multiple primitive types. Keep all of its owner's
+    // spans, then let the mask texture filter individual instances as usual.
+    if (materialKeys) {
+      for (const span of active.spans) materialKeys.add(span.store.materialKey);
+    }
+    return selected;
   }
 
   /** Reserve one stable origin slot and upload its float64 high/low decomposition. */
@@ -2390,7 +2118,7 @@ export class GpuScene {
       }
       return existing;
     }
-    const key = this.uniqueHash(identity, "gpu-origin-v1", this.originsByKey);
+    const key = ++this.nextOwnerKey;
     const slotRange = this.originSlots.allocate(1);
     const initialPosition: [number, number, number] = position ?? [0, 0, 0];
     const entry: OriginEntry = {
@@ -2443,17 +2171,13 @@ export class GpuScene {
     entry.resolved = true;
   }
 
-  /** Reserve one collision-checked producer identity; revisions own GPU slots. */
+  /** Reserve the producer key shared by its active and in-flight revisions. */
   private reserveContribution(identity: string): ContributionEntry {
     const existing = this.contributionByIdentity.get(identity);
     if (existing) {
       return existing;
     }
-    const key = this.uniqueHash(
-      identity,
-      "gpu-contribution-v1",
-      this.contributionByKey,
-    );
+    const key = ++this.nextOwnerKey;
     const entry: ContributionEntry = {
       identity,
       key,
@@ -2499,19 +2223,6 @@ export class GpuScene {
     }
     this.contributionByIdentity.delete(entry.identity);
     this.contributionByKey.delete(entry.key);
-  }
-
-  /** Produce a deterministic 64-bit key and fail rather than conflate collisions. */
-  private uniqueHash<T>(
-    identity: string,
-    namespace: string,
-    existing: Map<bigint, T>,
-  ): bigint {
-    const key = BigInt(`0x${sipHash64Hex(identity, namespace)}`);
-    if (existing.has(key)) {
-      throw new Error(`GPU scene key collision for '${identity}'.`);
-    }
-    return key;
   }
 
   /** Permanently reject this renderer generation after an unsafe partial publish. */

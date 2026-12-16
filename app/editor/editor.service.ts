@@ -1,15 +1,21 @@
+import {applySourceChanges} from './editor-source.util';
+import {EditorState, Extension, StateEffect, Transaction} from '@codemirror/state';
+import {history, isolateHistory, undo, redo, undoDepth, redoDepth} from '@codemirror/commands';
 import {Injectable} from '@angular/core';
 import {BehaviorSubject, Observable, Subject} from 'rxjs';
 
 /** Enumerates the editor modes supported by the shared code editor wrapper. */
-export type EditorLanguage = 'yaml' | 'json';
+export type EditorLanguage = 'yaml' | 'json' | 'text';
 
 /** Describes the initial state for one shared editor session. */
 export interface EditorSessionConfig {
     id: string;
     source: string;
     readOnly?: boolean;
+    styleCompletions?: boolean;
     language?: EditorLanguage;
+    preserveLineEndings?: boolean;
+    extensions?: Extension[];
 }
 
 /** Line-oriented navigation target for one shared editor session. */
@@ -32,6 +38,9 @@ export interface EditorSession {
     saveRequested$: Subject<void>;
     language: EditorLanguage;
     readOnly: boolean;
+    styleCompletions: boolean;
+    preserveLineEndings: boolean;
+    extensions: Extension[];
 }
 
 @Injectable()
@@ -41,10 +50,12 @@ export interface EditorSession {
  */
 export class EditorService {
 
+    private readonly states = new Map<string, EditorState>();
     private readonly sessions = new Map<string, EditorSession>();
     private readonly pendingRevealRequests = new Map<string, EditorRevealRequest>();
     private nextRevealRequestId = 0;
     readonly sessionChanged$ = new Subject<string>();
+    readonly readOnlyChanged$ = new Subject<string>();
     readonly revealRequested$ = new Subject<EditorRevealRequest>();
 
     /** Creates or replaces an editor session and broadcasts that the session set changed. */
@@ -59,9 +70,13 @@ export class EditorService {
             source$: new BehaviorSubject<string>(config.source),
             saveRequested$: new Subject<void>(),
             language: config.language ?? 'yaml',
+            styleCompletions: config.styleCompletions ?? false,
+            preserveLineEndings: config.preserveLineEndings ?? false,
+            extensions: config.extensions ?? [],
             readOnly: config.readOnly ?? false
         };
         this.sessions.set(session.id, session);
+        this.states.set(session.id, EditorState.create({doc: config.source, extensions: [history(), ...session.extensions]}));
         this.sessionChanged$.next(session.id);
         return session;
     }
@@ -81,16 +96,59 @@ export class EditorService {
         return this.sessions.get(id)?.source$.getValue() ?? '';
     }
 
+    /** Updates server capabilities without replacing the document's editing history. */
+    setReadOnly(id: string, readOnly: boolean): void {
+        const session = this.sessions.get(id);
+        if (!session || session.readOnly === readOnly) return;
+        session.readOnly = readOnly;
+        this.readOnlyChanged$.next(id);
+    }
+
     /** Update an existing session, including read-only UI sessions; unchanged text is ignored. */
-    updateSessionSource(id: string, source: string): void {
+    updateSessionSource(id: string, source: string, effects: StateEffect<unknown>[] = [], addToHistory = true): void {
         const session = this.sessions.get(id);
         if (!session) {
             return;
         }
-        if (session.source$.getValue() === source) {
+        if (session.source$.getValue() === source && !effects.length) {
             return;
         }
+        const state = this.states.get(id);
+        if (state && (!state.doc.eq(state.toText(source)) || effects.length)) {
+            const before = state.doc.toString(), after = state.toText(source).toString();
+            let from = 0, suffix = 0;
+            while (from < before.length && from < after.length && before[from] === after[from]) ++from;
+            while (suffix < before.length-from && suffix < after.length-from && before[before.length-suffix-1] === after[after.length-suffix-1]) ++suffix;
+            this.states.set(id, state.update({changes: {from, to: before.length-suffix, insert: after.slice(from, after.length-suffix)}, effects, annotations: [isolateHistory.of('full'), Transaction.addToHistory.of(addToHistory)]}).state);
+        }
         session.source$.next(source);
+    }
+
+    /** Retain the same CodeMirror history while a document moves between Quick, tray and raw editor. */
+    attachState(id: string, extensions: Extension[]): EditorState {
+        const state = this.states.get(id) ?? EditorState.create();
+        const configured = state.update({effects: StateEffect.reconfigure.of([...extensions, ...(this.sessions.get(id)?.extensions ?? [])])}).state;
+        this.states.set(id, configured); return configured;
+    }
+    detachState(id: string): void {
+        const state = this.states.get(id);
+        if (state) this.states.set(id, state.update({effects: StateEffect.reconfigure.of([history(), ...(this.sessions.get(id)?.extensions ?? [])])}).state);
+    }
+    /** Report history availability from the retained editor state for non-editor surfaces. */
+    canHistory(id: string, direction: 'undo' | 'redo'): boolean {
+        const state = this.states.get(id);
+        return !!state && (direction === 'undo' ? undoDepth(state) : redoDepth(state)) > 0;
+    }
+    editorState(id: string): EditorState | undefined { return this.states.get(id); }
+    acceptState(id: string, state: EditorState, source: string): void {
+        this.states.set(id, state); this.updateSessionSource(id, source);
+    }
+    history(id: string, direction: 'undo' | 'redo'): boolean {
+        const state = this.states.get(id), session = this.sessions.get(id);
+        if (!state || !session || session.readOnly) return false;
+        return (direction === 'undo' ? undo : redo)({state, dispatch: transaction => {
+            this.states.set(id, transaction.state); session.source$.next(session.preserveLineEndings ? applySourceChanges(session.source$.value, transaction.changes) : transaction.state.doc.toString());
+        }});
     }
 
     /** Emits a save request for the given editor session. */
@@ -148,7 +206,7 @@ export class EditorService {
             return;
         }
         this.disposeSession(session);
-        this.sessions.delete(id);
+        this.sessions.delete(id); this.states.delete(id);
         this.pendingRevealRequests.delete(id);
         this.sessionChanged$.next(id);
     }

@@ -476,7 +476,8 @@ export function isDeckInteractionMaskLayer(layerId: string): boolean {
 export function deckInteractionOutlineUniforms(
     effect: DeckInteractionEffect,
     textureSize: [number, number] = [1, 1],
-    stripeOrigin: [number, number] = [0, 0]
+    stripeOrigin: [number, number] = [0, 0],
+    symbolScale = 1
 ): DeckInteractionOutlineUniforms {
     const edgeBlurRadius = interactionEdgeBlurRadius(effect);
     // A Gaussian coverage value is approximately 0.5 at the silhouette and
@@ -504,11 +505,11 @@ export function deckInteractionOutlineUniforms(
         opacity: clamp(effect.opacity, 0, 1),
         edgeThreshold,
         haloOpacity: clamp(effect.haloOpacity, 0, 1),
-        stripeSpacing: Math.max(0, effect.stripeSpacing),
-        stripeWidth: Math.max(0, effect.stripeWidth),
+        stripeSpacing: Math.max(0, effect.stripeSpacing) * symbolScale,
+        stripeWidth: Math.max(0, effect.stripeWidth) * symbolScale,
         stripeOpacity: clamp(effect.stripeOpacity, 0, 1),
-        stripeOffset: effect.stripeOffset,
-        stripeSoftness: Math.max(0, effect.stripeSoftness),
+        stripeOffset: effect.stripeOffset * symbolScale,
+        stripeSoftness: Math.max(0, effect.stripeSoftness) * symbolScale,
         hasTint: effect.tint && effect.tintMix > 0 && effect.opacity > 0
             ? 1
             : 0,
@@ -617,6 +618,9 @@ class DeckInteractionOutlineLayer extends Layer<Required<OutlineLayerProps>> {
  * are allocated only when a registered mask layer is present in a render frame.
  */
 export class DeckInteractionOutline implements Effect {
+    /** Strokes in the fullscreen outline pass are specified in map-symbol pixels. */
+    symbolScale = 1;
+
     readonly id = "deck-interaction-outline-service";
     readonly props = null;
     readonly useInPicking = false;
@@ -807,7 +811,7 @@ export class DeckInteractionOutline implements Effect {
             uniforms: deckInteractionOutlineUniforms(
                 group.effect,
                 [identityTexture.width, identityTexture.height],
-                group.stripeOrigin)
+                group.stripeOrigin, this.symbolScale)
         };
     }
 
@@ -966,8 +970,8 @@ export class DeckInteractionOutline implements Effect {
         // The outer optimized Gaussian tap is 3.2307 sample steps away. Scale
         // the step so the style's radius remains the approximate visible
         // extent instead of accidentally becoming three times as large.
-        const haloSampleScale = haloRadius / GAUSSIAN_SAMPLE_EXTENT;
-        const edgeSampleScale = edgeRadius / GAUSSIAN_SAMPLE_EXTENT;
+        const haloSampleScale = this.symbolScale * haloRadius / GAUSSIAN_SAMPLE_EXTENT;
+        const edgeSampleScale = this.symbolScale * edgeRadius / GAUSSIAN_SAMPLE_EXTENT;
         // Extract semantic boundaries once. Folding this into each Gaussian
         // tap would multiply the 3x3 identity comparison by five.
         this.renderBlurPass(

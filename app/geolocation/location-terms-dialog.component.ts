@@ -8,6 +8,7 @@ import {LocationPolicyService} from "./location-policy.service";
     selector: "location-terms-dialog",
     template: `
         <app-dialog header="Location search terms"
+                    styleClass="location-terms-dialog"
                     [visible]="policy.dialogMode !== null && !coordinatesPolicy.legalDialogVisible"
                     (visibleChange)="onVisibleChange($event)"
                     [modal]="true" [draggable]="false" [resizable]="false"
@@ -35,10 +36,6 @@ import {LocationPolicyService} from "./location-policy.service";
             </div>
         </app-dialog>
     `,
-    styles: [`
-        .location-terms-setting { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 1rem 0; }
-        .location-terms-actions { display: flex; justify-content: flex-end; }
-    `],
     standalone: false
 })
 export class LocationTermsDialogComponent {

@@ -6,6 +6,7 @@
 #include "style.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,9 +31,14 @@ struct StyleFilterPlanIssue
  */
 struct StyleFilterPlan
 {
+    /** One optional trailing projection for point markers. Keep the paint slots stable. */
+    static constexpr std::string_view PointValuesPrefix = "$attributes.*.$samples.arr(";
+    std::string pointValuesExpression;
     bool valid = true;
     std::vector<mapget::FeatureLayerFilterChannel> channels;
     std::vector<StyleFilterPlanIssue> issues;
+    /** Coverage switches belong to the viewer. Mapget receives only the resulting channels. */
+    std::map<std::string, std::string> selectedFeatureOptions;
 
     [[nodiscard]] NativeJsValue toJsValue() const;
 };

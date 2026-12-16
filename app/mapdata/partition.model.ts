@@ -76,15 +76,17 @@ export function partitionsEqual(
     return left.kind === right.kind && left.id === right.id;
 }
 
+interface PartitionKeyParser {
+    parseMapPartitionKey?: (key: string) => unknown;
+    parseMapTileKey: (key: string) => unknown;
+}
+
 /**
  * Decode a MapPartitionKey through the current WASM API, with a tile-only
  * fallback for lightweight tests and rolling host/WASM upgrades.
  */
 export function parseMapPartitionKey(
-    library: {
-        parseMapPartitionKey?: (key: string) => unknown;
-        parseMapTileKey: (key: string) => unknown;
-    },
+    library: PartitionKeyParser,
     key: string
 ): [string, string, PartitionId] {
     if (typeof library.parseMapPartitionKey === "function") {
@@ -101,4 +103,16 @@ export function parseMapPartitionKey(
         String(legacy[1]),
         tilePartition(Number(legacy[2]))
     ];
+}
+
+/** Decode an optional inspection or pick reference without propagating a malformed key. */
+export function parseMapPartitionKeyOrNull(
+    library: PartitionKeyParser,
+    key: string
+): [string, string, PartitionId] | null {
+    try {
+        return parseMapPartitionKey(library, key);
+    } catch {
+        return null;
+    }
 }

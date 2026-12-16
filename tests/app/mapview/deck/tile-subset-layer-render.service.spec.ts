@@ -41,6 +41,16 @@ const EMPTY_SCENE = {
     }]
 };
 
+it("reserves one reusable preview worker independently of ordinary pool credit", () => {
+    const service = new TileSubsetLayerRenderService();
+    const preview = service.previewRenderer();
+    expect(service.previewRenderer()).toBe(preview);
+    expect(preview.activeWorkerCount()).toBe(1);
+    expect(preview.availableWorkerSlots()).toBe(1);
+    expect(preview).not.toBe(service);
+    service.ngOnDestroy();
+});
+
 function completedTile(
     service: TileSubsetLayerRenderService,
     current = true,
@@ -186,6 +196,30 @@ describe("TileSubsetLayerRenderService scheduling", () => {
         for (const job of jobs) expect(job.reject).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])("reuses an idle installed catalog without waiting for a busy worker (%s)", async busy => {
+        const service = new TileSubsetLayerRenderService();
+        const internal = service as any;
+        const posts = [vi.fn(), vi.fn()];
+        const task = {type:'TileSubsetLayerRenderTask', taskId:'next', visualizationId:'shape', renderSignature:'next', mapId:'Local',
+            catalogRevision:2, stringPoolId:'Local', styleKey:'drawing', iconCatalogVersion:0,
+            subsetBlob:new Uint8Array(1), dataSourceInfoBlob:new Uint8Array(1)};
+        internal.workers = posts.map(postMessage => ({postMessage}));
+        internal.catalogKeysByWorker = [new Set(['1:Local']), new Set(['2:Local'])];
+        internal.fieldDictSizesByWorker = [new Map(), new Map()];
+        internal.styleKeysByWorker = [new Set(), new Set()];
+        internal.iconCatalogVersionByWorker = [-1, -1];
+        internal.runningTaskIdByWorker = [null, busy ? 'previous' : null];
+        internal.idleWorkers = busy ? [0] : [0, 1];
+        internal.queue = [{task, schemas:[], reject:vi.fn()}];
+        internal.latestSignatureByVisualization.set('shape','next');
+        internal.ensureWorkers = vi.fn().mockResolvedValue(undefined);
+        internal.activeWorkerCount = () => 2;
+        await internal.pump();
+        expect(posts[busy ? 0 : 1]).toHaveBeenCalledOnce();
+        expect(posts[busy ? 1 : 0]).not.toHaveBeenCalled();
+        expect(posts[busy ? 0 : 1].mock.calls[0][0].type).toBe(busy ? 'TileSubsetLayerRenderCatalogInstall' : 'TileSubsetLayerRenderTask');
+    });
+
     it("preloads one emitted worker module and reuses its cached source", async () => {
         const workerSources: Array<string | URL> = [];
         const workerModuleUrl = "https://viewer.test/worker-HASH.js";
@@ -321,8 +355,11 @@ describe("TileSubsetLayerRenderService scheduling", () => {
         expect(postMessage.mock.calls[0][0].type).toBe("TileSubsetLayerRenderCatalogInstall");
         expect(postMessage.mock.calls[0][0].subsetBlob).toBeUndefined();
         expect(internal.catalogKeysByWorker[0]).not.toContain("1:Map");
+        const announcedSlots: number[] = [];
+        service.capacityChanged.subscribe(() => announcedSlots.push(service.availableWorkerSlots()));
+        expect(service.availableWorkerSlots()).toBe(0);
         if (outcome === "cancelled") {
-            internal.latestSignatureByVisualization.set(task.visualizationId, "replacement-signature");
+            service.cancel(task.visualizationId);
         }
         internal.handleCatalogInstalled(0, {
             type: "TileSubsetLayerRenderCatalogInstalled", requestId: task.taskId,
@@ -330,6 +367,8 @@ describe("TileSubsetLayerRenderService scheduling", () => {
             error: outcome === "failed" ? "Schema checksum mismatch" : undefined
         });
         if (outcome === "failed" || outcome === "cancelled") {
+            // A view with another tile waiting only submits it when this notification arrives.
+            await vi.waitFor(() => expect(announcedSlots).toEqual([1]));
             expect(postMessage).toHaveBeenCalledOnce();
             expect(reject).toHaveBeenCalledOnce();
             expect(resolve).not.toHaveBeenCalled();

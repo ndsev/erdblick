@@ -1,3 +1,6 @@
+import {DiagnosticsLogService} from "../../app/diagnostics/diagnostics-log.service";
+import {EditorWorkspaceState} from "../../app/editor/editor-workspace.state";
+import {DrawingState} from "../../app/drawing/drawing.state";
 import { MapPresetService } from "../../app/mapstyle/map-preset.service";
 import { MapDataService } from "../../app/mapdata/mapdata.service";
 import { MapDataState } from '../../app/mapdata/mapdata.state';
@@ -32,11 +35,13 @@ import { InfoMessageService } from '../../app/diagnostics/info.service';
  * Tests address each owner explicitly; there is no production compatibility facade.
  */
 export class StateOwners {
+    readonly editors = new EditorWorkspaceState(this.persistence);
+    readonly drawing = new DrawingState(this.persistence);
     readonly omnibar = new OmnibarState(this.persistence);
     readonly configService = new AppConfigService({} as never);
     readonly layout = new LayoutService(this.persistence, new LayoutState(this.persistence));
     readonly viewSettings = new MapViewState(this.persistence);
-    readonly inspectionState = new InspectionPanelService(this.persistence, this.layout, this.messages, new InspectionState(this.persistence));
+    readonly inspectionState = new InspectionPanelService(this.persistence, this.layout, this.messages, new InspectionState(this.persistence, this.viewSettings));
     readonly coordinates = new CoordinatesService(this.persistence, this.configService, new CoordinatesState(this.persistence));
     readonly coordinatePolicy = new CoordinatesPolicyService(this.configService, this.persistence, this.messages, this.coordinates.state);
     readonly styleService = new MapStyleService({} as never, this.persistence, this.messages, this.configService, undefined, new MapStyleState(this.persistence));
@@ -55,7 +60,7 @@ export class StateOwners {
         isTileStreamConnected: () => false
     } as never, { visualizationQueueLength: () => 0, currentFrameTimeMs: () => 0 } as never,
         { currentSummary: () => ({}) } as never, this.persistence,
-        new StyleValidationReportService(), {} as never, this.layout, {} as never, this.searchService, this.viewSettings, new DiagnosticsState(this.persistence));
+        new StyleValidationReportService(), {} as never, this.layout, {} as never, this.searchService, this.viewSettings, new DiagnosticsState(this.persistence), new DiagnosticsLogService());
     readonly url = new AppUrlStateService(this.persistence, this.layerState, this.inspectionState.state, this.viewSettings, this.styleService, this.searchService.state);
 
     constructor(readonly persistence: AppStateService,

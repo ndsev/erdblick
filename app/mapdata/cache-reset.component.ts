@@ -59,59 +59,6 @@ import { InfoMessageService } from "../diagnostics/info.service";
             }
         </app-dialog>
     `,
-    styles: [`
-        .cache-reset-description,
-        .cache-reset-unavailable,
-        .cache-reset-empty {
-            margin: 0 0 1rem;
-        }
-
-        .cache-reset-unavailable {
-            color: var(--p-text-muted-color);
-        }
-
-        .cache-reset-list {
-            display: flex;
-            flex-direction: column;
-            gap: 0.5rem;
-        }
-
-        .cache-reset-row {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
-            align-items: center;
-            gap: 1rem;
-            min-height: 2.5rem;
-            padding: 0.375rem 0.5rem;
-            border: 1px solid var(--p-content-border-color);
-            border-radius: var(--p-border-radius-md);
-        }
-
-        .cache-reset-map-id {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .cache-reset-button {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 2.25rem;
-            height: 2.25rem;
-            padding: 0;
-            color: var(--p-primary-color);
-            background: transparent;
-            border: 1px solid var(--p-primary-color);
-            border-radius: var(--p-border-radius-md);
-            cursor: pointer;
-        }
-
-        .cache-reset-button:disabled {
-            opacity: 0.45;
-            cursor: not-allowed;
-        }
-    `],
     standalone: true,
     imports: [AppDialogComponent, AsyncPipe, TooltipModule]
 })

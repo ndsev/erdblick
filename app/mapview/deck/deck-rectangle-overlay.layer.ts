@@ -1,3 +1,4 @@
+import {MapSymbolScaleExtension} from "./map-symbol-scale.visualization";
 import { COORDINATE_SYSTEM } from "@deck.gl/core";
 import { PolygonLayer } from "@deck.gl/layers";
 import type { Color } from "../../integrations/geo.adapter";
@@ -24,6 +25,7 @@ export function createRectangleOverlayLayer(
         getLineColor: (datum: DeckRectangleOverlayDatum) => datum.lineColor,
         getLineWidth: (datum: DeckRectangleOverlayDatum) => datum.lineWidthPixels,
         lineWidthUnits: "pixels",
+        extensions: [new MapSymbolScaleExtension()],
         coordinateSystem: COORDINATE_SYSTEM.LNGLAT,
         filled: true,
         stroked: true,

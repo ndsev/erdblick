@@ -35,7 +35,7 @@ interface DesiredMaskGroup {
     order: number;
     stripeAnchor: [number, number, number];
     mode: GpuSceneMaskMode.Target | GpuSceneMaskMode.Union;
-    materialKeys: ReadonlySet<bigint> | null;
+    materialKeys: Set<bigint>;
     targetEntries: Map<number, DeckRgba>;
     identityColor: DeckRgba;
 }
@@ -308,7 +308,7 @@ export class GpuSceneMaskController {
                         order: overlay.order + 1,
                         stripeAnchor: [...owner.stripeAnchor],
                         mode: GpuSceneMaskMode.Target,
-                        materialKeys: null,
+                        materialKeys: new Set<bigint>(),
                         targetEntries: new Map(),
                         identityColor: [0, 0, 0, 0]
                     };
@@ -316,7 +316,8 @@ export class GpuSceneMaskController {
                 }
                 for (const pick of this.scene.interactionPicks(
                     owner.contributions,
-                    overlay.targets
+                    overlay.targets,
+                    group.materialKeys
                 )) {
                     group.targetEntries.set(
                         pick.globalPickIndex,
@@ -377,9 +378,7 @@ export class GpuSceneMaskController {
                 };
                 result.set(groupId, group);
             }
-            (group.materialKeys as Set<bigint>).add(
-                material.store.materialKey
-            );
+            group.materialKeys.add(material.store.materialKey);
         }
     }
 

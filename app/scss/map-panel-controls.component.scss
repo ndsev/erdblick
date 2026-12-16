@@ -12,6 +12,9 @@
 }
 
 .map-layer-dialog {
+  --maps-bar-height: 2.5rem;
+  --maps-panel-top: 2.55rem;
+  --maps-toolbar-background: color-mix(in srgb, var(--p-primary-color) 8%, var(--p-content-background));
   .close-maps-button {
     display: none;
     margin: 0 0 0 auto;
@@ -28,19 +31,23 @@
     max-width: calc(100vw - 0.3em);
     min-width: 25em;
     margin: 0 !important;
+    border: 0;
     position: absolute;
-    bottom: 0;
+    // A previous resize can restore fixed pixel coordinates after the viewport shrinks.
+    top: var(--maps-panel-top) !important;
     left: 0.15em;
-    overflow-x: auto;
+    overflow-x: hidden;
     overflow-y: auto;
-    height: calc(100% - 2.5em);
+    height: calc(100dvh - var(--maps-panel-top));
+    max-height: calc(100dvh - var(--maps-panel-top)) !important;
   }
 
   .p-dialog-content {
-    padding: 0.25em;
+    box-sizing: border-box;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.25em;
+    overflow: hidden;
 
     .omnibar-wrapper {
       position: relative;
@@ -83,32 +90,61 @@
   }
 
   .map-filter {
-    position: sticky;
-    top: 0;
-    z-index: 3;
     display: flex;
-    flex: 0 0 auto;
-    padding: 0 0.25em 0.25em 0.25em;
-    background: var(--p-content-background);
-    border-bottom: 1px solid var(--p-content-border-color);
+    flex: 0 0 var(--maps-bar-height);
+    margin-top: auto;
+    background: var(--maps-toolbar-background);
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+    overflow: hidden;
 
     .input-container {
       display: flex;
       align-items: center;
       gap: 4px;
-      width: 100%;
+      min-width: 0;
+      flex: 1;
+      padding-inline: 0.5em;
 
       .filter-input {
+        min-width: 0;
         width: 100%;
-        height: 1.75em;
+        height: 2em;
+        padding-inline-end: 2em;
         border: solid 1px var(--p-content-border-color);
         border-radius: 6px;
         direction: ltr;
       }
 
-      .clear-icon {
+      .clear-map-filter {
+        position: absolute;
+        inset-inline-end: 0.5em;
+        inset-block: 0;
+        margin-block: auto;
+        display: grid;
+        place-items: center;
+        width: 2em;
+        height: 2em;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        font: inherit;
+        color: var(--p-iconfield-icon-color);
         cursor: pointer;
+        &:hover { color: var(--p-text-color); }
       }
+    }
+
+    .add-view-button {
+      flex: 0 0 auto;
+      // PrimeNG restores a border on hover. Keep the footer split fixed.
+      &, &:enabled:hover, &:enabled:active { border: 0; }
+      border-radius: 0;
+      white-space: nowrap;
+      padding-inline: 0.75rem;
+      font-size: 0.9rem;
+      gap: 0.4em;
+      .material-symbols-outlined { font-size: 1.15em; }
     }
   }
 
@@ -117,10 +153,14 @@
   }
 
   .p-tree {
+    --maps-tree-toggle-size: 1rem;
     padding: 0.25em;
 
     .menu-toggler {
-      font-size: 1.5em;
+      background: transparent;
+      border: 0;
+      color: inherit;
+      flex: 0 0 auto;
       cursor: pointer;
       display: inline-block;
       line-height: 1;
@@ -128,6 +168,7 @@
       margin: 0;
       padding: 0;
       overflow: hidden;
+      .material-symbols-outlined { display: block; font-size: 1rem; }
     }
 
     .p-tree-node-content {
@@ -136,8 +177,8 @@
     }
 
     .p-tree-node-toggle-button {
-      width: 1.25em;
-      height: 1.25em;
+      width: var(--maps-tree-toggle-size);
+      height: var(--maps-tree-toggle-size);
     }
 
     .oblique {
@@ -155,42 +196,80 @@
       padding-left: 0.33em;
     }
   }
+}
 
-  .add-view-button {
-    margin: 0 auto;
+.p-popover.map-display-popover {
+  margin: 0;
+  --pointer-x: var(--pointer-offset);
+  --pointer-y: -0.5px;
+  &::before, &::after { display: none; }
 
-    button {
-      padding: 0.25em;
-      font-size: 0.9em;
-    }
+  // The two outer edges of this square continue the popup border into its pointer.
+  .map-display-pointer {
+    position: absolute;
+    pointer-events: none;
+    left: var(--pointer-x);
+    top: var(--pointer-y);
+    width: 0.65rem;
+    height: 0.65rem;
+    background: var(--p-popover-background);
+    border: solid var(--p-popover-border-color);
+    border-width: 1px 0 0 1px;
+    transform: translate(-50%, -50%) rotate(var(--pointer-rotation, 45deg));
+  }
+
+  &[data-placement='above'] {
+    --pointer-y: calc(100% + 0.5px);
+    --pointer-rotation: 225deg;
+  }
+  &[data-placement='right'] {
+    --pointer-x: -0.5px;
+    --pointer-y: var(--pointer-offset);
+    --pointer-rotation: -45deg;
+  }
+  &[data-placement='left'] {
+    --pointer-x: calc(100% + 0.5px);
+    --pointer-y: var(--pointer-offset);
+    --pointer-rotation: 135deg;
+  }
+
+  &[data-constrained] .p-popover-content {
+    max-height: var(--menu-height);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
-.tile-grid-popover,
-.background-settings-popover {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75em;
-  min-width: 13rem;
+.map-display-settings {
+  display: grid;
+  gap: 0.65rem;
+  width: min(18rem, calc(100vw - 3rem));
   padding: 0.25em;
+
+  // The thumb is centred on the track endpoint at minimum and maximum.
+  p-slider { margin-inline: calc(var(--p-slider-handle-width) / 2); }
 }
 
-.tile-grid-toggle-row,
-.tile-grid-mode-row,
+.map-display-section {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid var(--p-content-border-color);
+
+  > .map-header-switch-row:first-child > :is(label, span) { font-weight: 600; }
+}
+
+.map-header-switch-row,
 .tile-grid-level-row,
-.tile-grid-appearance-row,
-.background-toggle-row,
-.background-opacity-row,
-.background-details {
+.map-appearance-row {
   display: flex;
   align-items: center;
   gap: 0.75em;
 }
 
-.tile-grid-toggle-row,
-.tile-grid-mode-row,
-.tile-grid-level-row,
-.background-toggle-row {
+.map-header-switch-row,
+.tile-grid-level-row {
   justify-content: space-between;
 }
 
@@ -236,67 +315,43 @@
   }
 }
 
-.tile-grid-appearance-row {
-  .tile-grid-color-picker,
-  .tile-grid-color-picker .p-colorpicker,
-  .tile-grid-color-picker .p-colorpicker input,
-  .tile-grid-color-picker .p-colorpicker-preview {
+.map-appearance-row {
+  p-colorpicker, .p-colorpicker-preview {
     flex: 0 0 auto;
     height: 1.5em;
     width: 1.5em;
   }
 
-  .tile-grid-opacity-value {
-    min-width: 2.75rem;
+  .p-colorpicker-preview { border: 1px solid var(--p-form-field-border-color); }
+
+  .opacity-value {
+    width: 2.75rem;
+    font-variant-numeric: tabular-nums;
     font-size: 0.85rem;
     font-weight: 600;
   }
 
-  .tile-grid-opacity-slider {
-    flex: 1 1 auto;
+  p-slider { flex: 1 1 auto; min-width: 0; }
+}
+
+.grid-mode-select {
+  .p-togglebutton {
+    width: 3rem;
     min-width: 0;
+    padding: 0.12rem;
   }
+  .p-togglebutton-content { padding: 0.15rem 0.25rem; }
 }
+.map-display-section .background-layer-select { width: 100%; }
 
-.tile-grid-radio-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.75em;
-}
-
-.tile-grid-radio-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3em;
-}
-
-.background-settings-popover {
-  width: 16rem;
-
-  .background-layer-select {
-    width: 100%;
-  }
-
-  .background-opacity-row {
-    align-items: center;
-  }
-
-  .background-opacity-value {
-    min-width: 2.75rem;
-    font-size: 0.85rem;
-    font-weight: 600;
-  }
-
-  .background-opacity-slider {
-    flex: 1 1 auto;
-  }
-
-  .background-details {
-    align-items: flex-start;
-    color: var(--p-surface-500);
-    font-size: 0.8rem;
-    line-height: 1.3;
-  }
+.map-display-settings .map-display-more {
+  justify-self: stretch;
+  min-height: 1.75rem;
+  padding-block: 0.125rem;
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  --p-button-text-primary-color: var(--p-primary-active-color);
+  --p-button-text-primary-hover-background: color-mix(in srgb, currentColor 16%, transparent);
+  --p-button-text-primary-active-background: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 .background-option {

@@ -3,6 +3,7 @@ import {Component, NO_ERRORS_SCHEMA} from '@angular/core';
 import {TestBed} from '@angular/core/testing';
 import {HttpClient} from '@angular/common/http';
 import {By} from '@angular/platform-browser';
+import {DrawingDocumentsService} from '../../../app/drawing/drawing-documents.service';
 import {InfoMessageComponent} from '../../../app/diagnostics/info-message.component';
 import {GPU_BUFFER_EXHAUSTED_NOTICE} from '../../../app/mapview/gpu-buffer-notice.model';
 import {EMPTY} from 'rxjs';
@@ -25,7 +26,7 @@ import {TileSubsetLayerRenderService} from '../../../app/mapview/deck/tile-subse
 /** Records the toast's navigation request without starting the preferences or map controllers. */
 @Component({selector: 'preferences', template: ''})
 class PreferencesStub {
-    readonly openRendering = vi.fn();
+    readonly openTab = vi.fn();
 }
 
 describe('GPU warning toast', () => {
@@ -40,6 +41,7 @@ describe('GPU warning toast', () => {
                 ...[AppActionRegistry, AppStateService, DiagnosticsFacadeService, DiagnosticsState,
                     DialogStackService, MapDataService, MapTileStreamService, MapStyleService,
                     TileSubsetLayerRenderService].map(provide => ({provide, useValue: {}})),
+                {provide: DrawingDocumentsService, useValue: {messageActions:{}}},
                 {provide: HttpClient, useValue: {get: () => EMPTY}},
                 {provide: KeyboardService, useValue: {registerShortcut: vi.fn()}},
                 {provide: LayoutService, useValue: {isDialogOpen: () => false}},
@@ -71,7 +73,7 @@ describe('GPU warning toast', () => {
             fixture.detectChanges();
             expect(root.querySelector('[data-message-scope="gpu-buffer-exhausted"]')).toBeNull();
         });
-        expect(preferences.openRendering).toHaveBeenCalledOnce();
+        expect(preferences.openTab).toHaveBeenCalledExactlyOnceWith('rendering');
         expect(root.textContent).toContain('Keep this notice');
         await vi.waitFor(() => {
             fixture.detectChanges();

@@ -3,10 +3,19 @@
  * Application services and components use these public shapes without loading
  * a particular Deck controller or owning its rendering resources.
  */
+import type { Signal } from "@angular/core";
 import { BehaviorSubject, type Observable } from "rxjs";
 import { Viewport } from "../../build/libs/core/erdblick-core";
 import { TileFeatureId } from "../inspection/inspection.model";
 import { CameraViewState } from "./mapview.model";
+
+/** Aim a feature jump at its WGS84 elevation, at a distance fitted to its extent. */
+export interface FeatureViewTarget {
+    x: number;
+    y: number;
+    targetHeight: number;
+    viewingDistance: number;
+}
 
 /** WGS84 rectangle used for fit-to-bounds navigation requests. */
 export interface RenderRectangle {
@@ -37,8 +46,6 @@ export interface RenderVector3 {
 /** Semantic source of a physical navigation target. */
 export type RenderNavigationTargetOrigin =
     | "feature"
-    | "path"
-    | "gltf-proxy"
     | "ground"
     | "unknown";
 
@@ -48,7 +55,6 @@ export interface RenderNavigationTarget {
 
     /** Application identities represented by the surface; empty for ground or identity-less geometry. */
     featureIds: TileFeatureId[];
-    surfaceNormal?: [east: number, north: number, up: number];
     origin?: RenderNavigationTargetOrigin;
 }
 
@@ -87,6 +93,8 @@ export interface IRenderSceneHandle {
  */
 export interface IRenderView {
     readonly viewId: string;
+    /** Ground distance at the scale bar and the corresponding CSS pixel width. */
+    readonly mapScale: Signal<{width: number; meters: number} | undefined>;
     readonly viewIndex: number;
     readonly hoveredFeatureIds: BehaviorSubject<TileFeatureId[]>;
     readonly firstPersonViewActive: BehaviorSubject<boolean>;

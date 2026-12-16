@@ -82,6 +82,7 @@ export interface SearchRequestProgress {
 }
 
 export interface SearchResultTileContribution {
+    scope?: "feature" | "attribute";
     refresh: number;
     sourceTileKey: string;
     sourceMapId: string;
@@ -117,6 +118,7 @@ export class SearchResults {
     complete = false;
     totalFeatureCount = 0;
     searchResults: FeatureSearchResultEntry[] = [];
+    private resultIdentities = new Set<string>();
     diagnostics: DiagnosticsMessage[] = [];
     diagnosticsBlobs: Uint8Array[] = [];
     valueSummaries = this.emptyValueSummariesState("idle", 0);
@@ -125,10 +127,10 @@ export class SearchResults {
     progressByRequestKey = new Map<string, SearchRequestProgress>();
     searchResultTilesBySourceKey = new Map<string, SearchResultTileContribution>();
     searchResultPointsByFeatureKey = new Map<string, SearchResultPoint>();
-    searchResultPointsCache: SearchResultPoint[] = [];
     searchResultPointBucketsCache: SearchResultPointBucket[] = [];
     searchResultPointBucketIndexBySourceKey = new Map<string, number>();
-    searchResultPointsCacheDirty = false;
+    /** Even an empty rebuild must publish one subsequent clear. */
+    private searchResultPointsChangedSinceClear = false;
     searchResultPointsVersion = 0;
     readonly searchResultDensityIndex: SearchResultDensity;
 
@@ -165,6 +167,7 @@ export class SearchResults {
         this.searchResultTilesBySourceKey.clear();
         this.clearSessionSearchResultPoints();
         this.searchResults = [];
+        this.resultIdentities.clear();
         this.diagnostics = [];
         this.diagnosticsBlobs = [];
         this.markValueSummariesDirty();
@@ -272,16 +275,15 @@ export class SearchResults {
     rebuildSessionResultData(): void {
         this.rebuildPending = false;
         const nextResults: FeatureSearchResultEntry[] = [];
+        this.resultIdentities.clear();
         const nextDiagnosticsBlobs: Uint8Array[] = [];
         const nextPoints = new Map<string, SearchResultPoint>();
         const nextBuckets: SearchResultPointBucket[] = [];
-        let totalFeatureCount = 0;
 
         const contributions = Array.from(this.searchResultTilesBySourceKey.values())
             .sort((lhs, rhs) => this.compareSearchResultTileContributions(lhs, rhs));
         for (const contribution of contributions) {
-            totalFeatureCount += contribution.resultCount;
-            this.appendArray(nextResults, contribution.results);
+            this.appendUniqueResults(nextResults, contribution.results);
             if (contribution.diagnostics) {
                 nextDiagnosticsBlobs.push(contribution.diagnostics);
             }
@@ -298,11 +300,11 @@ export class SearchResults {
 
         this.searchResults = nextResults;
         this.diagnosticsBlobs = nextDiagnosticsBlobs;
-        this.totalFeatureCount = totalFeatureCount;
+        this.totalFeatureCount = nextResults.length;
         this.searchResultPointsByFeatureKey = nextPoints;
         this.searchResultPointBucketsCache = nextBuckets;
         this.searchResultPointBucketIndexBySourceKey = this.searchResultPointBucketIndex(nextBuckets);
-        this.searchResultPointsCacheDirty = true;
+        this.searchResultPointsChangedSinceClear = true;
         this.searchResultPointsVersion += 1;
     }
 
@@ -319,7 +321,8 @@ export class SearchResults {
         contribution.valueSummary = null;
         this.appendArray(contribution.results, batch.results);
         this.appendArray(contribution.points, batch.points);
-        this.appendArray(this.searchResults, batch.results);
+        this.appendUniqueResults(this.searchResults, batch.results);
+        this.totalFeatureCount = this.searchResults.length;
 
         let pointsChanged = false;
         for (const point of batch.points) {
@@ -335,7 +338,7 @@ export class SearchResults {
             pointsChanged = true;
         }
         if (pointsChanged || batch.results.length > 0) {
-            this.searchResultPointsCacheDirty = this.searchResultPointsCacheDirty || pointsChanged;
+            this.searchResultPointsChangedSinceClear = this.searchResultPointsChangedSinceClear || pointsChanged;
             this.searchResultPointsVersion += pointsChanged ? 1 : 0;
         }
     }
@@ -370,11 +373,11 @@ export class SearchResults {
     private appendSessionResultContribution(
         contribution: SearchResultTileContribution
     ): void {
-        this.appendArray(this.searchResults, contribution.results);
+        this.appendUniqueResults(this.searchResults, contribution.results);
         if (contribution.diagnostics) {
             this.diagnosticsBlobs.push(contribution.diagnostics);
         }
-        this.totalFeatureCount += contribution.resultCount;
+        this.totalFeatureCount = this.searchResults.length;
         const densityChanged = contribution.points.length > 0;
         if (densityChanged) {
             this.searchResultDensityIndex.addContribution(contribution.sourceTileKey, contribution.points);
@@ -395,8 +398,19 @@ export class SearchResults {
             }
         }
         if (pointsChanged || densityChanged) {
-            this.searchResultPointsCacheDirty = this.searchResultPointsCacheDirty || pointsChanged;
+            this.searchResultPointsChangedSinceClear = this.searchResultPointsChangedSinceClear || pointsChanged;
             this.searchResultPointsVersion += 1;
+        }
+    }
+
+    /** Keep global rows unique while contribution ownership remains available for removal and view routing. */
+    private appendUniqueResults(target: FeatureSearchResultEntry[], values: readonly FeatureSearchResultEntry[]): void {
+        for (const value of values) {
+            const key = JSON.stringify([value.mapTileKey, value.featureId, value.hoverFeatureId,
+                value.attributeIndex, value.validityIndex, value.label]);
+            if (this.resultIdentities.has(key)) continue;
+            this.resultIdentities.add(key);
+            target.push(value);
         }
     }
 
@@ -424,34 +438,23 @@ export class SearchResults {
         };
     }
 
-    /** Returns one session's cached marker list, rebuilding it only after mutations. */
-    getSessionSearchResultPoints(): SearchResultPoint[] {
-        if (this.searchResultPointsCacheDirty) {
-            this.searchResultPointsCache = Array.from(this.searchResultPointsByFeatureKey.values());
-            this.searchResultPointsCacheDirty = false;
-        }
-        return this.searchResultPointsCache;
-    }
-
-    /** Returns one session's cached marker list grouped by source map/layer/tile. */
+    /** Returns one session's marker buckets grouped by source map/layer/tile. */
     getSessionSearchResultPointBuckets(): SearchResultPointBucket[] {
         return this.searchResultPointBucketsCache;
     }
 
-    /** Clears one session's marker caches and returns whether anything changed. */
+    /** Clears one session's marker bookkeeping and returns whether anything changed. */
     private clearSessionSearchResultPoints(): boolean {
         if (!this.searchResultPointsByFeatureKey.size
-            && !this.searchResultPointsCache.length
             && !this.searchResultPointBucketsCache.length
             && !this.searchResultPointBucketIndexBySourceKey.size
-            && !this.searchResultPointsCacheDirty) {
+            && !this.searchResultPointsChangedSinceClear) {
             return false;
         }
         this.searchResultPointsByFeatureKey.clear();
-        this.searchResultPointsCache = [];
         this.searchResultPointBucketsCache = [];
         this.searchResultPointBucketIndexBySourceKey.clear();
-        this.searchResultPointsCacheDirty = false;
+        this.searchResultPointsChangedSinceClear = false;
         this.searchResultPointsVersion += 1;
         this.searchResultDensityIndex.clear();
         return true;
@@ -544,6 +547,7 @@ export class SearchResults {
             missing: SearchResults.nonNegativeNumber(record?.["missing"], 0),
             nulls: SearchResults.nonNegativeNumber(record?.["nulls"], 0),
             specials: SearchResults.nonNegativeNumber(record?.["specials"], 0),
+            ...(record?.["ordinaryNumericIncomplete"] === true ? {ordinaryNumericIncomplete: true} : {}),
             kinds: this.normalizeKindCounts(kindsRecord),
             histogram: histogramValue
                 .map(item => this.normalizeHistogramBucket(item))
@@ -665,6 +669,7 @@ export class SearchResults {
         target.missing += source.missing;
         target.nulls += source.nulls;
         target.specials += source.specials;
+        if (source.ordinaryNumericIncomplete) target.ordinaryNumericIncomplete = true;
         target.kinds.integer += source.kinds.integer;
         target.kinds.number += source.kinds.number;
         target.kinds.boolean += source.kinds.boolean;

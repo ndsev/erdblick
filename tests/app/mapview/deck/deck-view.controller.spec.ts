@@ -2,19 +2,45 @@ import "@angular/compiler";
 import { describe, expect, it, vi } from "vitest";
 import { DeckMapView } from "../../../../app/mapview/deck/deck-view.controller";
 
-interface LocationCameraHarness {
-    altitudeToZoom(altitude: number, latitude: number): number;
-    zoomToAltitude(zoom: number, latitude: number): number;
-}
+import {altitudeToZoom, zoomToAltitude} from "../../../../app/mapview/deck/navigation/web-mercator-feature-navigation.adapter";
 
 describe("DeckMapView", () => {
+    it("delivers a captured handle release while idle without sampling idle pointer moves", async () => {
+        const deck = {isInitialized: true, getViewports: vi.fn(() => [{viewProjectionMatrix: [1]}])};
+        const view = Object.assign(Object.create(DeckMapView.prototype), {
+            deck, mapViewState: {drawingInput: {configuration: () => ({active: false, capturing: true, epoch: 1})}},
+            drawingAcquisition: {request: (read: () => Promise<unknown>) => read()}
+        });
+        const apply = vi.fn();
+        await view.drawingPosition(2, 3, false, undefined, apply);
+        expect(deck.getViewports).not.toHaveBeenCalled();
+        await view.drawingPosition(2, 3, true, undefined, apply);
+        expect(apply).toHaveBeenCalledExactlyOnceWith(undefined);
+    });
+
+    it("never queries a missing view manager and drops a drawing sample if Deck finalizes", async () => {
+        const deck = {isInitialized: false, getViewports: vi.fn(() => {
+            if (!deck.isInitialized) throw new Error("Deck has no view manager");
+            return [{viewProjectionMatrix: [1, 0, 0, 1]}];
+        })};
+        const view = Object.assign(Object.create(DeckMapView.prototype), {
+            deck, mapViewState: {drawingInput: {configuration: () => ({active: true, epoch: 1})}},
+            drawingAcquisition: {request: (read: () => Promise<unknown>) => read()},
+            acquireDrawingPosition: async () => { deck.isInitialized = false; return [1, 2, 3]; }
+        });
+        expect(await view.drawingPosition(2, 3)).toBeUndefined();
+        expect(view.drawingHandle(1, 1)).toBeUndefined();
+        expect(deck.getViewports).not.toHaveBeenCalled();
+        deck.isInitialized = true;
+        const apply = vi.fn();
+        expect(await view.drawingPosition(2, 3, false, undefined, apply)).toBeUndefined();
+        expect(apply).not.toHaveBeenCalled();
+    });
+
 
     it("roundtrips negative location zoom through persisted altitude", () => {
-        const view: LocationCameraHarness = Object.assign(Object.create(DeckMapView.prototype), {
-            getViewportHeightPixels: () => 600
-        });
         for (const zoom of [-8, -2, -0.541, 0, 12]) {
-            expect(view.altitudeToZoom(view.zoomToAltitude(zoom, 48), 48)).toBeCloseTo(zoom, 8);
+            expect(altitudeToZoom(zoomToAltitude(zoom, 48, 600), 48, 600)).toBeCloseTo(zoom, 8);
         }
     });
 

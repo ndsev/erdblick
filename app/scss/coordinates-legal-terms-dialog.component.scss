@@ -1,0 +1,13 @@
+.coordinates-legal-terms-dialog {
+  .coordinates-legal-terms {
+    max-height: 55vh;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+  .coordinates-legal-terms-actions {
+    display: flex;
+    gap: 0.75rem;
+    justify-content: flex-end;
+    margin-top: 1rem;
+  }
+}

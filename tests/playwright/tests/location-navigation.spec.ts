@@ -392,6 +392,7 @@ test('keeps a dateline-crossing boundary and its hole in the fitted world copy',
     await selectPlace(page, 'Area', 'wof:1', true);
     await expect.poll(async () => (await camera(page)).destination.lon).toBeCloseTo(177.5, 5);
     await page.clock.runFor(250);
+    await expect(page.getByTestId('map-scale')).toBeVisible();
     const samples = await sampleMap(page, [[172, 1], [-176, 1], [179, 3], [-179, 3]]);
     const cyan = samples.map(([r, g, b]) => Math.min(g, b) - r);
     expect(cyan[0]).toBeGreaterThan(cyan[2] + 10);

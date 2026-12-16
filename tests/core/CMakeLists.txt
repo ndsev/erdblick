@@ -13,6 +13,8 @@ include(Catch)
 include(CTest)
 
 add_executable(test.erdblick
+  test-coverage-parser.cpp
+  test-coverage-selection.cpp
   test-visualization.cpp
   test-map-schema.cpp
   test-source-data-inspection.cpp)
@@ -29,8 +31,15 @@ target_link_libraries(test.erdblick
 catch_discover_tests(test.erdblick)
 
 add_executable(test.erdblick-style-plan
+  test-drawing.cpp
+  test-drawing-controls.cpp
+  test-drawing-preview.cpp
+  test-drawing-surface.cpp
   test-style-authoring.cpp
   test-style-filter-plan.cpp)
+
+target_compile_definitions(test.erdblick-style-plan PRIVATE
+  ERDBLICK_TEST_STYLES_DIRECTORY="${erdblick_SOURCE_DIR}/config/styles")
 
 target_link_libraries(test.erdblick-style-plan
   PUBLIC
@@ -43,6 +52,9 @@ add_executable(test.erdblick-subset-renderer
   test-subset-renderer.cpp
   test-gpu-render-packet.cpp
   test-gpu-render-records.cpp)
+
+target_compile_definitions(test.erdblick-subset-renderer PRIVATE
+  ERDBLICK_TEST_FIXTURES_DIRECTORY="${erdblick_SOURCE_DIR}/tests/fixtures")
 
 target_link_libraries(test.erdblick-subset-renderer
   PUBLIC

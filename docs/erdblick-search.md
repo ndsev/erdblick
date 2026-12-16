@@ -286,12 +286,48 @@ numeric meanings remain separate. When no value field is known, the rules use
 the search color. Receiving results or opening Visualization does not silently
 replace the chosen field or mode, and manual edits remain authoritative.
 
-Schema enums can initialize categories immediately. Otherwise use **Update from
-data** after results arrive, or enter values manually. This reads the current
-Diagnostics/Values summaries even when the scale has no stops yet. It requires
-one observed value meaning; narrow **Map Layers** when the summaries show
-incompatible types. Equal enum labels retain equal generated colors across
-compatible sources.
+Numeric gradients offer three **Value range** choices:
+
+- **Full value range** uses the schema's finite ordinary domain, excluding special
+  codes. It is the default for newly generated gradients with a trusted bounded
+  numeric type. Incomplete, unsafe, disjoint or incompatible domains disable it.
+- **Present value range** uses ordinary minimum and maximum values across the
+  current search's applicable matches. It updates after each completed, unpaused
+  search, including viewport changes when search Auto Update is enabled. Extra
+  rendering-rule filters and high-fidelity visibility do not narrow this range.
+  It is a min/max scale, not a histogram equalization or quantile scale.
+- **Custom** restores manually edited stops. The first time you choose Custom
+  for an empty scale, it copies the current automatic colors. **Edit stops**
+  copies the displayed scale even when you already have manual stops.
+  Previously saved scales and imported ordinary styles open as Custom.
+
+While the same search context updates, the previous Present scale remains visible
+with an updating message. Failed, empty, nonnumeric or incompatible summaries do
+not produce a new automatic range. A changed expression or schema meaning cannot
+reuse the previous context's bounds. A constant numeric value uses one midpoint
+color. Saved searches retain the automatic mode; **Save** to an ordinary style
+freezes the current concrete colors and thresholds and requires a resolved scale.
+
+**Palette** offers bundled non-grayscale Matplotlib presets, grouped by family,
+plus the existing blue-yellow-red default. **Reverse** changes their direction.
+Numeric gradients use continuous palettes; categories use qualitative palettes.
+The catalog is pinned to Matplotlib 3.10.8 and needs no network access at runtime.
+The default gradient needs three editable stops. For a speed range of 0–255 they
+fall at 0, 128 and 255. Curved palettes such as viridis need more stops to preserve
+their colors. The preview, map and exported style use the same thresholds.
+Density heatmaps have their own controls.
+
+Schema enums and booleans initialize categories immediately. **Use present
+categories** reads the existing Diagnostics/Values summaries after results arrive;
+**Use schema categories** restores the declared set. These are explicit one-shot
+actions and preserve colors edited for existing keys. Qualitative preset colors
+are assigned from typed values, independently of arrival order or frequency.
+Observed category lists can be truncated; the editor reports that limitation.
+Use present categories requires one exact Diagnostics summary group; equivalent
+schema versions can still require a narrower source selection for this action.
+Qualitative colors can repeat. Cyclic palettes do not wrap numeric values.
+Unavailable saved palette IDs remain visible and block automatic scale export
+until another palette or Custom is selected.
 
 **Fallback color** controls missing or unmatched values. Uncheck it to omit those
 values from rendering, including after saving and reopening the style. An
@@ -307,8 +343,8 @@ aggregation when necessary. Recursive schema cycles are not expanded indefinitel
 use the custom expression input and completion for paths beyond a cycle.
 
 Unit labels can show scaled measurements while saved stops retain raw source
-numbers. Generated scales remember their source type; **Use current schema**
-explicitly adopts a changed meaning rather than silently rebinding saved colors.
+numbers. Automatic modes require compatible current value meanings; manual stops
+and edited or deleted special-value overrides survive range and palette changes.
 Bitmasks offer named `hasFlag(...)` choices with boolean colors. For exact scale
 syntax, units and special-value semantics, see the [Style System Guide][style-system-guide].
 
@@ -374,7 +410,7 @@ hint: "viewer_get_search exposes status/errors, not the Diagnostics/Values histo
 <!-- --8<-- [start:diagnostics] -->
 The **Diagnostics** tab explains what the current search did and helps tune queries.
 
-- **Messages** lists backend or parser diagnostics. When a message offers a fix, click **Fix** to rewrite the query in the input.
+- **Messages** lists backend or parser diagnostics. When a message offers a fix, click **Fix** to rewrite the query in the input. A completed search displays up to 25 execution messages here. To see further warnings from that run, click the diagnostics indicator and choose **Open Log**.
 - **Query** shows the active query, effective scope, elapsed time, searched feature count, matched result count, and schema-derived notes when they are available. The execution timer starts after preparation, when the selected interpretation and initial visualization are ready to dispatch.
 - **Values** summarizes result fields and `trace()` output. Cards include sample counts, missing/null counts, kind counts, ordinary numeric min/max/average values, histograms, and trace call timings. Different source types appear in separate cards even for the same expression. Named exceptional values stay in histograms and are counted separately from ordinary measurements; bitmasks retain their exact hexadecimal values.
 

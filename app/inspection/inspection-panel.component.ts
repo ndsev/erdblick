@@ -96,6 +96,7 @@ interface InspectionPanelContentAdapter {
                                            [overlayOptions]="{autoZIndex: true, baseZIndex: 9500}"
                                            (click)="$event.stopPropagation()"
                                            (mousedown)="$event.stopPropagation()"
+                                           (onChange)="$event.originalEvent.preventDefault()"
                                            (ngModelChange)="onPanelColorChange($event)">
                             </p-colorpicker>
                         }
@@ -235,7 +236,7 @@ export class InspectionPanelComponent {
             } else {
                 this.title = panel.loading ? "Loading inspection…" : panel.features.length > 1 ?
                     `Selected ${panel.features.length} features` :
-                    panel.features.length ? displayFeatureId(panel.features[0].featureId) : "Inspection";
+                    panel.features.length ? displayFeatureId(panel.features[0]) : "Inspection";
                 this.layerMenuItems = [];
                 this.selectedLayerItem = undefined;
             }

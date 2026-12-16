@@ -1,3 +1,4 @@
+import {DiagnosticsLogService} from "./diagnostics-log.service";
 import {Injectable, NgZone, OnDestroy, WritableSignal, inject, signal} from '@angular/core';
 import {
     INFO_MESSAGE_CONFIG, InfoMessageEntry, InfoMessageInput, InfoMessageOptions,
@@ -36,6 +37,7 @@ interface MessageQueue {
 /** Owns notification identity, occurrence counting, paced delivery and expiry without UI dependencies. */
 export class InfoMessageService implements OnDestroy {
     private readonly zone = inject(NgZone);
+    private readonly log = inject(DiagnosticsLogService);
     private readonly config = inject(INFO_MESSAGE_CONFIG);
     private readonly records = new Map<string, MessageRecord>();
     private readonly duplicates = new Map<string, string>();
@@ -71,6 +73,8 @@ export class InfoMessageService implements OnDestroy {
         if (duration !== null && (!Number.isFinite(duration) || duration <= 0)) {
             throw new RangeError('Notification lifetime must be positive, or sticky.');
         }
+        if (!this.destroyed) this.log.record(input.severity === 'success' ? 'info' : input.severity,
+            input.detail, {scope: input.scope, summary: input.summary, cause: input.cause});
         if (this.destroyed || !this.config.enabled || (!this.presentationEnabled && duration !== null)) {
             return this.reference(`info-message-${++this.sequence}`);
         }
@@ -229,6 +233,11 @@ export class InfoMessageService implements OnDestroy {
         const key = this.duplicateKey(next, record.options);
         const collision = key ? this.duplicates.get(key) : undefined;
         if (collision && collision !== id) return false;
+        const previous = record.state();
+        if (next.severity !== previous.severity || next.detail !== previous.detail || next.summary !== previous.summary) {
+            this.log.record(next.severity === 'success' ? 'info' : next.severity, next.detail,
+                {scope: next.scope, summary: next.summary});
+        }
         this.unindex(record);
         record.key = key;
         if (key) this.duplicates.set(key, id);

@@ -4,9 +4,9 @@ import { requireMapSource } from '../utils/backend-helpers';
 import { TEST_LAYER_NAMES, TEST_MAP_NAMES } from '../utils/test-params';
 import {
     captureDocsScreenshotWithLabels,
-    enableMapLayer,
     navigateToStateSnapshotRoot,
-    openStylesDialog
+    openStylesDialog,
+    setMapLayerVisibility
 } from '../utils/ui-helpers';
 
 const MAP_INDEX = 0;
@@ -19,7 +19,8 @@ test.describe('Snapshot – style component', () => {
         await requireMapSource(request, TEST_MAP_NAMES[MAP_INDEX], TEST_LAYER_NAMES[LAYER_INDEX]);
         await installStyleSupportFixture(page);
         await navigateToStateSnapshotRoot(page);
-        await enableMapLayer(page, TEST_MAP_NAMES[MAP_INDEX], TEST_LAYER_NAMES[LAYER_INDEX]);
+        // Keep the layer available in the editor without drawing incoming tiles behind it.
+        await setMapLayerVisibility(page, TEST_MAP_NAMES[MAP_INDEX], TEST_LAYER_NAMES[LAYER_INDEX], false);
 
         const stylesDialog = await openStylesDialog(page);
         // Wait for the configured style bundle to replace the transient empty

@@ -1,3 +1,4 @@
+import {DiagnosticsLogService} from "../../../app/diagnostics/diagnostics-log.service";
 import '@angular/compiler';
 import {TestBed} from '@angular/core/testing';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
@@ -23,6 +24,30 @@ describe('InfoMessageService lifecycle', () => {
     afterEach(() => {
         TestBed.resetTestingModule();
         vi.useRealTimers();
+    });
+
+    it('records notifications even when presentation is suppressed and retains them after dismissal', () => {
+        const log = TestBed.inject(DiagnosticsLogService);
+        attach();
+        const ref = service.showWarning('Source unavailable', {scope: 'source'});
+        ref.update({detail: 'Source incompatible'});
+        ref.update({detail: 'Source incompatible'});
+        ref.dismiss();
+        service.setPresentationEnabled(false);
+        service.show({severity: 'error', detail: 'Hidden failure', cause: new Error('transport')});
+        expect(log.logs$.value.map(entry => [entry.level, entry.message])).toEqual([
+            ['warn', 'Source unavailable'], ['warn', 'Source incompatible'], ['error', 'Hidden failure']
+        ]);
+        expect(JSON.stringify(log.logs$.value)).toContain('transport');
+    });
+
+    it('retains occurrences independently of toast duplicate counting and queue overflow', () => {
+        const log = TestBed.inject(DiagnosticsLogService);
+        service.showError('Repeated');
+        service.showError('Repeated');
+        for (let i = 0; i < DEFAULT_INFO_MESSAGE_CONFIG.maxPending + 2; i++) service.showWarning(`Warning ${i}`);
+        expect(log.logs$.value.filter(entry => entry.message === 'Repeated')).toHaveLength(2);
+        expect(log.logs$.value.some(entry => entry.message === `Warning ${DEFAULT_INFO_MESSAGE_CONFIG.maxPending + 1}`)).toBe(true);
     });
 
     it.each([['success', 3000], ['info', 5000], ['warn', 8000], ['error', 10000]] as const)(

@@ -15,7 +15,6 @@ import {
 import type { StyleValidationIssue } from "../mapstyle/style-validation.model";
 import {
     LOG_INTERVAL_MS,
-    MAX_LOGS,
     PEAK_TILE_LIMIT,
     PERF_INTERVAL_MS,
     SNAPSHOT_INTERVAL_MS
@@ -23,11 +22,11 @@ import {
 import {
     DiagnosticsSnapshot,
     LogEntry,
-    LogLevel,
     PerfStat,
     TilePipelineProgress,
     TileStateCounts
 } from "./diagnostics.model";
+import { DiagnosticsLogService } from "./diagnostics-log.service";
 import { buildAggregatedPerfStats } from "./diagnostics-perf-aggregation.util";
 
 /**
@@ -41,16 +40,9 @@ export class DiagnosticsDatasource implements OnDestroy {
         this.buildSnapshot()
     );
     readonly perfStats$ = new BehaviorSubject<PerfStat[]>([]);
-    readonly logs$ = new BehaviorSubject<LogEntry[]>([]);
-
-    private static consolePatched = false;
-    private static consoleLogHandler?: (
-        level: LogLevel,
-        args: unknown[]
-    ) => void;
+    readonly logs$ = this.log.logs$;
 
     private readonly subscriptions: Subscription[] = [];
-    private readonly errorTileKeys = new Set<string>();
     private readonly loggedStyleIssueIds = new Set<string>();
     private lastBackendConnected = this.mapService.isTileStreamConnected();
     private diagnosticsRefreshPending = false;
@@ -64,7 +56,8 @@ export class DiagnosticsDatasource implements OnDestroy {
         protected readonly styleValidationReportService:
             StyleValidationReportService,
         private readonly ngZone: NgZone,
-        public readonly layout: LayoutService
+        public readonly layout: LayoutService,
+        private readonly log: DiagnosticsLogService
     ) { }
 
     private initialized = false;
@@ -73,7 +66,6 @@ export class DiagnosticsDatasource implements OnDestroy {
     initialize(): void {
         if (this.initialized) return;
         this.initialized = true;
-        this.patchConsoleLogging();
         let wasPaused = this.mapService.tilePipelinePaused;
         const backgroundSubscriptions = this.ngZone.runOutsideAngular(() => [
             interval(SNAPSHOT_INTERVAL_MS).subscribe(() =>
@@ -399,13 +391,8 @@ export class DiagnosticsDatasource implements OnDestroy {
         };
     }
 
-    /** Log each presentation/tile failure once for the current datasource lifetime. */
+    /** Record failures already deduplicated by the value/request owner. */
     private appendTileError(error: SubsetDiagnosticsError): void {
-        const key = `${error.ownerId}|${error.mapTileKey}`;
-        if (this.errorTileKeys.has(key)) {
-            return;
-        }
-        this.errorTileKeys.add(key);
         this.appendLogEntries([{
             at: Date.now(),
             level: "error",
@@ -454,69 +441,8 @@ export class DiagnosticsDatasource implements OnDestroy {
         this.appendLogEntries(entries);
     }
 
-    /** Append in arrival order and retain the most recent MAX_LOGS entries. */
+    /** All diagnostic surfaces consume the same bounded history. */
     private appendLogEntries(entries: LogEntry[]): void {
-        if (entries.length) {
-            this.logs$.next(
-                [...this.logs$.getValue(), ...entries].slice(-MAX_LOGS)
-            );
-        }
-    }
-
-    /**
-     * Install one process-wide console tap, routed to the most recently initialized
-     * datasource. The tap and handler remain installed after ngOnDestroy().
-     */
-    private patchConsoleLogging(): void {
-        DiagnosticsDatasource.consoleLogHandler = (level, args) => {
-            this.appendLogEntries([{
-                at: Date.now(),
-                level,
-                message: args.map(value => this.stringifyLogPart(value))
-                    .filter(Boolean)
-                    .join(" ") || "(empty log)",
-                data: args.some(value =>
-                    typeof value === "object" && value !== null
-                ) ? args : undefined
-            }]);
-        };
-        if (DiagnosticsDatasource.consolePatched) {
-            return;
-        }
-        DiagnosticsDatasource.consolePatched = true;
-        const methods: Array<[keyof Console, LogLevel]> = [
-            ["log", "info"],
-            ["info", "info"],
-            ["warn", "warn"],
-            ["error", "error"],
-            ["debug", "info"]
-        ];
-        for (const [method, level] of methods) {
-            const original = console[method] as (...args: unknown[]) => void;
-            (console as any)[method] = (...args: unknown[]) => {
-                DiagnosticsDatasource.consoleLogHandler?.(level, args);
-                original.apply(console, args);
-            };
-        }
-    }
-
-    /** Serialize arbitrary console arguments without letting cycles break diagnostics. */
-    private stringifyLogPart(value: unknown): string {
-        if (value instanceof Error) {
-            const description = value.toString();
-            // Firefox stacks contain frames only; Chromium includes the error
-            // name and message. Keep the cause visible in either format.
-            return value.stack?.startsWith(description)
-                ? value.stack
-                : [description, value.stack].filter(Boolean).join("\n");
-        }
-        if (typeof value === "string") {
-            return value;
-        }
-        try {
-            return JSON.stringify(value) ?? String(value);
-        } catch (_error) {
-            return String(value);
-        }
+        this.log.append(entries);
     }
 }

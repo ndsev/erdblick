@@ -1,12 +1,8 @@
 # Erdblick Style System
 
-Erdblick stylesheets are YAML presentation programs. Schema version 2 is
-planned into mapget `/filter` channels and rendered from immutable
-`PartitionSubsetLayer` values.
-
-Styles authored for MapViewer 2026.3.1 use a breaking older contract. See the
-[Style 2.0 Migration Guide](erdblick-style-2.0-migration-guide.md) before
-updating those files.
+A style sheet selects features and decides how to draw them. For example,
+one rule can color every lane by its speed limit. Start with a preset in
+**Maps** (`M`), or open the style editor to change the rules.
 
 ![A lane speed palette and its result on NDS.Island-6](screenshots/style-lane-speeds.png)
 
@@ -34,10 +30,9 @@ Built-in styles edited locally show a **Modified** tag whose comparison dialog
 shows the shipped version. Styles supplied through `additionalStyles` show an
 **Additional** tag and can be compared with an overridden base style.
 
-The **Maps & Layers** panel also exposes per-layer style options. Hovering or
-focusing an option highlights the contiguous group supplied by the same style
-sheet. The first visible row in that group has a brush button which opens the
-sheet in the editor.
+Expand a layer in **Maps & Layers** to see a box for each active stylesheet.
+The box groups all of the sheet’s editable options. A sheet with no options
+still has a heading and a shortcut to the editor.
 
 Open **Edit -> Styles Configurator** to manage loaded sheets, enable style
 groups and import additional YAML styles. The **Edit -> Styles** submenu also
@@ -47,12 +42,10 @@ provides a direct path to an individual loaded sheet.
 
 Use the edit button beside a style to open its rules.
 
-From **Maps & Layers**, hover or focus an option group and use the brush on its
-first row to edit the owning sheet directly:
+In **Maps & Layers**, click the brush at the right of a style heading to
+open that sheet directly.
 
 ![Editing the lane style from its option group](screenshots/style-layer-action.png)
-
-The **brush** opens the sheet that owns this group of lane options.
 
 <!-- mcp:
 title: "Bundled style presets for Live Classic and generic maps"
@@ -63,19 +56,38 @@ hint: "Discover available options and presets for the actual map/layer with view
 
 MapViewer ships styles for NDS.Live, NDS.Classic, and generic geometry.
 Their options and named **layer presets** appear in **Maps & Layers**.
-Choose a preset for a useful starting point, then expand it to adjust its
+Choose a preset for a starting point, then expand the layer to adjust its
 options. After an option edit, the selector shows the most specific matching
 preset, or **Custom options** if there is no unambiguous match.
 
 ### NDS.Live lanes
 
 Use **Cinematic** to view lane surfaces and markings, or **Lane Topology**
-to inspect how lane groups connect. Expanding the selected preset exposes
-the individual options:
+to inspect how lane groups connect. Expand the Lane layer to see the individual
+options for the current preset.
 
 ![Cinematic SF lanes and their expanded preset options](screenshots/style-lane-presets.png)
 
 ![NDS.Live Lane Cinematic and Lane Topology presets in split view](screenshots/31a-live-lanes-cinematic-topology.png)
+
+### NDS.Live Dynamic Attributes
+
+In **Maps** (`M`), choose the **Dynamic Attributes** preset on an NDS.Live
+map to see traffic on each available **Road**, **Lane** and **Display2D**
+layer. To show something else on one layer, expand it and choose a preset
+in the **NDS.Live/Dynamic Attributes** style.
+
+| Layer preset | What to look for |
+|---|---|
+| **Traffic** | A wide band shows traffic flow, from green for free flow to red for a queue. Narrower bands show incidents and closures. Amber points mark warnings and turquoise points mark signals. |
+| **Weather** | Three bands follow the line. Looking in digitization order, read weather on the left, road surface in the middle and visibility on the right. |
+| **TMC** | The label gives the Traffic Message Channel location code. Teal marks an entry link, orange an exit link and blue an external link. |
+| **ODD** | Check the operational design domain. Teal marks stretches where driving automation is allowed, pink where it is prohibited. An uncolored stretch has no reported clearance. |
+
+Expand the style options to add **Speed limits** or **Advisory speeds**.
+Turn on **Labels** for speeds in km/h, incident reasons and delays, or sign
+meanings. If a stretch stays blank, inspect its attributes to check which
+observations the source supplies and where they apply.
 
 ### NDS.Live Display
 
@@ -122,11 +134,11 @@ Picking identifies the containing object, not an individual point.
 
 To reduce rendering load:
 
-1. Open **Edit -> Preferences -> Rendering -> Point clouds**.
-2. Leave **Enable point-cloud downsampling** on and lower **Maximum points per
+1. Open **Preferences → Rendering**.
+2. Leave **Point-cloud downsampling** on and lower **Maximum points per
    cloud object**. The range is 100,000 to 14,000,000; the default is 14,000,000.
    The slider steps by 100,000; the numeric field accepts an exact count.
-3. Press **Apply**. Editing the controls alone does not reload geometry.
+3. Click the checkmark beside the limit or press Enter in the number field. The **Off/On** choice takes effect immediately and preserves the saved limit.
 
 Objects within the count remain complete; larger objects retain evenly spaced
 original points. This is count-based sampling, not a spatial density guarantee.
@@ -138,7 +150,7 @@ A downsampled tile shows a warning without preventing rendering. An unsampled
 replacement clears its current warning; the log keeps previous entries. The
 preferences are browser-local and included in exported state snapshots, not
 shared URLs. The count is not a total memory budget: several smaller objects
-can still exhaust a GPU buffer. Lower **Max Tiles to Load** or hide unused
+can still exhaust a GPU buffer. Lower **Max Tiles to Load** in **General** or hide unused
 layers as well when needed.
 
 For custom styles, see [Point-cloud rules](#point-cloud-rules).
@@ -190,6 +202,14 @@ The Style Editor has **Quick** and **Advanced** tabs for every loaded base or
 search style. Its header switch controls current visibility without changing YAML
 `default`. Both tabs edit the same source; Apply updates the stylesheet.
 
+Different styles can remain open together. Each has its own draft and undo
+history, and can float or join the [Editors dock](erdblick-ui-basics.md#editors).
+Opening an already-open style focuses it without resetting the draft. If another
+action changes or removes that style, the editor reports the stale source and
+blocks overwriting it. **Reload current style** explicitly replaces the draft
+after confirmation. A diagnostic from an older source revision opens the editor
+without selecting a potentially incorrect line.
+
 Quick exposes the name and exact layer affinity at the top. No selected layer means
 Any, and a custom regular expression can be edited directly or replaced with exact
 IDs. Common controls include exact native geometry choices, feature and attribute
@@ -204,6 +224,7 @@ local presets, LOD thresholds, and hover/selection effects. Maps & Layers also p
 runtime controls for all non-internal option types. Color text accepts native named
 colors and RGB hex forms. Click the color swatch to open the picker; choosing a
 color writes RGB hex, while opening or dismissing it preserves the authored value.
+Press Escape to dismiss the picker while keeping the editor or Maps panel open.
 Scale rows retain numeric, string, and Boolean category keys and optional fallbacks.
 Numeric entry uses native
 validation rather than search-editor slider limits.
@@ -287,8 +308,10 @@ presets:
     name: Lane Topology
     values:
       - {optionId: showCenterLines, value: true}
-      - {optionId: showDigitizationDir, value: true}
+      - {optionId: showLaneTopology, value: true}
 ```
+
+In the Maps & Styles header, the **Digitization direction** button gives each active line rule without an authored arrow setting a forward arrow in its own colour and width. Its public control is `view.geometryDisplay`. The chevron opens **Map display settings**, which includes the same **Map symbol scale (all views)** slider as **Preferences → General**. This browser preference scales pixel widths, symbols, labels and their pick shapes together. A tangent with a physical length and a pixel width keeps its metre length as the width changes.
 
 Preset IDs and names must be unique within the sheet. Each `optionId` must
 identify an editable Boolean option in that sheet. A preset changes only the
@@ -303,6 +326,12 @@ map, with at least one matching component required. If a present layer lacks
 the referenced preset, that composition cannot be applied to the map.
 Selecting a map preset leaves unrelated layers and options alone.
 
+The raw **Edit** action opens one dockable document for the complete map-preset
+catalog. Read-only deployments allow inspection but disable editing and Apply.
+A writable catalog is saved against the revision loaded by that document. If the
+catalog changed in the meantime, the draft stays open; review it before choosing
+**Reload catalog**. Reload asks before replacing unsaved text.
+
 ## Rule channels
 
 The planner emits ordered `/filter` channels for applicable top-level rules.
@@ -310,19 +339,19 @@ Compatible rules can share a channel, whose `style-rules` indices retain their
 independent presentation behavior. Channels carry the geometry and projected scalar
 expressions needed to evaluate their rule trees.
 
-The planner separates:
+Mapget compiles each expression against the schema for the row it reads:
 
-- `featureFilter`: root-feature admission;
-- `entryFilter`: attribute/relation terminal admission;
-- `featureFields`: expressions evaluated on the feature;
-- `entryFields`: expressions evaluated on the terminal context.
+- `featureFilter` selects host features.
+- `entryFilter` selects attributes, relations, original vertices or individual point-series readings within a host, according to the rule's scope.
+- `featureFields` projects values from the host feature.
+- `entryFields` projects values from the selected entry.
 
-Mapget schema-compiles all four lists in their real contexts. Styles do not use
-search-query normalization.
+Use the SIMFIL expression you want to evaluate. The query rewrites offered by
+Feature Search apply only to searches.
 
 <!-- mcp:
-keywords: [feature scope, attribute scope, relation scope]
-hint: "Choose the rule scope from the requested entity: whole feature, attribute/validity, or relation. Verify real dataset field paths before authoring. Search help for \"Attribute rules\" or \"Relation rules\" for the corresponding expression context."
+keywords: [feature scope, attribute scope, relation scope, shapepoint, shapepoint-attribute, attribute-point-series-field, vertex, curvature, slope]
+hint: "Use shapepoint to draw or label original vertices of a named source geometry. Inspect one vertex under Geometry to see its attribute occurrences, units and contributing source records."
 -->
 ## Scopes
 
@@ -330,14 +359,143 @@ hint: "Choose the rule scope from the requested entity: whole feature, attribute
 
 - `feature` (default);
 - `attribute`;
-- `relation`.
+- `relation`
+- `shapepoint` for each original vertex of the selected source geometry.
+- `shapepoint-attribute` for each reading of a schema-declared point-series field at an original vertex.
 
-Nested `first-of`/`all-of` rules may not change scope. A single channel never
-mixes feature and attribute terminal rows.
+Nested `first-of` and `all-of` branches inherit the top-level scope. Each
+channel therefore returns one kind of row.
 
 A top-level relation rule may not contain `first-of` or `all-of`; its
 `relation-source-style` and `relation-target-style` are feature-style trees and
 may use branches.
+
+### Styling and inspecting a shape point
+
+Use `scope: shapepoint` for one marker or label per original vertex. This
+NDS.Live Lane rule colors the ADAS line's vertices by signed curvature in
+inverse metres and labels slope in percent. It expects one curvature reading
+per vertex. A measured zero uses the pale middle stop. Missing curvature uses
+the grey fallback.
+
+```yaml
+name: Lane curvature and slope
+version: 2
+rules:
+  - scope: shapepoint
+    type: Lane
+    geometry: line
+    geometry-name: ADAS
+    width: 6
+    color-scale:
+      mode: linear
+      expression: $attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature
+      stops: [[-0.16, "#2864dc"], [0, "#f1f1ee"], [0.16, "#d34d38"]]
+      fallback: "#888888"
+    label-text-expression: $attributes.LaneAdasLayerWithGeo.SLOPE_ARRAY.*.slope.((_ as string) + '%')
+```
+
+`geometry` and `geometry-name` select the input geometry. The marker and label
+share its vertex. The ordinary `filter` reads the host feature. Color, size and
+label expressions read the vertex context. An optional `point-filter` selects
+vertices before transmission. For example, `point-filter: $pointIndex == 31`
+draws only vertex 31 of each matching geometry. `$geometryOrdinal` and `$pointIndex`
+identify the original geometry and vertex. `$feature` accesses the original
+feature. `$attributes.*` visits the covering occurrences in source order.
+Within an occurrence, `$validities` identifies the matching assignments and
+`$samples.<field>.*` exposes individual readings and their contributors when
+several alternatives apply.
+
+Picking the marker or its label opens the original vertex. To inspect it
+with the style switched off, select the vertex number under **Geometry**.
+The [vertex inspection guide](erdblick-inspection.md#inspecting-a-vertex)
+shows how to follow a reading to its original records and interpolation weights.
+
+#### Selection highlights and point-rule coverage
+
+Use `mode: selection` to style a selection highlight, such as the outline
+of a clicked lane. To draw curvature arrows along the **whole inspected lane**,
+use an ordinary point rule and set `selected-feature-option` to the ID of
+a Boolean stylesheet option. This switch controls which features supply
+vertices to that rule.
+
+| Option | Where the rule draws |
+| --- | --- |
+| On | The viewer requests the inspected features in their source partitions at full detail. Selecting a feature, a vertex or one of its readings covers all eligible points on that feature. Closing its last inspection releases that coverage. |
+| Off | The rule uses the visible layers' viewport and level of detail. Its filter still decides which features qualify. |
+
+For a rule with `selected-feature-option: selectedOnly` and
+`filter: showCurvature or selectedOnly`, a preset that shows curvature
+throughout the viewport sets `showCurvature` to true and `selectedOnly` to
+false. If both options are false, the filter hides the arrows. Presets that
+omit `selectedOnly` preserve the user's choice.
+
+### Drawing and picking individual readings
+
+At a fork, use `scope: shapepoint-attribute` to draw a separate, pickable arrow
+for each curvature reading at the lane endpoint. The SIMFIL expression `$attributes.LaneAdasLayerWithGeo.CURVATURE.*.curvature`
+yields those decoded values in source order, including equal values and zero.
+Each drawing expression needs one value per primitive. In this scope,
+`$sample.value` gives the current arrow its own reading.
+
+```yaml
+name: Lane endpoint curvature
+version: 2
+rules:
+  - scope: shapepoint-attribute
+    type: Lane
+    geometry: line
+    attribute-type: CURVATURE
+    attribute-layer-type: 'LaneAdasLayer.*'
+    attribute-point-series-field: curvature
+    point-filter: $sample.value != null
+    point-tangent-mode: arrow
+    point-tangent-angle-expression: $sample.value < 0 and -90 or 90
+    point-tangent-length: 16
+    color: "#ed914b"
+```
+
+`attribute-type` and `attribute-layer-type` match complete names as regular
+expressions. Both are optional. The datasource schema binds each occurrence to
+its geometry and point-series fields. You can omit `attribute-point-series-field`
+when a matched binding declares one field. With several fields, specify its exact
+name. Bindings with no point series produce no rows. If a binding is ambiguous,
+the style diagnostics list its available fields. Other bindings continue to draw.
+
+The host `filter` reads the feature. The `point-filter`, color, length and
+label expressions can read `$sample.value`, its unit and contributors, the
+owning `$attribute`, and the ordinary vertex context such as `$heading` and
+`$attributes`. `$name` and `$layer` identify the occurrence. `$fieldName`
+and `$candidateIndex` identify its reading within that occurrence.
+
+Tangents at the same vertex are spaced along the line on screen so each can be
+picked. Clicking one focuses its reading under **Geometry**, including its
+continuation when the datasource supplies one. An interpolated reading draws
+one glyph with links to both contributing records and their weights. A shared
+link reopens the vertex and reads its current attributes.
+
+### Drawing a stroke relative to the geometry
+
+A shape-point rule can draw a stroke in the map plane. Its axis is the original line's local heading, including neighbours omitted by a point filter. At the last vertex, `$pointIndex == $pointCount - 1` and the heading uses the incoming segment. A line without a horizontal direction supplies a null heading and produces no stroke.
+
+```yaml
+- type: Road
+  geometry: line
+  scope: shapepoint
+  point-tangent-mode: arrow
+  point-tangent-angle: 90
+  point-tangent-length: 16
+  point-tangent-thickness: 2
+  point-tangent-length-unit: pixels
+  point-tangent-thickness-unit: pixels
+  color: "#efab36"
+```
+
+Angles increase clockwise from digitization. An `arrow` starts at the vertex and an `end-arrow` ends there. A `bar` extends equally on both sides and `capped` adds two end caps. An explicit `none` suppresses the stroke and still allows a label. Length and thickness can independently use CSS pixels or metres. The normal colour, opacity and colour scale apply to the entire stroke. A `point-shape: square-outline` marker has a hollow face and a solid picking area.
+
+Many drawing properties accept a sibling `<property>-expression`. The style editor lists the supported keys. For example, set `point-tangent-length: 12` together with `point-tangent-length-expression: $pointIndex + 6` to compute length per vertex and retain 12 as the fallback. The evaluator projects each distinct expression once in its feature or entry scope. Empty or null results use the literal or inherited value. A value of the wrong type or outside the accepted range also records a style diagnostic.
+
+The filter planner resolves geometry masks, name and type patterns, LOD ranges, relation traversal and point-cloud grouping before it requests any rows. These settings take literal values. Compound materials such as `glow` also take a literal record.
 
 <!-- mcp:
 title: "Style matching fields"
@@ -421,27 +579,76 @@ One rule cannot define both branch kinds.
 
 ## Presentation fields
 
-Presentation fields control the appearance of geometry selected by a rule.
-The table links to the field descriptions and examples below. Expression
-fields are SIMFIL expressions evaluated for the feature, attribute, or
-relation selected by the rule's scope.
+<!-- mcp:
+title: "Style presentation expressions"
+keywords: ["-expression", "width-expression", "opacity-expression", "dashed-expression", "fallback", "SIMFIL", "style fields"]
+-->
+### Fixed values and expressions
+
+Most drawing fields accept either a fixed value or a SIMFIL expression.
+Append `-expression` to the field name to evaluate it for each feature,
+attribute, relation, vertex or reading in the [rule's scope](#scopes).
+For example, `width: 4` gives every line the same width, while
+`width-expression` lets the data determine the width of each line.
+
+This rule draws a blocked passage as a wide solid line and other traffic
+events as thin dashed lines. The label shows the reason for the event.
+
+```yaml
+name: Traffic events
+version: 2
+rules:
+  - type: Road
+    scope: attribute
+    attribute-layer-type: RoadLocationTrafficLayer
+    attribute-type: TRAFFIC_EVENT
+    attribute-validity-geom: required
+    geometry: line
+    color: "#bc3652"
+    width-expression: "attributeValue.trafficEvent.blockedPassage and 7 or 3"
+    dashed-expression: "not attributeValue.trafficEvent.blockedPassage"
+    label-text-expression: "attributeValue.trafficEvent.reason as string"
+    label-background: true
+```
+
+Return one value of the field's usual type: a number for `width`, a Boolean
+for `dashed`, a string such as `'forward'` for `arrow`. A vector field
+such as `label-pixel-offset` expects **one array** with two numbers.
+When several readings belong to one vertex, use
+[`shapepoint-attribute`](#drawing-and-picking-individual-readings) to draw them individually.
+
+Give a field a literal fallback when the data may be missing. For example,
+`width: 2` alongside `width-expression: lineWidth` draws a two-pixel line
+when `lineWidth` is missing. A child rule can replace an inherited expression
+with a fixed value. For geometry color, choose **one** of `color`,
+`color-expression` and `color-scale`.
+
+The table gives the base names. The same suffix works across the drawing
+fields, including the individual `label-*` and `point-tangent-*` settings.
 
 | Fields | Purpose |
 | --- | --- |
-| [`color`, `color-expression`, `color-scale`](#color-modes) | Fixed colors, expression-derived colors, or categorical/numeric palettes. |
+| [`color`](#color-modes) | Geometry color or a palette via `color-scale`. |
 | [`opacity`](#opacity) | Geometry transparency. |
-| [`width`, `width-scale`](#width-scales) | Line thickness and point diameter. |
-| [`polygon-height`, `polygon-height-expression`](#polygon-height) | Extruded polygon or mesh height in metres. |
+| [`width`](#width-scales) | Line thickness or point diameter, optionally mapped via `width-scale`. |
+| [`polygon-height`](#polygon-height) | Extruded polygon or mesh height in metres. |
 | [`surface-shading`](#surface-shading) | Matte lighting on surface triangles in 3D. |
 | [`label-*`](#labels) | Label text, font, layout, backgrounds, and collision handling. |
 | [`offset`, `offset-increment`, `lateral-offset`, `vertical-offset`, `lateral-offset-unit`](#offsets) | Physical or screen-space displacement. |
-| [`z-index`, `z-index-expression`](#drawing-order) | Drawing order for coplanar geometry. |
-| [`glow`](#glow) | An exterior shadow or halo. |
+| [`z-index`](#drawing-order) | Drawing order for coplanar geometry. |
 | [`flat`, `billboard`, `depth-test`](#orientation-and-depth) | Flattening, camera-facing presentation, and depth occlusion. |
 | [`dashed`, `dash-length`, `dash-gap`, `dash-unit`](#dashed-lines) | Repeating line strokes and gaps. |
-| [`arrow`, `arrow-expression`](#arrows) | Forward, backward, or double line arrows. |
-| [`icon-url`, `icon-url-expression`](#icons) | Image markers. |
-| [`min-lod-expression`](#per-entry-visibility) | Per-entry visibility as the view zooms out. |
+| [`arrow`](#arrows) | Forward, backward, or double line arrows. |
+| [`icon-url`](#icons), `point-shape` | Image markers, circles or square outlines. |
+| [`point-tangent-*`](#drawing-a-stroke-relative-to-the-geometry) | Direction, length and thickness of a stroke at a vertex. |
+| [`selectable`](#picking-identity) | Whether the geometry responds to picking. |
+| [`relation-line-height-offset`](#relation-rules) | Height of a relation line. |
+
+Rule selectors such as `type`, `geometry` and `scope` stay fixed. Use
+`filter`, `attribute-filter` or `point-filter` for conditions. A scale has
+its own `expression` key, while [`glow`](#glow) takes literal settings.
+[`min-lod-expression`](#per-entry-visibility) and
+[`z-index-group-expression`](#drawing-order) are expression-only fields.
 
 ### Color modes
 
@@ -637,22 +844,29 @@ undefined label result uses the literal `label-text` fallback when supplied,
 otherwise no label is emitted. Numeric zero and boolean false remain valid labels.
 Use `select(values, 0)` to choose one matching name; `any(values)` returns a boolean.
 
-Use `label-text` for fixed text or `label-text-expression` for text derived
-from each entry. The remaining `label-*` fields control its appearance.
+Every label field below also accepts an expression. For example, use
+`label-angle-expression` for a bearing or `label-background-expression`
+to draw a background only on selected entries.
 
 `label-collision: true` lets Deck hide lower-priority labels that overlap
-inside one rendered style layer. `label-collision-priority` is an integer from
+within the shared scene-label collision group of a view, including different style buckets and drawing labels. `label-collision-priority` is an integer from
 `-1000` to `1000`; larger values win. Collision filtering is intentionally
 opt-in because diagnostic labels often need to remain visible even when they
 overlap.
+
+Collision testing includes a solid, invisible text footprint and padding back
+to offset anchors; visible background padding and text positions stay as authored.
+It uses Deck's GPU anchor test, not exact rectangle packing, so occasional edge
+overlap is still possible. The bundled Deck fix keeps that test aligned with
+erdblick's actual rendering resolution on scaled displays.
 
 Label presentation maps directly to Deck's `TextLayer` vocabulary, with a
 `label-` prefix to keep it separate from geometry presentation:
 
 | Style field | Deck `TextLayer` property |
 |---|---|
-| `label-text`, `label-text-expression` | `getText` |
-| `label-color` | `getColor` |
+| `label-text` | `getText` |
+| `label-color`, `label-opacity` | `getColor` and its alpha channel |
 | `label-size` | `getSize` |
 | `label-angle` | `getAngle` |
 | `label-text-anchor` | `getTextAnchor` (`start`, `middle`, `end`) |
@@ -762,16 +976,15 @@ z-index-expression: >
   properties.effectiveRenderOrder
 ```
 
-The renderer treats values as ordinal rather than as metres. It retains them as
-64-bit values until each compatible render-buffer arena rank-compresses them,
-and retains first-emitted order through bounded same-rank tie buckets. It sends
-only a tiny clip-space depth bias to the GPU. The shader applies the bias after
-projection as `bias * clip.w`, so its effect does not grow or shrink with camera
-distance. Shared arenas recompute the ranks after tile contributions are
-merged, which keeps overlapping features from adjacent render blocks in the
-same order. Values in unrelated primitive/depth/billboard buckets do not
-establish a global scene graph; the normal Deck layer order remains the outer
-ordering boundary.
+The renderer sorts authored values at 64-bit precision and uses a small
+clip-space depth bias to separate coplanar geometry. The shader applies the
+bias after projection as `bias * clip.w`, so the separation stays consistent
+as the camera moves. Ties share a bounded set of depth steps.
+
+Tiles that use the same value, tie breaker and semantic group refer to the same
+GPU rank. When a pan changes the visible orders, the renderer updates a shared
+rank once for every tile that uses it. The ordinary Deck layer order still
+determines how separate draw passes compose.
 
 NDS.Classic sources expose `properties.effectiveRenderOrder` on every eligible
 BMD and Routing feature. Classicsource resolves predecessor inheritance from
@@ -847,6 +1060,9 @@ hint: "A line arrow follows geometry direction unless the style expression chang
 `arrow` accepts `none`, `forward`, `backward`, or `double`, relative
 to the line's digitization direction. `arrow-expression` chooses one of
 these strings per entry, with the literal `arrow` as its fallback.
+If the rule omits a literal `arrow`, the view’s **Digitization direction** setting supplies
+`forward` or `none`. A valid expression result always takes precedence. Inherited settings count as authored.
+Use `arrow: none` for a line such as a casing that should always have a plain end.
 
 ### Icons
 
@@ -906,6 +1122,13 @@ screen pixels, but its phase is pinned to a projected world anchor so panning
 does not slide the pattern across the selected geometry. Effects alter only
 material already emitted for a feature, validity, relation, or group. They do
 not select geometry, evaluate SIMFIL, or traverse relations.
+
+Original vertices have a built-in hover marker. Pointing at a vertex on the map
+or in the inspection tree draws one solid yellow square at its source coordinate.
+Hovering the geometry row draws neutral filled squares for its vertices. With **Show occluded vertices** enabled, the final overlay
+pass draws these marks through surfaces. Turn it off to depth-test the marks
+against the map and pick the exposed surface. Vertex previews keep their crisp
+square shape in both modes. A selected vertex still uses the panel's selection style.
 
 Existing `mode: hover|selection` rules remain the semantic materializer for
 data absent from active subsets—for example an attribute-panel validity or a
@@ -1057,6 +1280,11 @@ Expression context adds `$feature`, `$layer`, `$name`, `$attributeIndex`,
 The renderer consumes explicit `GeometryCollection` values. Validity-required
 rules receive effective validity geometry; a one-element collection is still
 a collection.
+
+Use attribute scope and the public validity index to draw a tagged property
+position or a marker derived from a declared point series. For example, a speed
+sample can lie between two vertices. To style the speed evaluated at the
+original vertices, use a point rule.
 
 Feature-transition validities additionally preserve their from/to feature
 IDs, connected ends, and a pivot index. Their one line contains the real

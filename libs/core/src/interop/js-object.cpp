@@ -2,6 +2,7 @@
 #include <stdexcept>
 #include "fmt/core.h"
 #include "mapget/model/featureid.h"
+#include "mapget/model/shapepoint.h"
 #include "simfil/model/schema-pool.h"
 
 #if !defined(EMSCRIPTEN)
@@ -43,6 +44,13 @@ JsValue JsValue::fromFeatureId(mapget::FeatureId const& reference)
     return Dict({{"mapId", JsValue(reference.mapId())},
                  {"typeId", JsValue(std::string(reference.typeId()))},
                  {"id", parts}});
+}
+
+JsValue JsValue::fromSampleLocator(mapget::ShapePointSampleLocator const& locator)
+{
+    return Dict({{"attributeIndex", JsValue(locator.attributeIndex_)},
+                 {"fieldName", JsValue(locator.fieldName_)},
+                 {"candidateIndex", JsValue(locator.candidateIndex_)}});
 }
 
 JsValue JsValue::fromBitmask(simfil::Bitmask const& mask)

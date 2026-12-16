@@ -41,7 +41,7 @@ import { InspectionPanelService } from "./inspection-panel.service";
                 </div>
             }
             @for (panel of dockedPanels; track panel.id) {
-                @if (panel.loading || panel.features.length > 0 || panel.sourceData !== undefined) {
+                @if (panel.loading || panel.resolutionFailure || panel.features.length > 0 || panel.sourceData !== undefined) {
                     <inspection-panel [panel]="panel"
                                       [dockedPanelCount]="dockedPanels.length"
                                       [ngClass]="{'dragging': dockDrag.state.draggedId === panel.id,

@@ -16,7 +16,6 @@ import { ContextMenu } from "primeng/contextmenu";
 import { combineLatest, Subscription } from "rxjs";
 import { filter } from "rxjs/operators";
 import { CoordinatesService } from "../coordinates/coordinates.service";
-import { environment } from "../environments/environment";
 import { InfoMessageService } from "../diagnostics/info.service";
 import { InspectionSelectionService } from "../inspection/inspection-selection.service";
 import { type TileFeatureId } from "../inspection/inspection.model";
@@ -80,6 +79,7 @@ interface PreparedContextMenuPosition {
              [id]="canvasId"
              [attr.data-testid]="canvasId"
              class="mapviewer-renderlayer"
+             [style.--erdblick-map-bg]="'#' + viewSettings.backgroundState.getValue(viewIndex()).color"
              style="z-index: 0"></div>
         @if (viewerInitError) {
             <div class="mapviewer-error-state" role="alert">
@@ -101,21 +101,6 @@ interface PreparedContextMenuPosition {
                     <span [class]="iconClass + ' material-symbols-outlined'">ar_on_you</span>
                 </ng-template>
             </p-button>
-        }
-        @if (!environment.visualizationOnly && showSyncMenu) {
-            <p-buttonGroup class="viewsync-select" data-testid="viewsync-select">
-                @for (option of viewSettings.syncOptions; track option.code) {
-                    <p-toggleButton onIcon="" offIcon=""
-                                    [ngModel]="isSyncOptionSelected(option.code)"
-                                    [ngClass]="{'green': isSyncOptionSelected(option.code)}"
-                                    (ngModelChange)="onSyncOptionToggle(option.code, $event)"
-                                    onLabel="" offLabel="" pTooltip="{{option.tooltip}}" tooltipPosition="bottom">
-                        <ng-template #icon>
-                            <span class="material-symbols-outlined">{{ option.icon }}</span>
-                        </ng-template>
-                    </p-toggleButton>
-                }
-            </p-buttonGroup>
         }
         @if (!appModeService.isVisualizationOnly && !isNarrow) {
             <p-contextMenu #viewerContextMenu [model]="menuItems" (onShow)="onContextMenuShow()"
@@ -186,7 +171,6 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
         "Ensure WebGL2 is available and browser hardware acceleration is enabled. " +
         "If hardware acceleration is unavailable, switch the browser to a supported software WebGL renderer " +
         "(this is controlled by the browser). Reload the page afterwards.";
-    protected readonly isSyncOptionSelected = (code: string) => this.viewSettings.viewSync.includes(code);
 
     subscriptions: Subscription[] = [];
     menuItems: MenuItem[] = [];
@@ -195,7 +179,6 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
     viewerInitError = "";
     viewIndex: InputSignal<number> = input.required<number>();
     outlined: boolean = false;
-    showSyncMenu: boolean = false;
     isNarrow: boolean = false;
     @ViewChild('viewer', { static: true }) viewerElement!: ElementRef<HTMLDivElement>;
 
@@ -268,14 +251,6 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
                 this.outlined = this.viewSettings.numViews > 1 && this.mapView?.viewIndex === focusedViewIndex;
             })
         );
-    }
-
-    /** Mirrors one sync toggle button back into the canonical view-sync selection. */
-    onSyncOptionToggle(code: string, enabled: boolean): void {
-        const nextSelection = enabled
-            ? [...this.viewSettings.viewSync, code]
-            : this.viewSettings.viewSync.filter(currentCode => currentCode !== code);
-        this.viewSettings.updateSelectedSyncOptions(nextSelection);
     }
 
     /** Registers menu subscriptions and viewport-size listeners once the component inputs are available. */
@@ -615,7 +590,6 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
                     if (!mapView) {
                         this.cdr.markForCheck();
                     } else {
-                        this.showSyncMenu = this.viewSettings.numViews > 1 && mapView.viewIndex > 0;
                         this.firstPersonViewActiveSubscription = mapView.firstPersonViewActive.subscribe(() => {
                             this.cdr.markForCheck();
                         });
@@ -812,7 +786,10 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
         }
         if (view !== this.mapView || serial !== this.contextMenuPickSerial) return;
 
-        this.menuService.setPickedFeatures(featureIds);
+        const viewId = view?.viewId;
+        this.menuService.setPickedFeatures(featureIds, viewId
+            ? feature => this.mapViewState.drawingInput?.editAction?.(viewId, feature)
+            : undefined);
         let contextPosition: PreparedContextMenuPosition | null = null;
         try {
             contextPosition = screenPos
@@ -960,6 +937,8 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
             return;
         }
         const { featureIds, cartographic } = contextPosition;
+        const requestViewId = this.viewSettings.viewIdAt(this.viewIndex());
+        this.menuService.sourceDataRequestViewId = requestViewId;
 
         const tileIds = Array.from({ length: MapViewComponent.SOURCE_DATA_TILE_LEVEL_COUNT }, (_, level) => {
             const tileId = coreLib.getTileIdFromPosition(cartographic.lon, cartographic.lat, level);
@@ -967,7 +946,7 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
                 id: tileId,
                 name: `${tileId} (level ${level})`,
                 tileLevel: level,
-                disabled: this.mapService.findSourceDataMapsForTileId(tileId).length === 0
+                disabled: this.mapService.findSourceDataMapsForTileId(tileId, requestViewId).length === 0
             };
         });
         const preferredPickedTileId = this.preferredPickedTileId(featureIds, tileIds);
@@ -1101,5 +1080,4 @@ export class MapViewComponent implements AfterViewInit, OnDestroy, OnInit {
         }
     }
 
-    protected readonly environment = environment;
 }

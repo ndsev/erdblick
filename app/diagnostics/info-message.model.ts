@@ -13,6 +13,8 @@ export interface InfoMessageAction {
 
 /** Optional policy shared by the four severity convenience methods. */
 export interface InfoMessageOptions {
+    /** Optional diagnostic cause; never rendered in the toast. */
+    cause?: unknown;
     summary?: string;
     scope?: string;
     dedupeKey?: string;

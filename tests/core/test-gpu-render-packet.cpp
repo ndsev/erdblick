@@ -60,9 +60,9 @@ erdblick::GpuRenderPacketData samplePacket()
         .channelOrdinal = 3U,
         .entryOrdinal = 17U,
         .endpointRole = 2U,
-        .navigationAltitude = 412.25F,
         .presentationZIndexSlot = 1U,
         .presentationPrimitiveOrder = 2U,
+        .hasNonVectorPresentation = true,
     });
     packet.labels.push_back({
         .contributionIndex = 0U,
@@ -109,24 +109,19 @@ TEST_CASE("GpuRenderPacket round-trips its validated header and tables")
     CHECK(info.zIndexCount == 2U);
     uint32_t pickTable = 0U;
     std::memcpy(&pickTable, bytes.data() + 96U, sizeof(pickTable));
-    float navigationAltitude = 0.0F;
-    std::memcpy(
-        &navigationAltitude,
-        bytes.data() + pickTable + 20U,
-        sizeof(navigationAltitude));
-    CHECK(navigationAltitude == 412.25F);
     uint32_t presentationZIndexSlot = 0U;
     std::memcpy(
         &presentationZIndexSlot,
-        bytes.data() + pickTable + 24U,
+        bytes.data() + pickTable + 20U,
         sizeof(presentationZIndexSlot));
     CHECK(presentationZIndexSlot == 1U);
-    uint32_t presentationPrimitiveOrder = 0U;
+    uint8_t presentationPrimitiveOrder = 0U;
     std::memcpy(
         &presentationPrimitiveOrder,
-        bytes.data() + pickTable + 28U,
+        bytes.data() + pickTable + 24U,
         sizeof(presentationPrimitiveOrder));
     CHECK(presentationPrimitiveOrder == 2U);
+    CHECK(bytes.at(pickTable + 25U) == std::byte{1U});
     uint32_t labelTable = 0U;
     std::memcpy(&labelTable, bytes.data() + 112U, sizeof(labelTable));
     uint32_t labelFlags = 0U;
@@ -244,14 +239,14 @@ TEST_CASE("GpuRenderPacket rejects malformed wire data before upload")
             erdblick::GpuRenderPacketCodec::validate(bytes),
             std::invalid_argument);
     }
-    SECTION("infinite pick navigation altitude") {
+    SECTION("invalid non-vector presentation flag") {
         auto bytes = erdblick::GpuRenderPacketCodec::encode(samplePacket());
         uint32_t pickTable = 0U;
         std::memcpy(&pickTable, bytes.data() + 96U, sizeof(pickTable));
         overwrite(
             bytes,
-            pickTable + 20U,
-            std::numeric_limits<float>::infinity());
+            pickTable + 25U,
+            uint8_t{2U});
         CHECK_THROWS_AS(
             erdblick::GpuRenderPacketCodec::validate(bytes),
             std::invalid_argument);
@@ -260,7 +255,7 @@ TEST_CASE("GpuRenderPacket rejects malformed wire data before upload")
         auto bytes = erdblick::GpuRenderPacketCodec::encode(samplePacket());
         uint32_t pickTable = 0U;
         std::memcpy(&pickTable, bytes.data() + 96U, sizeof(pickTable));
-        overwrite(bytes, pickTable + 28U, uint32_t{6U});
+        overwrite(bytes, pickTable + 24U, uint8_t{6U});
         CHECK_THROWS_AS(
             erdblick::GpuRenderPacketCodec::validate(bytes),
             std::invalid_argument);

@@ -10,7 +10,7 @@ import { InspectionState } from "./inspection.state";
     selector: 'inspection-dialogs',
     template: `
         @for (panel of undockedPanels; track panel.id; let i = $index) {
-            @if (panel.loading || panel.features.length > 0 || panel.sourceData !== undefined) {
+            @if (panel.loading || panel.resolutionFailure || panel.features.length > 0 || panel.sourceData !== undefined) {
                 <inspection-panel-dialog [panel]="panel" [dialogIndex]="i"></inspection-panel-dialog>
             }
         }

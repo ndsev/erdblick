@@ -1,11 +1,12 @@
 import { Injectable } from "@angular/core";
+import {displayFeatureId} from "../inspection/feature-identity.model";
 import { MenuItem } from "primeng/api";
 import { BehaviorSubject, Subject } from "rxjs";
 import { DiagnosticsFacadeService } from "../diagnostics/diagnostics-facade.service";
 import { PerformanceDiagnosticsScope } from "../diagnostics/diagnostics.model";
 import { InspectionPanelService } from "../inspection/inspection-panel.service";
 import { InspectionSelectionService } from "../inspection/inspection-selection.service";
-import { SelectedSourceData, type TileFeatureId } from "../inspection/inspection.model";
+import { type TileFeatureId } from "../inspection/inspection.model";
 import { Color, HeightReference, Rectangle } from "../integrations/geo.adapter";
 import { coreLib } from "../integrations/wasm.adapter";
 import { parseMapPartitionKey } from "../mapdata/partition.model";
@@ -65,6 +66,7 @@ interface PickedFeatureMenuRow {
     identity: string;
     feature: TileFeatureId;
     mapIdLabel: string;
+    editDrawing?: () => void;
 }
 
 @Injectable({ providedIn: "root" })
@@ -76,6 +78,7 @@ export class RightClickMenuService {
 
     menuItems: BehaviorSubject<MenuItem[]> = new BehaviorSubject<MenuItem[]>([]);
     preferredTileIdForSourceData: number | null = null;
+    sourceDataRequestViewId?: string;
     lastInspectedTileSourceDataOption: BehaviorSubject<{ tileId: number, mapId: string, layerId: string } | null> =
         new BehaviorSubject<{ tileId: number, mapId: string, layerId: string } | null>(null);
     closeContextMenus: Subject<void> = new Subject<void>();
@@ -137,6 +140,18 @@ export class RightClickMenuService {
         this.sourceDataDialogVisible = false;
     }
 
+    /** Opens a picker result with its original view policy and remembers the chosen layer. */
+    inspectTileSourceData(selection: {tileId: number, mapId: string, layerId: string}, requestViewId?: string): void {
+        if (requestViewId && !this.inspectionState.state.viewSettings.viewIds.includes(requestViewId)) {
+            this.infoMessageService.showInfo("The source view is no longer available.");
+            return;
+        }
+        this.inspectionState.setSelection({
+            mapTileKey: coreLib.getSourceDataLayerKey(selection.mapId, selection.layerId, selection.tileId)
+        }, undefined, false, false, requestViewId);
+        this.lastInspectedTileSourceDataOption.next(selection);
+    }
+
     /** Updates the context-menu action that starts a view-scoped feature search. */
     setFeatureSearchScope(scope: FeatureSearchContextMenuScope | null): void {
         this.featureSearchScope = scope;
@@ -166,7 +181,7 @@ export class RightClickMenuService {
      * Keeps the first concrete hit for each map/layer/feature identity, ignoring
      * partition in deduplication. The caller supplies hit order and any pick limit.
      */
-    setPickedFeatures(features: TileFeatureId[]): void {
+    setPickedFeatures(features: TileFeatureId[], editAction?: (feature: TileFeatureId) => (() => void) | undefined): void {
         const rows: PickedFeatureMenuRow[] = [];
         const seen = new Set<string>();
         for (const feature of features) {
@@ -182,6 +197,7 @@ export class RightClickMenuService {
             rows.push({
                 identity,
                 feature,
+                editDrawing: editAction?.(feature),
                 mapIdLabel: mapId.slice(mapId.lastIndexOf("/") + 1)
             });
         }
@@ -240,8 +256,9 @@ export class RightClickMenuService {
     private rebuildMenuItems(): void {
         const items: MenuItem[] = [];
         if (this.pickedFeatureRows.length) {
-            if (this.pickedFeatureRows.length > 1) {
-                items.push(this.selectAllPickedFeaturesMenuItem());
+            const inspectable = this.pickedFeatureRows.filter(row => !row.editDrawing);
+            if (inspectable.length > 1) {
+                items.push(this.selectAllPickedFeaturesMenuItem(inspectable));
             }
             items.push(...this.pickedFeatureRows.map((row, index) =>
                 this.pickedFeatureMenuItem(row, index)));
@@ -270,23 +287,23 @@ export class RightClickMenuService {
     private pickedFeatureMenuItem(row: PickedFeatureMenuRow, index: number): MenuItem {
         return {
             id: row.identity,
-            automationId: `inspect-picked-feature-${index}`,
-            label: row.feature.featureId,
+            automationId: row.editDrawing ? `edit-drawing-${index}` : `inspect-picked-feature-${index}`,
+            label: (row.editDrawing ? "Edit drawing · " : "") + displayFeatureId(row.feature, true),
             mapIdLabel: row.mapIdLabel,
             hoverFeature: row.feature,
-            command: () => this.inspectionSelection.inspectFeatureIds([row.feature])
+            command: row.editDrawing ?? (() => this.inspectionSelection.inspectFeatureIds([row.feature]))
         };
     }
 
     /** Builds the explicit multi-selection action for all current deduplicated picks under the cursor. */
-    private selectAllPickedFeaturesMenuItem(): MenuItem {
+    private selectAllPickedFeaturesMenuItem(rows: PickedFeatureMenuRow[]): MenuItem {
         return {
             automationId: "inspect-all-picked-features",
             label: "Select all",
             icon: "pi pi-list-check",
-            title: `Select all ${this.pickedFeatureRows.length} features under the cursor`,
+            title: `Select all ${rows.length} features under the cursor`,
             command: () => this.inspectionSelection.inspectFeatureIds(
-                this.pickedFeatureRows.map(row => row.feature))
+                rows.map(row => row.feature))
         };
     }
 
@@ -350,13 +367,12 @@ export class RightClickMenuService {
 
     /** Builds a shortcut that reuses the last inspected source-data layer for the current tile. */
     private buildLastInspectedSourceDataMenuItem(sourceDataParams: { tileId: number, mapId: string, layerId: string }): MenuItem {
+        const requestViewId = this.sourceDataRequestViewId;
         return {
             label: 'Inspect Source Data with Last Layer',
             icon: 'pi pi-database',
             command: () => {
-                this.inspectionState.setSelection({
-                    mapTileKey: coreLib.getSourceDataLayerKey(sourceDataParams.mapId, sourceDataParams.layerId, sourceDataParams.tileId)
-                } as SelectedSourceData);
+                this.inspectTileSourceData(sourceDataParams, requestViewId);
             }
         };
     }

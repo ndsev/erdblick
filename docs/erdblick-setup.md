@@ -28,8 +28,19 @@ Some container images or products ship a prebuilt erdblick bundle in a directory
 
 ## Running from source
 
-The source build needs Node.js/npm compatible with `package.json`, CMake and
-Ninja, plus Emscripten. Initialize missing repository submodules in a new
+The source build needs Node.js 22.22.2+ on the 22.x line or 24.15+ on the 24.x line (see
+`package.json`), npm, CMake and Ninja, plus Emscripten. This covers the archive
+security fixes and the lint/test dependency requirements. The archive patches
+and reproduction steps are documented in [npm tooling](../vendor/npm-tooling/README.md).
+Node 24 is the recommended line for the current Angular 21 toolchain. With nvm,
+install its latest release and activate it before running npm commands:
+
+```bash
+nvm install 24
+nvm use 24
+```
+
+Initialize missing repository submodules in a new
 checkout. From the erdblick root on Linux, prepare the SDK only if
 `ci/emsdk/` is not already set up:
 
@@ -105,7 +116,7 @@ The `config/` directory used to build or host erdblick controls UI-side metadata
   - `surveys`: optional array configuring the in-app survey banner (`id`, `link`, `linkHtml`, optional `start`/`end` dates, `emoji`, and `background`); omit or leave empty to disable surveys.
   - `backgroundLayers`: optional array of raster backgrounds shown in the Maps panel. Supported types are:
     - `xyz`: tiled raster sources with `urlTemplate`, `minZoom`, `maxZoom`, `tileSize`, optional `extent`, optional HTTP `headers`, and `defaultOpacity`. If `maxZoom` is omitted, erdblick now allows XYZ sources up to level 22; cap public providers explicitly when they stop earlier.
-    - `wms`: deck.gl `WMSLayer` sources with `url`, `layers`, optional `version`, `crs`, `format`, `transparent`, optional HTTP `headers`, optional `vendorParameters`, and `defaultOpacity`.
+    - `wms`: Web Map Service backgrounds with `url`, `layers`, optional `version`, `crs`, `format`, `transparent`, optional HTTP `headers`, optional `vendorParameters`, and `defaultOpacity`.
   - `defaultBackgroundLayerId`: optional id of the background enabled by default for new views.
   - `coordinates-enabled`: optional boolean default for the browser-local **Show coordinates** preference. The bundled default is `true`. This controls only the coordinate readout; marker enable/reset and focus controls remain available.
   - `coordinates-legal-terms`: optional browser-reachable JSON, YAML, or YML document containing a non-empty `legal-terms` string. Supplying it forces the initial coordinate display off until the user accepts the terms.
@@ -158,9 +169,16 @@ Packaging-specific conveniences, such as MapViewer's `/custom-styles` mounts, na
 
 Background-layer URLs follow normal browser semantics. Relative and root-relative paths such as `bundle/images/backgrounds/world-overview/{z}/{x}/{y}.jpg` or `/imagery/ortho/{z}/{x}/{y}.jpg` work immediately when your web server exposes those paths. Raw server filesystem paths are not supported in `config.json`; publish them through static aliases or reverse-proxy routes instead.
 
-If an XYZ or WMS background needs HTTP authentication, add a `headers` object to that background entry. Erdblick attaches those headers to tile, metadata, and WMS image requests. The remote service must still allow those custom headers via CORS if it is served from another origin.
+For a background that requires authentication, configure `headers` on its entry.
+Erdblick sends them with XYZ tile requests and with both WMS requests. If the
+service is on another origin, its CORS policy must allow the viewer's origin
+and the configured headers.
 
-WMS backgrounds are currently marked experimental in the UI because they rely on deck.gl’s experimental `WMSLayer`. They are intended for 2D use first and may not behave correctly in pitched 3D views.
+Select a WMS background in a **2D** view. Erdblick requests the service
+description (`GetCapabilities`) and map images (`GetMap`) for the configured
+layers, version and coordinate system. Switching to **3D** hides the imagery.
+Switching back to **2D** shows the selected background again. WMS backgrounds
+are marked **experimental** in the layer picker.
 
 ## Browser and platform notes
 

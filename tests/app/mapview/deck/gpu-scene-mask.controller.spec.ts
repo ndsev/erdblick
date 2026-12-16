@@ -150,8 +150,10 @@ class FakeScene {
   interactionPicks(
     contributions: ReadonlySet<string>,
     targets: readonly { featureId: string }[],
+    materialKeys: Set<bigint>,
   ): Array<{ globalPickIndex: number; identityKey: string }> {
     const owner = [...contributions].sort().join(",");
+    for (const key of contributions) materialKeys.add(key === "a" ? 1n : 2n);
     return targets.map((target) => ({
       globalPickIndex: Number(target.featureId.split(".").at(-1)),
       identityKey: `${owner}/${target.featureId}`,
@@ -240,6 +242,8 @@ describe("GpuSceneMaskController", () => {
     ]);
     for (const mask of outline.masks.values()) {
       expect(mask.layer).toBeInstanceOf(ErdblickVectorMaskLayer);
+      const layer = mask.layer as ErdblickVectorMaskLayer;
+      expect(layer.props.configuration.materialKeys).toEqual(new Set([1n, 2n]));
       expect(mask.layer.id).toBe(`${mask.groupId}/${mask.sourceId}`);
       expect(
         (mask.layer.props as { drillPickEligible?: boolean }).drillPickEligible,
@@ -312,7 +316,7 @@ describe("GpuSceneMaskController", () => {
       vector as unknown as {
         configuration: {
           mode: GpuSceneMaskMode;
-          materialKeys: ReadonlySet<bigint> | null;
+          materialKeys: ReadonlySet<bigint>;
         };
       }
     ).configuration;

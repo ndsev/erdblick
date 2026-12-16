@@ -1,3 +1,5 @@
+import {MapAvailabilityError} from "./map-availability.model";
+import type {SpatialExtentSettings, SpatialRequestContext, SpatialExtentPolicy} from "./spatial-extent.model";
 import type {InfoMessageRef} from "../diagnostics/info-message.model";
 import { type ConnectionRetryPolicy, connectionRetryPolicySchema } from "./connection-retry-policy.model";
 import { HttpClient, HttpErrorResponse } from "@angular/common/http";
@@ -13,7 +15,7 @@ import {
     takeUntil
 } from "rxjs";
 import { z } from "zod";
-import type { FeatureLayerStyle, TileLayerParser } from "../../build/libs/core/erdblick-core";
+import type { CoverageSummary, FeatureLayerStyle, TileLayerParser } from "../../build/libs/core/erdblick-core";
 import {
     catalogPage,
     ControlReadContext,
@@ -61,6 +63,13 @@ interface SourceCatalogEntryUpdate {
     statusMessage?: string;
     progress?: number | null;
     retrying?: boolean;
+}
+
+/** Published scalar status for one accepted metadata generation, shared by all views. */
+interface SpatialExtentMetadata {
+    generation: number;
+    layers: ReadonlyMap<string, Readonly<CoverageSummary>>;
+    incomplete: boolean;
 }
 
 /** One concrete option/view pair invalidated by an atomic style-option transaction. */
@@ -117,6 +126,8 @@ export class MapDataService implements AppActionContributor {
 
     /** Server-ready metadata awaiting or retaining its local schema installation. */
     private catalogMetadata = new Map<string, MapInfoItem>();
+    private readonly virtualSources = new Map<string, MapInfoItem>();
+    private readonly virtualDictionaries = new Map<string, Uint8Array>();
 
     /** Coalesces binary downloads before allocating another copy of the same schema. */
     private readonly schemaRequests = new Map<string, {
@@ -137,6 +148,12 @@ export class MapDataService implements AppActionContributor {
     /** Per-map model generations exclude progress updates and other maps becoming ready. */
     private readonly mapMetadataGenerations = new Map<string, number>();
     private nextMetadataGeneration = 0;
+    private readonly viewCoverageContexts: Array<{
+        settings: Record<string, SpatialExtentSettings> | undefined;
+        generation: number;
+        context: SpatialRequestContext;
+    }> = [];
+    private readonly spatialExtentMetadata = new Map<string, SpatialExtentMetadata>();
 
     /** Map-local parser metadata used only by subset render workers. */
     private readonly renderDataSourceInfoBlobCache = new Map<string, Uint8Array>();
@@ -150,6 +167,8 @@ export class MapDataService implements AppActionContributor {
     /** True while at least one catalog entry is not ready; used to avoid pruning recoverable state. */
     private catalogHasNonReadyEntries = false;
 
+    /** Current source failure conditions, cleared on recovery or removal. */
+    private readonly loggedSourceFailures = new Map<string, string>();
     /** Last catalog snapshot, including initializing/failed entries that are not passed to the parser. */
     private sourceCatalogEntries: MapInfoItem[] = [];
 
@@ -181,9 +200,133 @@ export class MapDataService implements AppActionContributor {
         });
     }
 
+    /** Read one map's effective view preference without changing persisted state. */
+    spatialExtentSettings(viewIndex: number, mapId: string): SpatialExtentSettings {
+        return this.state.spatialExtentSettings(viewIndex, mapId);
+    }
+
+    /** Publish policy changes through the same reconciliation signal as layer settings. */
+    setSpatialExtentSettings(viewIndex: number, mapId: string, patch: Partial<SpatialExtentSettings>): void {
+        const before = this.spatialExtentSettings(viewIndex, mapId);
+        const after = {...before, ...patch};
+        this.state.setSpatialExtentSettings(viewIndex, mapId, after);
+        this.syncViewsIfEnabled(viewIndex);
+        this.layerStateChanged.next(before.limitToSpatialExtent !== after.limitToSpatialExtent ? "spatial-extent-policy" : "spatial-extent-display");
+    }
+
+    /** Capture all destination-map preferences for one asynchronous request owner. */
+    spatialRequestContext(viewIndex: number): SpatialRequestContext {
+        const viewId = this.viewSettings.viewIdAt(viewIndex);
+        const settings = this.state.spatialExtentSettingsState.appState.value[viewId];
+        const generation = this.nextMetadataGeneration;
+        const cached = this.viewCoverageContexts[viewIndex];
+        if (cached?.context.viewId === viewId && cached.settings === settings && cached.generation === generation) {
+            return cached.context;
+        }
+        const maps: Record<string, boolean> = Object.create(null);
+        for (const mapId of Object.keys(settings ?? {}).sort()) {
+            if (!settings[mapId].limitToSpatialExtent) maps[mapId] = false;
+        }
+        const policy: SpatialExtentPolicy = {defaultLimit: true, maps};
+        const context = {viewId, policy, revision: JSON.stringify([maps, generation])};
+        this.viewCoverageContexts[viewIndex] = {settings, generation, context};
+        return context;
+    }
+
+    /** Resolve a persisted owner through the same surviving-view fallback as panel state. */
+    spatialRequestContextForViewId(viewId?: string): SpatialRequestContext {
+        const index = viewId ? this.viewSettings.viewIds.indexOf(viewId) : -1;
+        return this.spatialRequestContext(index >= 0 ? index : this.viewSettings.focusedView);
+    }
+
+    /** Native metadata is the only authority for proven spatial exclusions. */
+    permitsSpatialTile(mapId: string, layerId: string, tileId: number, policy: SpatialExtentPolicy): boolean {
+        return tileId === 0 || !(policy.maps[mapId] ?? policy.defaultLimit) ||
+            this.tileLayerParser.permitsCoverageTile(mapId, layerId, tileId);
+    }
+
+    /** Read published metadata only; UI evaluation must never populate a native cache. */
+    spatialExtentSummary(mapId: string, layerId: string): Readonly<CoverageSummary> | undefined {
+        const metadata = this.spatialExtentMetadata.get(mapId);
+        return metadata?.generation === this.mapMetadataGeneration(mapId) ? metadata.layers.get(layerId) : undefined;
+    }
+
+    /** Include hidden spatial layers, independently of display and request preferences. */
+    hasIncompleteSpatialExtent(mapId: string): boolean {
+        const metadata = this.spatialExtentMetadata.get(mapId);
+        return metadata?.generation === this.mapMetadataGeneration(mapId) && metadata.incomplete;
+    }
+
+    /** Normalize once at installation, before ready rows become visible to subscribers. */
+    private projectSpatialExtentMetadata(source: MapInfoItem, generation: number): SpatialExtentMetadata {
+        const layers = new Map<string, Readonly<CoverageSummary>>();
+        let incomplete = false;
+        for (const [layerId, info] of Object.entries(source.layers)) {
+            if (info.serviceMetadata) continue;
+            const summary = Object.freeze(this.tileLayerParser.coverageSummary(source.mapId, layerId));
+            layers.set(layerId, summary);
+            incomplete ||= !summary.complete;
+        }
+        return {generation, layers, incomplete};
+    }
+
     /** Returns the mutable map tree owned by the map info service. */
     get maps(): MapLayerTree {
         return this.maps$.getValue();
+    }
+
+    /** Install a browser-owned catalog entry without touching server readiness or transport. */
+    registerVirtualSource(source: MapInfoItem, artifact: MapSchemaArtifact, dictionary: Uint8Array): void {
+        if (this.sourceCatalogEntries.some(entry => entry.mapId === source.mapId && entry.origin !== "virtual")) {
+            throw new Error("A backend source already uses this local document identity.");
+        }
+        const local = {...source, origin: "virtual" as const, status: "ready", schemaStatus: "ready" as const};
+        this.state.registerVirtualMap(source.mapId);
+        this.inspectionState.state.registerSessionMap(source.mapId);
+        this.virtualSources.set(source.mapId, local);
+        this.virtualDictionaries.set(source.mapId, dictionary);
+        this.schemaArtifacts.set(artifact.schemaId, artifact);
+        this.catalogMetadata.set(JSON.stringify(this.sourceMetadata(local)), this.sourceMetadata(local));
+        this.sourceCatalogEntries = [...this.sourceCatalogEntries.filter(entry => entry.mapId !== source.mapId), local];
+        this.reconcileReadySources();
+    }
+
+    /** Append dictionary fields before any local subset/snapshot is admitted. */
+    installVirtualDictionary(mapId: string, dictionary: Uint8Array): void {
+        if (!this.virtualSources.has(mapId)) return;
+        this.virtualDictionaries.set(mapId, dictionary);
+        uint8ArrayToWasmOrThrow(bytes => this.tileLayerParser.addFieldDict(bytes), dictionary);
+        this.fieldDictBlobCache.delete(this.virtualSources.get(mapId)!.stringPoolId);
+    }
+
+    /** Change the file label without changing native source or feature identity. */
+    renameVirtualSource(mapId: string, displayName: string): void {
+        const source = this.virtualSources.get(mapId);
+        if (!source) return;
+        const next = {...source, displayName};
+        this.virtualSources.set(mapId, next);
+        this.publishSourceCatalogTree(this.sourceCatalogEntries.map(entry => entry.mapId === mapId ? next : entry));
+    }
+
+    /** A successful local Save promotes the existing source into the map tree only. */
+    revealVirtualSource(mapId: string): void {
+        const source = this.virtualSources.get(mapId);
+        if (!source?.transient) return;
+        const next = {...source, transient: false};
+        this.virtualSources.set(mapId, next);
+        this.publishSourceCatalogTree(this.sourceCatalogEntries.map(entry => entry.mapId === mapId ? next : entry));
+    }
+
+    /** Retire only this document's parser/catalog ownership; remote maps remain installed. */
+    removeVirtualSource(mapId: string, preserveViewState = false): void {
+        const source = this.virtualSources.get(mapId);
+        if (!source) { if (!preserveViewState) this.state.removeVirtualMap(mapId); return; }
+        this.virtualSources.delete(mapId);
+        if (!preserveViewState) this.state.removeVirtualMap(mapId);
+        this.virtualDictionaries.delete(mapId);
+        this.catalogMetadata.delete(JSON.stringify(this.sourceMetadata(source)));
+        this.sourceCatalogEntries = this.sourceCatalogEntries.filter(entry => entry.mapId !== mapId);
+        this.reconcileReadySources();
     }
 
     /** Exposes the shared WASM tile parser used by tile hydration, search schema helpers, and inspection. */
@@ -366,13 +509,17 @@ export class MapDataService implements AppActionContributor {
                     let ready = true;
                     for (const {mapId, layerId} of layers) {
                         const map = tree.maps.get(mapId);
-                        if (!map) throw new Error(`Datasource '${mapId}' is unavailable.`);
+                        if (!map) throw new MapAvailabilityError(mapId,
+                            this.catalogRefreshFailure ? "catalogue" : "map",
+                            this.catalogRefreshFailure
+                                ? "Could not open selection: datasource catalogue is currently unavailable."
+                                : `Could not open selection: map ${mapId} is currently not available.`);
                         const status = dataSourceReadinessStatus(map.info);
-                        if (status === "failed") throw new Error(this.dataSourceStatusText(map.info));
+                        if (status === "failed") throw new MapAvailabilityError(mapId, "datasource", `Could not open selection: map ${mapId}. ${this.dataSourceStatusText(map.info)}`);
                         if (status !== "ready") {
                             ready = false;
                         } else if (!map.layers.has(layerId)) {
-                            throw new Error(`Layer '${mapId}/${layerId}' is unavailable.`);
+                            throw new MapAvailabilityError(mapId, "layer", `Could not open selection: layer ${layerId} of map ${mapId} is currently not available.`);
                         }
                     }
                     return ready;
@@ -475,14 +622,17 @@ export class MapDataService implements AppActionContributor {
             const nextMetadata = new Map<string, MapInfoItem>();
             if (!Array.isArray(response.body)) throw new Error("Invalid datasource catalog: expected an array.");
             const result = response.body;
-            this.sourceCatalogEntries = this.normalizeSourceCatalogEntries(result).map(source => {
+            this.sourceCatalogEntries = this.normalizeSourceCatalogEntries([
+                ...result.map(source => ({...source, origin: "remote" as const})),
+                ...this.virtualSources.values()
+            ]).map(source => {
                 if (dataSourceCatalogStatus(source) !== "ready") return source;
                 const metadata = this.sourceMetadata(source);
                 const signature = JSON.stringify(metadata);
                 const retained = this.readySourceMetadata.get(signature) ?? metadata;
                 nextMetadata.set(signature, retained);
-                // Preserve existing layer identities across fresh HTTP objects.
-                return { ...source, layers: retained.layers };
+                // Presentation metadata stays fresh; native models use the canonical metadata below.
+                return source;
             });
             this.catalogMetadata = nextMetadata;
             this.sourceCatalogRevisionValue = revision;
@@ -513,10 +663,9 @@ export class MapDataService implements AppActionContributor {
                 message: "Could not load datasource metadata from the map backend.",
                 retryable: err instanceof HttpErrorResponse && [0, 408, 429, 500, 502, 503, 504].includes(err.status)
             };
-            console.error("Failed to load data source info.", err);
             this.metadataConnectionNotice = this.messageService.showError(
                 "Could not connect to the map backend to load datasource metadata.",
-                {scope: 'backend-metadata', summary: 'Backend Error', life: 'sticky'}
+                {scope: 'backend-metadata', summary: 'Backend Error', life: 'sticky', cause: err}
             );
             return {status: "failed", ...this.catalogRefreshFailure};
         }
@@ -525,11 +674,13 @@ export class MapDataService implements AppActionContributor {
     /** Removes lifecycle decoration from the metadata identity and native input. */
     private sourceMetadata(source: MapInfoItem): MapInfoItem {
         const metadata = { ...source };
-        for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage"]) {
+        for (const field of ["status", "statusMessage", "progress", "configIndex", "retrying", "schemaStatus", "schemaMessage",
+            "mapLabel", "origin", "displayName", "transient", "renderLane"]) {
             delete metadata[field];
         }
         metadata.layers = Object.fromEntries(Object.entries(metadata.layers).map(([id, layer]) => {
             const model = { ...layer };
+            delete model.layerLabel;
             delete model["incomingRelationTargetTypes"];
             delete model["incomingRelationCoverageUnknown"];
             return [id, model];
@@ -551,6 +702,9 @@ export class MapDataService implements AppActionContributor {
                 // Invalidate pending work now, including while the replacement
                 // schema is still downloading. Readiness is published below.
                 this.mapMetadataGenerations.set(mapId, ++this.nextMetadataGeneration);
+                // Notifications may synchronously read status while the old
+                // parser is still installed. Never let them republish it.
+                this.spatialExtentMetadata.delete(mapId);
                 this.renderDataSourceInfoBlobCache.delete(mapId);
             }
             this.dataSourceInfoChanged.next(mapIds);
@@ -577,8 +731,14 @@ export class MapDataService implements AppActionContributor {
                         uint8ArrayToWasmOrThrow(bytes => this.tileLayerParser.installMapSchema(bytes, artifact.schemaId), artifact.bytes);
                     }
                     this.applyNativeCatalogChanges([], [metadata]);
+                    const dictionary = this.virtualDictionaries.get(metadata.mapId);
+                    if (dictionary) this.installVirtualDictionary(metadata.mapId, dictionary);
+                    const generation = this.nextMetadataGeneration + 1;
+                    const spatial = this.projectSpatialExtentMetadata(metadata, generation);
                     this.readySourceMetadata.set(signature, metadata);
-                    this.mapMetadataGenerations.set(metadata.mapId, ++this.nextMetadataGeneration);
+                    this.nextMetadataGeneration = generation;
+                    this.mapMetadataGenerations.set(metadata.mapId, generation);
+                    this.spatialExtentMetadata.set(metadata.mapId, spatial);
                     this.renderDataSourceInfoBlobCache.delete(metadata.mapId);
                 } catch (error) {
                     return { ...source, schemaStatus: "failed", schemaMessage: String(error) };
@@ -728,10 +888,11 @@ export class MapDataService implements AppActionContributor {
         retrying: boolean; failed: boolean; sourceCount: number; failedSourceCount: number;
         catalogError: string; message: string;
     } {
-        const failures = this.sourceCatalogEntries.filter(entry => dataSourceReadinessStatus(entry) === "failed");
+        const remote = this.sourceCatalogEntries.filter(entry => entry.origin !== "virtual");
+        const failures = remote.filter(entry => dataSourceReadinessStatus(entry) === "failed");
         return {
             retrying: failures.some(entry => entry.retrying === true), failed: failures.length > 0,
-            sourceCount: this.sourceCatalogEntries.length, failedSourceCount: failures.length,
+            sourceCount: remote.length, failedSourceCount: failures.length,
             catalogError: [this.sourceConfigError, this.catalogRefreshFailure?.message].filter(Boolean).join("\n"),
             message: failures.map(entry => `${entry.mapId}: ${this.dataSourceStatusText(entry)}`).join("\n")
         };
@@ -762,6 +923,18 @@ export class MapDataService implements AppActionContributor {
 
     /** Stores and publishes the catalog entries that should appear in the map tree. */
     private publishSourceCatalogTree(catalog: MapInfoItem[]): void {
+        for (const entry of catalog) {
+            if (dataSourceReadinessStatus(entry) !== "failed") continue;
+            const key = JSON.stringify([entry.mapId, entry.configIndex, entry.sourceId]);
+            const message = this.dataSourceStatusText(entry);
+            if (this.loggedSourceFailures.get(key) === message) continue;
+            this.loggedSourceFailures.set(key, message);
+            const report = entry.schemaStatus === "failed" ? console.error : console.warn;
+            report(`Datasource '${entry.mapId}': ${message}`);
+        }
+        const failures = new Set(catalog.filter(entry => dataSourceReadinessStatus(entry) === "failed")
+            .map(entry => JSON.stringify([entry.mapId, entry.configIndex, entry.sourceId])));
+        for (const key of this.loggedSourceFailures.keys()) if (!failures.has(key)) this.loggedSourceFailures.delete(key);
         this.sourceCatalogEntries = sortDataSourceCatalogEntries(catalog);
         this.catalogHasNonReadyEntries = this.sourceCatalogEntries.some(entry => !isDataSourceCatalogEntryReady(entry));
         this.mapgetLayersByKey = this.materializeMapgetLayers(this.sourceCatalogEntries);
@@ -785,7 +958,8 @@ export class MapDataService implements AppActionContributor {
             if (!isDataSourceCatalogEntryReady(source) || source.addOn) {
                 continue;
             }
-            for (const layer of Object.values(source.layers ?? {})) {
+            const metadata = this.readySourceMetadata.get(JSON.stringify(this.sourceMetadata(source))) ?? source;
+            for (const layer of Object.values(metadata.layers ?? {})) {
                 if (layer.type === "SourceData") {
                     continue;
                 }
@@ -803,7 +977,9 @@ export class MapDataService implements AppActionContributor {
                     source.stringPoolId,
                     source.mapId,
                     layer.layerId,
-                    layer
+                    layer,
+                    source.origin ?? "remote",
+                    source.origin === "virtual" ? source.renderLane : undefined
                 );
                 result.set(key, mapgetLayer);
             }
@@ -967,7 +1143,7 @@ export class MapDataService implements AppActionContributor {
         }
     }
 
-    /** Copies one view's background-layer selection and opacity to the other views. */
+    /** Copies imagery, opacity and base colour when the user synchronizes layers. */
     syncBackgroundSettingsFromView(viewIndex: number): boolean {
         const numViews = this.viewSettings.numViews;
         if (viewIndex < 0 || viewIndex >= numViews) {
@@ -980,8 +1156,9 @@ export class MapDataService implements AppActionContributor {
                 continue;
             }
             const targetBackground = this.viewSettings.getBackgroundState(targetIndex);
-            if (targetBackground.layerId !== sourceBackground.layerId || targetBackground.opacity !== sourceBackground.opacity) {
-                this.viewSettings.setBackgroundState(targetIndex, sourceBackground.layerId, sourceBackground.opacity);
+            if (targetBackground.layerId !== sourceBackground.layerId || targetBackground.opacity !== sourceBackground.opacity ||
+                targetBackground.color !== sourceBackground.color) {
+                this.viewSettings.setBackgroundState(targetIndex, sourceBackground.layerId, sourceBackground.opacity, sourceBackground.color);
                 changed = true;
             }
         }
@@ -1189,18 +1366,17 @@ export class MapDataService implements AppActionContributor {
     }
 
     /** Returns every map that could expose source-data for a tile id at the matching level. */
-    findSourceDataMapsForTileId(tileId: number): Array<{ id: string, name: string }> {
-        const level = coreLib.getTileLevel(tileId);
+    findSourceDataMapsForTileId(tileId: number, viewId?: string): Array<{ id: string, name: string }> {
+        const level = tileId === 0 ? null : coreLib.getTileLevel(tileId);
+        const policy = this.spatialRequestContextForViewId(viewId).policy;
         const result: Array<{ id: string, name: string }> = [];
         for (const mapInfo of this.maps.maps.values()) {
             for (const layerInfo of mapInfo.layers.values()) {
-                if (layerInfo.type != "SourceData") {
-                    continue;
-                }
-                if (layerInfo.info.zoomLevels.length && !layerInfo.info.zoomLevels.includes(level)) {
-                    continue;
-                }
-                result.push({ id: mapInfo.id, name: mapInfo.id });
+                if (layerInfo.type !== "SourceData") continue;
+                const metadata = layerInfo.info.serviceMetadata ?? layerInfo.id.startsWith("Metadata-");
+                if (metadata !== (level === null) || (level !== null && !layerInfo.supportsLevel(level))) continue;
+                if (!this.permitsSpatialTile(mapInfo.id, layerInfo.id, tileId, policy)) continue;
+                result.push({ id: mapInfo.id, name: mapInfo.displayLabel });
                 break;
             }
         }
@@ -1211,16 +1387,11 @@ export class MapDataService implements AppActionContributor {
     findLayersForMapId(mapId: string, isMetadata: boolean = false) {
         const map = this.maps.maps.get(mapId);
         if (map) {
-            const prefix = isMetadata ? "Metadata" : "SourceData";
-            const dataLayers = new Set<string>();
-            for (const layer of map.layers.values()) {
-                if (layer.type === "SourceData" && layer.id.startsWith(prefix)) {
-                    dataLayers.add(layer.id);
-                }
-            }
-            return [...dataLayers].map(layerId => ({
-                id: layerId,
-                name: this.layerNameForSourceDataLayerId(layerId, isMetadata)
+            return [...map.layers.values()].filter(layer => layer.type === "SourceData" &&
+                (layer.info.serviceMetadata ?? layer.id.startsWith("Metadata-")) === isMetadata
+            ).map(layer => ({
+                id: layer.id,
+                name: layer.labelIsSet ? layer.displayLabel : this.layerNameForSourceDataLayerId(layer.id, isMetadata)
             })).sort((a, b) => a.name.localeCompare(b.name));
         }
         return [];
@@ -1228,12 +1399,12 @@ export class MapDataService implements AppActionContributor {
 
     /** Returns a human-readable layer name for a layer id. */
     layerNameForSourceDataLayerId(layerId: string, isMetadata: boolean = false) {
-        const match = isMetadata ?
-            layerId.match(/^Metadata-(.+)-(.+)/) : layerId.match(/^SourceData-(.+-[^-]+)/);
+        if (isMetadata) return layerId.replace(/^Metadata-/, '');
+        const match = layerId.match(/^SourceData-(.+-[^-]+)/);
         if (!match) {
             return layerId;
         }
-        return isMetadata ? match[2] : `${match[1]}`.replace('-', '.');
+        return match[1].replace('-', '.');
     }
 
     /** Registers semantic operations and their live omnibar candidates. */

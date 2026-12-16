@@ -1,4 +1,6 @@
 #include "layer.h"
+#include "style-filter-plan.h"
+#include "mapget/model/pointcloud-geometry.h"
 
 #include <algorithm>
 #include <charconv>
@@ -197,6 +199,7 @@ struct ValueSummary
     uint64_t unknown = 0;
     uint64_t specials = 0;
     uint64_t numericCount = 0;
+    bool ordinaryNumericIncomplete = false;
     uint64_t histogramDropped = 0;
     bool distinctLimitReached = false;
     double numericMin = std::numeric_limits<double>::infinity();
@@ -207,9 +210,6 @@ struct ValueSummary
 
 void addNumeric(ValueSummary& summary, double value)
 {
-    if (!std::isfinite(value)) {
-        return;
-    }
     ++summary.numericCount;
     summary.numericSum += value;
     summary.numericMin = std::min(summary.numericMin, value);
@@ -305,7 +305,7 @@ void summarizeNode(
     }
     if (special)
         ++summary.specials;
-    auto addOrdinaryNumeric = [&](double raw)
+    auto addOrdinaryNumeric = [&](auto raw)
     {
         if (special)
             return;
@@ -316,19 +316,31 @@ void summarizeNode(
                     numeric->ordinaryRanges,
                     [&](auto const& range)
                     {
-                        auto low = std::visit(
-                            [](auto bound) { return static_cast<long double>(bound); },
-                            range.min);
-                        auto high = std::visit(
-                            [](auto bound) { return static_cast<long double>(bound); },
-                            range.max);
-                        return raw >= low && raw <= high;
+                        const auto lessEqual = [](auto a, auto b) {
+                            if constexpr (std::is_integral_v<decltype(a)> && std::is_integral_v<decltype(b)>)
+                                return std::cmp_less_equal(a, b);
+                            else
+                                return static_cast<long double>(a) <= static_cast<long double>(b);
+                        };
+                        return std::visit([&](auto bound) { return lessEqual(bound, raw); }, range.min)
+                            && std::visit([&](auto bound) { return lessEqual(raw, bound); }, range.max);
                     });
                 if (!ordinary)
                     return;
             }
         }
-        addNumeric(summary, raw);
+        // The histogram retains the exact integer spelling. A partial set of
+        // JS-representable values cannot establish the range of this field.
+        if constexpr (std::is_integral_v<decltype(raw)>) {
+            if (raw < -9007199254740991LL || raw > 9007199254740991LL) {
+                summary.ordinaryNumericIncomplete = true;
+                return;
+            }
+        } else if (!std::isfinite(raw)) {
+            summary.ordinaryNumericIncomplete = true;
+            return;
+        }
+        addNumeric(summary, static_cast<double>(raw));
     };
     switch (node->type()) {
     case simfil::ValueType::Undef:
@@ -343,10 +355,7 @@ void summarizeNode(
     case simfil::ValueType::Int: {
         ++summary.integers;
         auto const value = std::get<int64_t>(node->value());
-        // Raw histograms remain exact for large integers. JS numeric summaries
-        // are limited to values representable without integer precision loss.
-        if (value >= -9007199254740991LL && value <= 9007199254740991LL)
-            addOrdinaryNumeric(static_cast<double>(value));
+        addOrdinaryNumeric(value);
         addHistogram(summary, std::to_string(value), distinctLimit);
         break;
     }
@@ -428,6 +437,8 @@ auto summaryToJsValue(
         {"otherCount", JsValue(static_cast<double>(summary.histogramDropped))},
         {"distinctLimitReached", JsValue(summary.distinctLimitReached)},
     });
+    if (summary.ordinaryNumericIncomplete)
+        result.set("ordinaryNumericIncomplete", JsValue(true));
     if (summary.schemaType)
         result.set("schemaType", JsValue::fromSchema(summary.schemaType));
     if (summary.numericCount > 0) {
@@ -823,6 +834,7 @@ NativeJsValue TileSubsetLayer::dependencies() const
             {"layerId", JsValue(dependency.sourceTileKey_.layerId_)},
             {"partition", JsValue::fromPartition(dependency.sourceTileKey_.partitionId_)},
             {"sourceFeatureCount", JsValue(dependency.sourceFeatureCount_)},
+            {"sourceId", JsValue(dependency.sourceId_)},
         }));
     }
     return *result;
@@ -899,10 +911,8 @@ NativeJsValue TileSubsetLayer::entryRange(
                       mapget::model_ptr<mapget::GeometryCollection> const& geometry,
                       mapget::model_ptr<mapget::Array> const& values,
                       std::vector<mapget::ProjectedValueError> const& valueErrors,
-                      std::optional<uint32_t> attributeIndex = std::nullopt,
-                      std::optional<bool> hasValidity = std::nullopt,
-                      uint32_t validityIndex = 0,
-                      uint32_t validityCount = 1) {
+                      mapget::model_ptr<mapget::AttributeValidityEntry> const& attribute = {},
+                      mapget::model_ptr<mapget::ShapePointEntry> const& point = {}) {
         if (index < begin || index >= end || !featureId) {
             return;
         }
@@ -925,7 +935,8 @@ NativeJsValue TileSubsetLayer::entryRange(
         }
         entry.set("valueErrors", errors);
         if (includePosition) {
-            if (auto center = subsetGeometryCenter(geometry)) {
+            auto const center = point ? std::optional{point->position()} : subsetGeometryCenter(geometry);
+            if (center) {
                 auto const cartesian =
                     wgsToCartesian<mapget::Point>(*center);
                 entry.set("position", JsValue::Dict({
@@ -934,13 +945,19 @@ NativeJsValue TileSubsetLayer::entryRange(
                 }));
             }
         }
-        if (attributeIndex) {
-            entry.set("attributeIndex", JsValue(*attributeIndex));
+        if (attribute) {
+            if (auto attributeIndex = attribute->attributeIndex()) {
+                entry.set("attributeIndex", JsValue(*attributeIndex));
+            }
+            entry.set("hasValidity", JsValue(attribute->hasValidity()));
+            entry.set("validityIndex", JsValue(attribute->validityIndex()));
+            entry.set("validityCount", JsValue(attribute->validityCount()));
         }
-        if (hasValidity) {
-            entry.set("hasValidity", JsValue(*hasValidity));
-            entry.set("validityIndex", JsValue(validityIndex));
-            entry.set("validityCount", JsValue(validityCount));
+        if (point) {
+            entry.set("geometryOrdinal", JsValue(point->geometryOrdinal()));
+            entry.set("pointIndex", JsValue(point->pointIndex()));
+            if (auto sample = point->sampleLocator())
+                entry.set("sampleLocator", JsValue::fromSampleLocator(*sample));
         }
         entries.push(entry);
     };
@@ -969,13 +986,15 @@ NativeJsValue TileSubsetLayer::entryRange(
                     current,
                     entry->featureId(),
                     entry->geometry(),
-                    entry->values(), entry->valueErrors(),
-                    entry->attributeIndex(),
-                    entry->hasValidity(),
-                    entry->validityIndex(),
-                    entry->validityCount());
+                    entry->values(), entry->valueErrors(), entry);
                 return index < end;
             });
+        break;
+    case mapget::Scope::ShapePoint:
+        for (auto row = begin; row < end; ++row) {
+            auto const entry = channel->shapePointEntryAt(row);
+            append(row, entry->featureId(), {}, entry->values(), entry->valueErrors(), {}, entry);
+        }
         break;
     case mapget::Scope::Relation:
         channel->forEachRelationEntry(
@@ -1059,6 +1078,12 @@ NativeJsValue TileSubsetLayer::valueSummaries(
             return true;
         });
         break;
+    case mapget::Scope::ShapePoint:
+        channel->forEachShapePointEntry([&](auto const& entry) {
+            summarize(entry->values());
+            return true;
+        });
+        break;
     case mapget::Scope::Relation:
         channel->forEachRelationEntry([&](auto const& entry) {
             summarize(entry->values());
@@ -1117,6 +1142,117 @@ NativeJsValue TileSubsetLayer::valueSummaries(
     });
 }
 
+std::string TileSubsetLayer::pointCloudPoint(std::string const& text) const
+{
+    using Json=nlohmann::json;
+    auto request=Json::parse(text);
+    auto channel=model_->at(request.at("channelOrdinal").get<uint32_t>());
+    if(!channel)return "null";
+    const auto sourceCount=request.at("sourceCount").get<uint64_t>();
+    mapget::PointCloudIndexSelection selection(sourceCount,request.at("recordCount").get<uint32_t>());
+    auto sourceIndex=selection.index(request.at("ordinal").get<uint64_t>());
+    auto name=request.value("geometryName",Json(nullptr));
+    auto append=[&](auto const& collection){
+        Json result=nullptr;
+        if(!collection)return result;
+        const auto filter=name.is_string()?std::optional<std::string>{name.get<std::string>()}:std::nullopt;
+        if(mapget::PointCloudGeometrySample::count(collection,filter)!=sourceCount)return result;
+        collection->forEachGeometry([&](auto const& geometry){
+            if(geometry->geomType()!=mapget::GeomType::Points || (filter&&geometry->name()!=*filter))return true;
+            if(sourceIndex>=geometry->numPoints()){sourceIndex-=geometry->numPoints();return true;}
+            auto point=geometry->pointAt(sourceIndex);
+            result=Json::array({point.x,point.y,point.z});return false;
+        });
+        return result;
+    };
+    Json result=nullptr;uint32_t index=0;
+    const auto ordinal=request.at("entryOrdinal").get<uint32_t>();
+    auto visit = [&](auto const& entry)
+    {
+        if (index++ != ordinal)
+            return true;
+        result = append(entry->geometry());
+        return false;
+    };
+    if(channel->scope()==mapget::Scope::Feature)channel->forEachFeatureEntry(visit);
+    else if(channel->scope()==mapget::Scope::Attribute)channel->forEachAttributeValidityEntry(visit);
+    else if(channel->scope()==mapget::Scope::Group)channel->forEachGroupEntry(visit);
+    else if(channel->scope()==mapget::Scope::Relation)channel->forEachRelationEntry([&](auto const& entry){
+        if(index++!=ordinal)return true;
+        auto endpoint=request.value("endpointRole",0)==2?entry->target():entry->source();
+        if(endpoint)result=append(endpoint->geometry());
+        return false;
+    });
+    return result.dump();
+}
+
+std::string TileSubsetLayer::snapGeometry(uint32_t channelOrdinal, uint32_t entryOrdinal) const
+{
+    nlohmann::json result = {{"parts", nlohmann::json::array()}, {"surface", false}, {"surfaceHasHeight", false}};
+    auto& parts = result["parts"];
+    auto channel = model_->at(channelOrdinal);
+    if (!channel) return result.dump();
+    uint32_t index = 0; size_t count = 0;
+    auto fields = channel->featureFields();
+    auto verticesField=std::ranges::find(fields,"attributes.drawing.snapVertices");
+    auto heightField = std::ranges::find(fields, "attributes.drawing.heightState");
+    // Attribute fields and host fields have independent slots. Height provenance
+    // belongs to the host, just like the renderer's feature expressions.
+    auto append = [&](auto const& collection, auto const& values) {
+        bool knownHeight = true;
+        if (heightField != fields.end()) {
+            auto field = static_cast<size_t>(heightField - fields.begin());
+            auto state = values && field < values->size() ? values->at(field)->toJson() : nlohmann::json();
+            knownHeight = state.is_array() && state.size() == 1 && state[0] == "present";
+        }
+        nlohmann::json controls=nullptr;
+        if(verticesField!=fields.end()&&values){
+            auto field=static_cast<size_t>(verticesField-fields.begin());
+            if(field<values->size()){
+                auto projected=values->at(field)->toJson();
+                if(projected.is_array()&&projected.size()==1&&projected[0].is_array())controls=projected[0];
+            }
+        }
+        if(!controls.is_null())parts.push_back({{"points",controls},{"line",false},{"closed",false}});
+        if (collection) collection->forEachGeometry([&](auto const& geometry) {
+            if(geometry->name()=="drawing-surface-edge")return true;
+            auto kind = geometry->geomType();
+            if (kind != mapget::GeomType::Points && kind != mapget::GeomType::Line && kind != mapget::GeomType::Polygon && kind != mapget::GeomType::Mesh) return true;
+            // Surface acquisition reads the rendered physical depth. Never copy
+            // mesh triangles to JavaScript or count them against source refinement.
+            if (kind == mapget::GeomType::Mesh || kind == mapget::GeomType::Polygon) {
+                result["surface"] = true;
+                result["surfaceHasHeight"] = knownHeight;
+            }
+            if (kind == mapget::GeomType::Mesh) return true;
+            count += geometry->numPoints();
+            if (count > 20000) { parts = nullptr; return true; }
+            if (parts.is_null()) return true;
+            nlohmann::json points = nlohmann::json::array();
+            geometry->forEachPoint([&](auto const& p) {
+                points.push_back(knownHeight ? nlohmann::json::array({p.x,p.y,p.z}) : nlohmann::json::array({p.x,p.y}));
+                return true;
+            });
+            parts.push_back({{"points", points},{"vertices",controls.is_null()}, {"line", kind == mapget::GeomType::Line || kind == mapget::GeomType::Polygon}, {"closed", kind == mapget::GeomType::Polygon}});
+            return true;
+        });
+    };
+    if (channel->scope() == mapget::Scope::Feature) channel->forEachFeatureEntry([&](auto const& entry) {
+        if (index++ != entryOrdinal) return true;
+        append(entry->geometry(), entry->values());
+        return false;
+    });
+    else if (channel->scope() == mapget::Scope::Attribute) channel->forEachAttributeValidityEntry([&](auto const& entry) {
+        if (index++ != entryOrdinal) return true;
+        // Generated labels/markers are presentation, never editable geometry targets.
+        if (entry->featureId() && entry->featureId()->typeId() == "DrawingFeature" &&
+            entry->attributeLayer() == "DrawingDecorations") return false;
+        append(entry->geometry(), entry->hostValues());
+        return false;
+    });
+    return result.dump();
+}
+
 NativeJsValue TileSubsetLayer::resolvePick(
     uint32_t channelOrdinal,
     uint32_t entryOrdinal,
@@ -1171,6 +1307,29 @@ NativeJsValue TileSubsetLayer::resolvePick(
                 result.set("validityCount", JsValue(entry->validityCount()));
                 return false;
             });
+        break;
+    }
+    case mapget::Scope::ShapePoint: {
+        auto const entry = channel->shapePointEntryAt(entryOrdinal);
+        auto const* source = model_->localSourceDependency();
+        if (entry && source) {
+            setFeatureId(entry->featureId());
+            result.set("scope", JsValue("shapepoint"));
+            result.set("geometryOrdinal", JsValue(entry->geometryOrdinal()));
+            result.set("pointIndex", JsValue(entry->pointIndex()));
+            if (auto sample = entry->sampleLocator())
+                result.set("sampleLocator", JsValue::fromSampleLocator(*sample));
+            auto const position = entry->position();
+            result.set("vertexPosition", JsValue::List({JsValue(position.x), JsValue(position.y), JsValue(position.z)}));
+            auto const fields = channel->entryFields();
+            if (!fields.empty() && fields.back().starts_with(StyleFilterPlan::PointValuesPrefix)) {
+                if (auto values = entry->values(); values && values->size() == fields.size()) {
+                    if (auto samples = values->at(fields.size() - 1); samples && samples->size())
+                        result.set("pointValues", projectedValue(*samples, *model_->strings()));
+                }
+            }
+            result.set("sourceId", JsValue(source->sourceId_));
+        }
         break;
     }
     case mapget::Scope::Relation: {
@@ -1305,6 +1464,9 @@ NativeJsValue TileSubsetLayer::findPickReferences(
                         });
                 }
                 break;
+            case mapget::Scope::ShapePoint:
+                // The dedicated reverse lookup also checks the provider and vertex ordinals.
+                break;
             case mapget::Scope::Relation:
                 channel->forEachRelationEntry(
                     [&](mapget::model_ptr<mapget::RelationEntry> const& entry) {
@@ -1384,6 +1546,65 @@ NativeJsValue TileSubsetLayer::findPickReferences(
             }
             return true;
         });
+    return *result;
+}
+
+NativeJsValue TileSubsetLayer::findShapePointPickReferences(
+    std::string const& featureId,
+    uint32_t geometryOrdinal,
+    uint32_t pointIndex,
+    std::string const& sourceId) const
+{
+    return findVertexRows(featureId, geometryOrdinal, pointIndex, sourceId, nullptr);
+}
+
+NativeJsValue TileSubsetLayer::findShapePointSamplePickReferences(
+    std::string const& featureId, uint32_t geometryOrdinal, uint32_t pointIndex,
+    std::string const& sourceId, uint32_t attributeIndex, std::string const& fieldName,
+    uint32_t candidateIndex) const
+{
+    mapget::ShapePointSampleLocator sample{attributeIndex, fieldName, candidateIndex};
+    return findVertexRows(featureId, geometryOrdinal, pointIndex, sourceId, &sample);
+}
+
+NativeJsValue TileSubsetLayer::findVertexRows(
+    std::string const& featureId, uint32_t geometryOrdinal, uint32_t pointIndex,
+    std::string const& sourceId, mapget::ShapePointSampleLocator const* sample) const
+{
+    auto result = JsValue::List();
+    auto const* source = model_->localSourceDependency();
+    if (!source || source->sourceId_ != sourceId) {
+        return *result;
+    }
+    uint32_t channelOrdinal = 0U;
+    model_->forEachChannel([&](auto const& channel) {
+        auto const currentChannel = channelOrdinal++;
+        if (channel->scope() != mapget::Scope::ShapePoint) {
+            return true;
+        }
+        uint32_t row = 0U;
+        channel->forEachShapePointEntry([&](auto const& entry) {
+            auto const currentRow = row++;
+            if (entry->geometryOrdinal() != geometryOrdinal || entry->pointIndex() != pointIndex) {
+                return true;
+            }
+            auto const id = entry->featureId();
+            if (!id || id->externalMapId() || id->toString() != featureId) {
+                return true;
+            }
+            auto const locator = entry->sampleLocator();
+            if (sample && locator != *sample) return true;
+            result.push(JsValue::Dict({
+                {"channelOrdinal", JsValue(currentChannel)},
+                {"entryOrdinal", JsValue(currentRow)},
+                {"endpointRole", JsValue(0U)},
+            }));
+            // A vertex target includes every reading. An exact sample or ordinary
+            // vertex has at most one matching row in this channel.
+            return !sample && locator.has_value();
+        });
+        return true;
+    });
     return *result;
 }
 

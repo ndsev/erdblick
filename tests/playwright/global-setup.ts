@@ -1,94 +1,47 @@
 import type {FullConfig} from '@playwright/test';
-import {spawn} from 'child_process';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as http from 'http';
+import {spawn} from 'node:child_process';
 import {generateKeyPairSync} from 'node:crypto';
+import {once} from 'node:events';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {createBackendTeardown} from './backend-process';
 
-/**
- * Global Playwright setup.
- *
- * Starts a `mapget` server instance before the test suite runs, waits until
- * the backend exposes a `/sources` endpoint, and writes the process id and
- * resolved base URL to `tests/playwright/.cache/global-state-<port>.json` so teardown can
- * later terminate the process. The state filename is scoped by app port so
- * independent Playwright suites can run in parallel without stealing each
- * other's backend PID.
- *
- * The port and base URL can be overridden via `EB_APP_PORT` and `EB_APP_URL`,
- * the config via `EB_MAPGET_CONFIG`, and the `mapget` binary via `MAPGET_BIN`.
- */
+// Global teardown also runs when Playwright interrupts setup while /sources is starting.
+const backendTeardowns = new WeakMap<FullConfig, () => Promise<void>>();
 
-interface GlobalState {
-    mapgetPid: number | null;
-    baseURL: string;
+export async function stopBackend(config: FullConfig): Promise<void> {
+    const stop = backendTeardowns.get(config);
+    if (stop) {
+        await stop();
+        backendTeardowns.delete(config);
+    }
 }
 
-/**
- * Polls the `/sources` endpoint until it returns a JSON array or the timeout
- * elapses. This is used to ensure the `mapget` backend is fully ready before
- * browser tests start issuing requests.
- *
- * @param baseURL Base URL of the `mapget` server.
- * @param timeoutMs Maximum time to wait in milliseconds.
- * @throws Error when the timeout expires before `/sources` responds with an array.
- */
-async function waitForSources(baseURL: string, timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-
+/** The backend is ready when its catalog endpoint returns a JSON array. */
+async function waitForSources(baseURL: string, signal: AbortSignal): Promise<void> {
+    const url = `${baseURL.replace(/\/$/, '')}/sources`;
     while (true) {
-        // Keep polling `/sources` until it returns a valid JSON array.
-        const ok = await new Promise<boolean>((resolve) => {
-            try {
-                const req = http.get(
-                    `${baseURL.replace(/\/$/, '')}/sources`,
-                    (res) => {
-                        // Treat non-200 responses as "not ready yet".
-                        if (res.statusCode !== 200) {
-                            res.resume();
-                            resolve(false);
-                            return;
-                        }
-                        const chunks: Buffer[] = [];
-                        res.on('data', (chunk) => chunks.push(chunk as Buffer));
-                        res.on('end', () => {
-                            try {
-                                // Parse the response body and ensure it is a JSON array.
-                                const body = Buffer.concat(chunks).toString('utf-8');
-                                const json = JSON.parse(body);
-                                resolve(Array.isArray(json));
-                            } catch {
-                                resolve(false);
-                            }
-                        });
-                    }
-                );
-                req.on('error', () => resolve(false));
-            } catch {
-                resolve(false);
+        signal.throwIfAborted();
+        try {
+            const response = await fetch(url, {signal, redirect: 'manual'});
+            if (response.status === 200) {
+                if (Array.isArray(await response.json())) return;
+            } else {
+                await response.body?.cancel();
             }
-        });
-
-        if (ok) {
-            return;
+        } catch {
+            // Connection failures and partial responses are expected during startup.
+            signal.throwIfAborted();
         }
-
-        if (Date.now() > deadline) {
-            throw new Error(`Timed out waiting for mapget at ${baseURL}/sources`);
-        }
-
-        // Back off briefly before retrying.
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await delay(500, undefined, {signal});
     }
 }
 
 /**
- * Playwright `globalSetup` entry point.
- *
- * Verifies that the integration `mapget` configuration exists, spawns a
- * `mapget serve` process configured to serve the built Angular bundle, and
- * stores its pid and base URL in `tests/playwright/.cache/global-state-<port>.json`. The
- * helper then waits for `/sources` to become available before returning.
+ * Register the backend with this run before waiting for its catalog.
+ * MAPGET_BIN and EB_MAPGET_CONFIG choose the fixture. EB_APP_PORT and
+ * EB_APP_URL configure its listener and the address polled by Playwright.
  */
 async function globalSetup(config: FullConfig): Promise<void> {
     const projectRoot = process.cwd();
@@ -179,26 +132,29 @@ async function globalSetup(config: FullConfig): Promise<void> {
         }
     });
 
-    if (!child.pid) {
-        throw new Error('Failed to start mapget process');
-    }
-
-    const state: GlobalState = {
-        mapgetPid: child.pid,
-        baseURL
-    };
-    child.unref();
+    await once(child, 'spawn');
+    backendTeardowns.set(config, createBackendTeardown(child));
     console.log(`[playwright] mapget backend pid: ${child.pid}`);
 
-    // Persist pid / URL so `global-teardown` can cleanly shut down the process.
-    const stateDir = path.join(projectRoot, 'tests', 'playwright', '.cache');
-    fs.mkdirSync(stateDir, { recursive: true });
-    const statePath = path.join(stateDir, `global-state-${port}.json`);
-    fs.writeFileSync(statePath, JSON.stringify(state), { encoding: 'utf-8' });
-
-    console.log(`[playwright] Waiting for mapget /sources at ${baseURL}`);
-    await waitForSources(baseURL, 60000);
-    console.log('[playwright] mapget /sources is ready');
+    const readiness = new AbortController();
+    const timeout = setTimeout(() => readiness.abort(
+        new Error(`Timed out waiting for mapget at ${baseURL}/sources`)
+    ), 60000);
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => readiness.abort(
+        new Error(`mapget exited before /sources was ready (${signal ?? code})`)
+    );
+    child.once('exit', onExit);
+    try {
+        console.log(`[playwright] Waiting for mapget /sources at ${baseURL}`);
+        await waitForSources(baseURL, readiness.signal);
+        console.log('[playwright] mapget /sources is ready');
+    } catch (error) {
+        await stopBackend(config);
+        throw readiness.signal.reason ?? error;
+    } finally {
+        clearTimeout(timeout);
+        child.off('exit', onExit);
+    }
 }
 
 export default globalSetup;

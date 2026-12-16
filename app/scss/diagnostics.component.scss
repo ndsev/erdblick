@@ -17,7 +17,16 @@ diagnostics-indicator {
       color: var(--p-badge-warn-background);
     }
 
+    .diagnostics-retrying {
+      animation: diagnostics-retry-pulse 1.2s ease-in-out infinite;
+    }
+
+    @keyframes diagnostics-retry-pulse {
+      50% { opacity: 0.25; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
+      .diagnostics-retrying,
       .p-progressspinner-spin,
       .p-progressspinner-circle {
         animation: none !important;

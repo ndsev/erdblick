@@ -9,6 +9,7 @@ import type { MapTileStreamFilterStatusPayload } from "./map-tile-stream.protoco
 export type PresentationKind =
     | "regular"
     | "search"
+    | "selected-feature"
     | "hover"
     | "selection"
     | "hover-details";
@@ -27,12 +28,17 @@ export interface StyleFilterPlanIssue {
 }
 
 export interface StyleFilterPlan {
+    /** Schema-derived projection for original vertex readings. */
+    pointValuesExpression?: string;
     valid: boolean;
     channels: FilterChannelDefinition[];
     issues: StyleFilterPlanIssue[];
+    /** Viewer-side routing from a point channel to its Boolean stylesheet option. */
+    selectedFeatureOptions?: Record<string, string>;
 }
 
 export type StyledMapgetLayerEvent =
+    | {type: "style-changed"}
     | {type: "tile-ready"; state: FilterTileState}
     | {type: "tiles-pending"; states: readonly FilterTileState[]}
     | {type: "tiles-removed"; states: readonly FilterTileState[]}

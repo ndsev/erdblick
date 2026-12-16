@@ -141,7 +141,7 @@ interface OmnibarResizeSession {
         <!-- Every row reserves the same right-hand space for history removal.
              Bubbles shrink inside the remaining width; full values stay in tooltips. -->
         <ng-template #actionContent let-item let-history="history">
-            <span class="action-icon" [ngClass]="history ? 'violet' : item.color">
+            <span class="action-icon" aria-hidden="true" [ngClass]="history ? 'violet' : item.color">
                 @if (history) {
                     <i class="pi pi-history"></i>
                 } @else if (item.iconType === 'material') {
@@ -313,12 +313,13 @@ export class OmnibarComponent implements AfterViewInit, OnDestroy {
         this.subscriptions.add(this.menuService.lastInspectedTileSourceDataOption.subscribe(lastInspectedData => {
             if (lastInspectedData && lastInspectedData.tileId && lastInspectedData.mapId && lastInspectedData.layerId) {
                 const value = `${lastInspectedData?.tileId} "${lastInspectedData?.mapId}" "${lastInspectedData?.layerId}"`;
-                this.executeAndRemember({
+                this.state.remember({
                     version: 2,
                     actionId: "source-data",
                     input: value,
                     actionName: "Inspect Tile Layer Source Data"
                 });
+                this.reloadHistory();
             }
         }));
 

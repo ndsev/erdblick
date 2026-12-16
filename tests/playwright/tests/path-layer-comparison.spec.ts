@@ -19,6 +19,28 @@ test.beforeAll(async () => {
     bundle = result.outputFiles[0].text;
 });
 
+test('contact shadows fade equally on a clear map and a lower crossing road', async ({page}) => {
+    await page.setContent('<html><body></body></html>');
+    await page.addScriptTag({content: bundle});
+    const {background, crossing} = await page.evaluate(() => window.pathComparison.contactProfiles());
+    expect(background[0]).toBe(0);
+    expect(background[1]).toBeGreaterThan(0);
+    expect(background[2]).toBeGreaterThan(background[1]);
+    expect(background.slice(3)).toEqual([0, 0]);
+    crossing.forEach((value, i) => expect(Math.abs(value - background[i])).toBeLessThanOrEqual(1));
+});
+
+test('a single sloped surface supplies the local rotation height at each pixel', async ({page}) => {
+    await page.setContent('<html><body></body></html>');
+    await page.addScriptTag({content: bundle});
+    const hits = await page.evaluate(() => window.pathComparison.pickInclinedSurface());
+    expect(hits[0].id).toBe(hits[1].id);
+    expect(hits[1].height - hits[0].height).toBeGreaterThan(30);
+    for (const hit of hits) {
+        expect(Math.abs(hit.height - hit.expected)).toBeLessThan(0.02);
+    }
+});
+
 test('pixel paths, icons and labels keep their sizes throughout zoom and tilt', async ({page}, testInfo) => {
     await page.setContent('<html><body></body></html>');
     await page.addScriptTag({content: bundle});

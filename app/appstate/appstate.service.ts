@@ -729,6 +729,8 @@ export class AppStateService implements OnDestroy {
                 }
             } catch (error) {
                 console.error(`[AppStateService] Failed to persist state '${state.name}'`, error);
+                this.messages.showError(`Could not remember browser preferences: ${error instanceof Error ? error.message : String(error)}`,
+                    {scope:'state-storage:'+state.name});
             }
             this.pendingUserOwnershipStates.delete(state.name);
         }

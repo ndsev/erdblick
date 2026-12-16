@@ -17,9 +17,12 @@ export function expandPathToFirstHighlightedRow(nodes: TreeTableNode[]): number 
             const styleClass = node.data?.["styleClass"];
             const isHighlighted = typeof styleClass === "string" &&
                 styleClass.split(/\s+/).includes("highlight");
-            if (isHighlighted) {
+            if (node.data?.["inspectionFocus"] || isHighlighted) {
                 highlightedNode = node;
                 parents.forEach(parent => parent.expanded = true);
+                if (node.data?.["inspectionFocus"]) {
+                    node.expanded = true;
+                }
                 return true;
             }
             if (node.children && findHighlighted(node.children, [...parents, node])) {
